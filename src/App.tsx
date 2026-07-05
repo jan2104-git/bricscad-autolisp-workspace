@@ -329,7 +329,7 @@ export default function App() {
                     </span>
                   )}
                   <button
-                    onClick={saveLispToDisk(layouts) as any}
+                    onClick={() => saveLispToDisk(layouts)}
                     className="flex items-center gap-1 px-2 py-1 text-[11px] bg-slate-850 hover:bg-slate-800 text-slate-300 rounded border border-slate-700/35 font-medium transition-all"
                     title="Save changes directly to generate_sheets.lsp on disk"
                   >
