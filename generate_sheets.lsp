@@ -48,15 +48,23 @@
   ;; AutoCAD/BricsCAD prevents deletion of the currently active layout if it is paper space.
   (vla-put-activelayout doc (vla-item layouts "Model"))
   
-  ;; Loop through layouts and delete non-Model tabs
+  ;; IMPORTANT: Collect all layout names FIRST before deleting.
+  ;; Deleting inside vlax-for modifies the collection mid-iteration causing silent skips.
+  (setq namesToDelete '())
   (vlax-for lay layouts
     (setq name (vla-get-name lay))
     (if (/= (strcase name) "MODEL")
-      (progn
-        (princ (strcat "\nDeleting layout: " name "..."))
-        ;; Use a safe wrap to prevent crash if layout is locked or indexed
-        (vl-catch-all-apply 'vla-delete (list lay))
-      )
+      (setq namesToDelete (cons name namesToDelete))
+    )
+  )
+  
+  ;; Now delete each layout by fetching it fresh from the collection by name
+  (foreach name namesToDelete
+    (princ (strcat "\nDeleting layout: " name "..."))
+    (vl-catch-all-apply
+      '(lambda ()
+         (vla-delete (vla-item layouts name))
+       )
     )
   )
   (princ "\nCleanup complete. All existing Paper Space layouts removed.")
@@ -286,42 +294,42 @@
 
 ;; ==========================================================================
 ;; FUNCTION: SetupLayoutViewport
-;; Description: Checks if any viewport with ID > 1 exists. If none exist,
-;;              deletes default viewports and creates the custom one.
+;; Description: Deletes all auto-created model space viewports on a layout.
+;;              Uses viewport number to identify and remove non-sheet viewports.
+;;              vla-get-viewport is NOT used as it is unsupported in BricsCAD.
 ;; Arguments:   layoutName (STR) - Name of layout.
 ;; Returns:     None
 ;; ==========================================================================
-(defun SetupLayoutViewport (layoutName / acadObj doc layouts lay block layoutVportId entId)
+(defun SetupLayoutViewport (layoutName / acadObj doc layouts lay block entsToDelete ent)
   (setq acadObj (vlax-get-acad-object))
   (setq doc (vla-get-activedocument acadObj))
   (setq layouts (vla-get-layouts doc))
   (setq lay (vla-item layouts layoutName))
   (setq block (vla-get-block lay))
   
-  ;; Get the ObjectID of the layout's own sheet viewport (Viewport 1)
-  (setq layoutVportId (vl-catch-all-apply 'vla-get-objectid (list (vla-get-viewport lay))))
-  (if (vl-catch-all-error-p layoutVportId)
-    (setq layoutVportId nil)
-  )
-  
+  ;; Collect viewport entities with number > 1 (these are model-space viewports)
+  ;; Viewport number 1 is the sheet boundary — we must NOT delete that one.
+  (setq entsToDelete '())
   (vlax-for ent block
     (if (= (vla-get-objectname ent) "AcDbViewport")
-      (progn
-        (setq entId (vla-get-objectid ent))
-        (cond
-          ;; Match against the sheet viewport ObjectID if available
-          ((and layoutVportId (/= entId layoutVportId))
-           (princ (strcat "\nDeleting viewport on layout: " layoutName))
-           (vl-catch-all-apply 'vla-delete (list ent))
+      (if (vl-catch-all-error-p
+            (vl-catch-all-apply
+              '(lambda ()
+                 (if (> (vla-get-number ent) 1)
+                   (setq entsToDelete (cons ent entsToDelete))
+                 )
+               )
+            )
           )
-          ;; Fallback: check if viewport number is greater than 1
-          ((and (not layoutVportId) (> (vla-get-number ent) 1))
-           (princ (strcat "\nDeleting viewport on layout: " layoutName))
-           (vl-catch-all-apply 'vla-delete (list ent))
-          )
-        )
+        nil
       )
     )
+  )
+  
+  ;; Delete collected viewports outside the iteration loop
+  (foreach vp entsToDelete
+    (princ (strcat "\nRemoving default viewport on layout: " layoutName))
+    (vl-catch-all-apply 'vla-delete (list vp))
   )
   (princ)
 )
@@ -446,12 +454,7 @@
   ;; 2. Construct layout structure in sequential order
   (CreateLayouts targetLayouts)
   
-  ;; 3. Add layout-specific text titles/watermarks
-  (if (LayoutExists "G-01")
-    (AddTextToLayout "G-01" "COVER SHEET" 18.0 12.0 1.5)
-  )
-  
-  ;; 4. Zoom to fit sheets to screen (Zoom Extents)
+  ;; 3. Zoom to fit sheets to screen (Zoom Extents)
   (ZoomExtentsAllLayouts targetLayouts)
   
   (princ "\n==================================================")
@@ -475,6 +478,12 @@
 
 (defun c:Main ()
   (Main)
+  (princ)
+)
+
+(defun c:RL ()
+  (load "C:/Users/janan/OneDrive/Desktop/PERMIT PLAN/Cad Automation Phase 1/bricscad-autolisp-workspace/generate_sheets.lsp")
+  (princ "\n[SUCCESS] LISP code reloaded from disk.")
   (princ)
 )
 

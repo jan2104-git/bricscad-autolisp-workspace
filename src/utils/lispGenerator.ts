@@ -57,7 +57,7 @@ export function generateAutoLispCode(layoutsList: string[]): string {
 ;; Arguments:   None
 ;; Returns:     None
 ;; ==========================================================================
-(defun DeleteExistingLayouts (/ acadObj doc layouts lay name)
+(defun DeleteExistingLayouts (/ acadObj doc layouts lay name namesToDelete)
   (setq acadObj (vlax-get-acad-object))
   (setq doc (vla-get-activedocument acadObj))
   (setq layouts (vla-get-layouts doc))
@@ -68,15 +68,23 @@ export function generateAutoLispCode(layoutsList: string[]): string {
   ;; AutoCAD/BricsCAD prevents deletion of the currently active layout if it is paper space.
   (vla-put-activelayout doc (vla-item layouts "Model"))
   
-  ;; Loop through layouts and delete non-Model tabs
+  ;; IMPORTANT: Collect all layout names FIRST before deleting.
+  ;; Deleting inside vlax-for modifies the collection mid-iteration causing silent skips.
+  (setq namesToDelete '())
   (vlax-for lay layouts
     (setq name (vla-get-name lay))
     (if (/= (strcase name) "MODEL")
-      (progn
-        (princ (strcat "\\nDeleting layout: " name "..."))
-        ;; Use a safe wrap to prevent crash if layout is locked or indexed
-        (vl-catch-all-apply 'vla-delete (list lay))
-      )
+      (setq namesToDelete (cons name namesToDelete))
+    )
+  )
+  
+  ;; Now delete each layout by fetching it fresh from the collection by name
+  (foreach name namesToDelete
+    (princ (strcat "\\nDeleting layout: " name "..."))
+    (vl-catch-all-apply
+      '(lambda ()
+         (vla-delete (vla-item layouts name))
+       )
     )
   )
   (princ "\\nCleanup complete. All existing Paper Space layouts removed.")
@@ -458,12 +466,7 @@ ${layoutsLispList}
   ;; 2. Construct layout structure in sequential order
   (CreateLayouts targetLayouts)
   
-  ;; 3. Add layout-specific text titles/watermarks
-  (if (LayoutExists "G-01")
-    (AddTextToLayout "G-01" "COVER SHEET" 18.0 12.0 1.5)
-  )
-  
-  ;; 4. Zoom to fit sheets to screen (Zoom Extents)
+  ;; 3. Zoom to fit sheets to screen (Zoom Extents)
   (ZoomExtentsAllLayouts targetLayouts)
   
   (princ "\\n==================================================")
@@ -487,6 +490,12 @@ ${layoutsLispList}
 
 (defun c:Main ()
   (Main)
+  (princ)
+)
+
+(defun c:RL ()
+  (load "C:/Users/janan/OneDrive/Desktop/PERMIT PLAN/Cad Automation Phase 1/bricscad-autolisp-workspace/generate_sheets.lsp")
+  (princ "\\n[SUCCESS] LISP code reloaded from disk.")
   (princ)
 )
 

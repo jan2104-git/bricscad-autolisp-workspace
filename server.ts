@@ -1,5 +1,6 @@
 import express from "express";
 import path from "path";
+import fs from "fs";
 import dotenv from "dotenv";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
@@ -54,6 +55,40 @@ app.post("/api/gemini/chat", async (req, res) => {
   } catch (error: any) {
     console.error("Gemini API error:", error);
     res.status(500).json({ error: error.message || "Failed to generate AI response" });
+  }
+});
+
+// Save LISP to Disk Endpoint
+app.post("/api/save-lisp", (req, res) => {
+  try {
+    const { code } = req.body;
+    if (typeof code !== "string") {
+      return res.status(400).json({ error: "Code content is required" });
+    }
+    const lspPath = path.join(process.cwd(), "generate_sheets.lsp");
+    fs.writeFileSync(lspPath, code, "utf8");
+    res.json({ success: true, message: "LISP code successfully saved to disk!" });
+  } catch (error: any) {
+    console.error("Failed to save LISP code:", error);
+    res.status(500).json({ error: error.message || "Failed to save LISP file to disk" });
+  }
+});
+
+// Read layout list from generate_sheets.lsp on disk
+app.get("/api/read-layouts", (req, res) => {
+  try {
+    const lspPath = path.join(process.cwd(), "generate_sheets.lsp");
+    const code = fs.readFileSync(lspPath, "utf8");
+    // Parse lines inside (setq targetLayouts '( ... ))
+    const match = code.match(/\(setq targetLayouts '\(([\s\S]*?)\)\)/);
+    if (!match) return res.json({ layouts: [] });
+    const layouts = match[1]
+      .split("\n")
+      .map(l => l.trim().replace(/^"|"$/g, ""))
+      .filter(l => l.length > 0 && !l.startsWith(";"));
+    res.json({ layouts });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
   }
 });
 

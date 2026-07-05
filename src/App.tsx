@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import { 
   DEFAULT_LAYOUTS, 
   generateAutoLispCode,
@@ -22,15 +22,23 @@ import {
   ExternalLink,
   Terminal,
   FileCode2,
-  Server
+  Server,
+  Save
 } from "lucide-react";
 
 export default function App() {
-  const [layouts, setLayouts] = useState<string[]>(DEFAULT_LAYOUTS);
+  const [layouts, setLayouts] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem("bricscad_layouts");
+      if (saved) return JSON.parse(saved) as string[];
+    } catch {}
+    return DEFAULT_LAYOUTS;
+  });
   const [newLayoutName, setNewLayoutName] = useState<string>("");
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<"architect" | "debugger">("architect");
   const [activeEditorFile, setActiveEditorFile] = useState<"lsp" | "python">("python");
   const [copied, setCopied] = useState<boolean>(false);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
 
   // Generate codes on the fly
   const generatedLisp = generateAutoLispCode(layouts);
@@ -38,6 +46,49 @@ export default function App() {
 
   const activeCode = activeEditorFile === "lsp" ? generatedLisp : generatedPython;
   const activeFileName = activeEditorFile === "lsp" ? "layout-manager.lsp" : "bricscad_controller.py";
+
+  // Lock the code editor scroll position so it doesn't jump when code regenerates
+  const codeEditorRef = useRef<HTMLDivElement>(null);
+  const savedScrollTop = useRef<number>(0);
+
+  // Save scroll before render
+  if (codeEditorRef.current) {
+    savedScrollTop.current = codeEditorRef.current.scrollTop;
+  }
+
+  // Restore scroll after render
+  useEffect(() => {
+    if (codeEditorRef.current) {
+      codeEditorRef.current.scrollTop = savedScrollTop.current;
+    }
+  });
+
+  const updateLayouts = (updated: string[]) => {
+    setLayouts(updated);
+    try { localStorage.setItem("bricscad_layouts", JSON.stringify(updated)); } catch {}
+    saveLispToDisk(updated);
+  };
+
+  const saveLispToDisk = async (updatedLayouts: string[]) => {
+    setSaveStatus("saving");
+    try {
+      const code = generateAutoLispCode(updatedLayouts);
+      const response = await fetch("/api/save-lisp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code })
+      });
+      if (response.ok) {
+        setSaveStatus("saved");
+        setTimeout(() => setSaveStatus("idle"), 2500);
+      } else {
+        setSaveStatus("error");
+      }
+    } catch (err) {
+      console.error("Error saving LISP code to disk:", err);
+      setSaveStatus("error");
+    }
+  };
 
   const handleCopyCode = () => {
     navigator.clipboard.writeText(activeCode);
@@ -57,22 +108,37 @@ export default function App() {
       alert(`Layout '${trimmed}' already exists in target sequence.`);
       return;
     }
-    setLayouts([...layouts, trimmed]);
+    updateLayouts([...layouts, trimmed]);
     setNewLayoutName("");
   };
 
   const handleRemoveLayout = (index: number) => {
     const updated = [...layouts];
     updated.splice(index, 1);
-    setLayouts(updated);
+    updateLayouts(updated);
   };
 
   const resetToDefaultLayouts = () => {
-    setLayouts(DEFAULT_LAYOUTS);
+    updateLayouts(DEFAULT_LAYOUTS);
+  };
+
+  const syncFromDisk = async () => {
+    try {
+      const res = await fetch("/api/read-layouts");
+      const data = await res.json();
+      if (data.layouts && data.layouts.length > 0) {
+        setLayouts(data.layouts);
+        try { localStorage.setItem("bricscad_layouts", JSON.stringify(data.layouts)); } catch {}
+        setSaveStatus("saved");
+        setTimeout(() => setSaveStatus("idle"), 2000);
+      }
+    } catch (e) {
+      setSaveStatus("error");
+    }
   };
 
   return (
-    <div className="min-h-screen bg-[#0a0a0c] text-slate-300 font-sans flex flex-col selection:bg-sky-500/30 selection:text-white">
+    <div className="h-screen bg-[#0a0a0c] text-slate-300 font-sans flex flex-col selection:bg-sky-500/30 selection:text-white overflow-hidden">
       
       {/* Sleek Top Header */}
       <header className="flex flex-col md:flex-row items-start md:items-center justify-between border-b border-slate-800 p-4 md:px-6 bg-[#0a0a0c] gap-4 shrink-0">
@@ -116,32 +182,61 @@ export default function App() {
             </button>
           </div>
           
-          <div className="hidden lg:flex items-center gap-2 px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-            <span className="font-mono text-slate-400 text-[11px]">CAD_ENGINE_READY</span>
-          </div>
+          {saveStatus !== "idle" ? (
+            <div className={`flex items-center gap-2 px-3 py-2 border rounded-lg text-xs transition-all ${
+              saveStatus === "saving" ? "bg-amber-500/10 text-amber-400 border-amber-500/20" :
+              saveStatus === "saved" ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20" :
+              "bg-red-500/10 text-red-400 border-red-500/20"
+            }`}>
+              <span className={`w-2 h-2 rounded-full ${
+                saveStatus === "saving" ? "bg-amber-400 animate-pulse" :
+                saveStatus === "saved" ? "bg-emerald-400" :
+                "bg-red-400"
+              }`}></span>
+              <span className="font-mono text-[11px]">
+                {saveStatus === "saving" ? "Writing generate_sheets.lsp..." :
+                 saveStatus === "saved" ? "Saved to disk!" :
+                 "Save failed"}
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+              <span className="font-mono text-slate-400 text-[11px]">CAD_ENGINE_READY</span>
+            </div>
+          )}
         </div>
       </header>
 
       {/* Main Content Workspace Grid */}
-      <main className="flex-1 p-4 md:p-6 grid grid-cols-1 xl:grid-cols-12 gap-6 overflow-y-auto">
+      <main className="flex-1 p-4 md:p-6 grid grid-cols-1 xl:grid-cols-12 gap-6 overflow-hidden">
         
         {activeWorkspaceTab === "architect" ? (
           <>
             {/* Column 1: Layout Configurator (3 cols) */}
-            <section className="col-span-1 xl:col-span-3 bg-[#111114] border border-slate-800/80 rounded-xl flex flex-col overflow-hidden shadow-xl">
+            <section className="col-span-1 xl:col-span-3 bg-[#111114] border border-slate-800/80 rounded-xl flex flex-col overflow-hidden shadow-xl min-h-0">
               <div className="p-4 border-b border-slate-800/60 bg-slate-900/40 flex items-center justify-between">
                 <div>
                   <h2 className="text-xs font-bold text-slate-300 uppercase tracking-widest font-mono">Target Layout Stack</h2>
                   <p className="text-[10px] text-slate-500 font-sans mt-0.5">Define your Paper Space structure</p>
                 </div>
-                <button
-                  onClick={resetToDefaultLayouts}
-                  className="text-[10px] text-sky-400 hover:text-sky-300 font-mono"
-                  title="Restore default sequence"
-                >
-                  Reset List
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={syncFromDisk}
+                    className="text-[10px] text-amber-400 hover:text-amber-300 font-mono flex items-center gap-1"
+                    title="Load layout list from generate_sheets.lsp on disk"
+                  >
+                    <FolderSync className="w-3 h-3" />
+                    Sync
+                  </button>
+                  <button
+                    onClick={resetToDefaultLayouts}
+                    className="text-[10px] text-sky-400 hover:text-sky-300 font-mono"
+                    title="Restore default sequence"
+                  >
+                    Reset
+                  </button>
+                </div>
               </div>
 
               {/* Add Layout Inline Form */}
@@ -162,8 +257,8 @@ export default function App() {
                 </button>
               </form>
 
-              {/* Layout Sequence List */}
-              <div className="flex-1 overflow-y-auto p-3 space-y-2 max-h-[460px] xl:max-h-none font-sans">
+              {/* Layout Sequence List - overflow-hidden prevents scroll jump */}
+              <div className="flex-1 overflow-y-auto p-3 space-y-2 max-h-[460px] xl:max-h-none font-sans" style={{overflowAnchor: 'none'}}>
                 {/* Model Tab - Always fixed & first */}
                 <div className="flex items-center gap-3 p-2 rounded bg-slate-900/80 border border-slate-800/40 text-slate-400">
                   <span className="text-[10px] w-12 opacity-50 font-mono uppercase shrink-0">TAB 0</span>
@@ -176,7 +271,7 @@ export default function App() {
                 <div className="space-y-1.5 pl-2 border-l border-slate-800">
                   {layouts.map((name, index) => (
                     <div 
-                      key={index}
+                      key={name}
                       className="group flex items-center gap-3 p-2 rounded bg-slate-950/40 hover:bg-slate-900/60 border border-transparent hover:border-slate-800/60 transition-all"
                     >
                       <span className="text-[10px] w-12 opacity-40 font-mono uppercase shrink-0">TAB {index + 1}</span>
@@ -185,7 +280,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => handleRemoveLayout(index)}
-                        className="ml-auto text-slate-600 hover:text-red-400 p-1 opacity-0 group-hover:opacity-100 transition-all focus:opacity-100"
+                        className="ml-auto text-slate-500 hover:text-red-400 p-1 transition-all"
                         title={`Remove layout ${name}`}
                       >
                         <X className="w-3.5 h-3.5" />
@@ -215,7 +310,7 @@ export default function App() {
             </section>
 
             {/* Column 2: Code Editor & Preview Tab (5 cols) */}
-            <section className="col-span-1 xl:col-span-5 bg-[#141416] border border-slate-800 rounded-xl flex flex-col shadow-xl overflow-hidden min-h-[450px]">
+            <section className="col-span-1 xl:col-span-5 bg-[#141416] border border-slate-800 rounded-xl flex flex-col shadow-xl overflow-hidden min-h-0">
               
               {/* Editor Header / File Switcher Tabs */}
               <div className="border-b border-slate-800 bg-slate-950/90 flex items-center justify-between px-2">
@@ -240,30 +335,53 @@ export default function App() {
                     }`}
                   >
                     <FileCode2 className="w-3.5 h-3.5 text-indigo-400" />
-                    layout-manager.lsp
+                    generate_sheets.lsp
                   </button>
                 </div>
                 
-                <button
-                  onClick={handleCopyCode}
-                  className="flex items-center gap-1.5 px-2.5 py-1 text-xs bg-slate-800 hover:bg-slate-750 text-slate-300 rounded border border-slate-700/40 font-medium transition-all"
-                >
-                  {copied ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      <span className="text-emerald-400">Copied!</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Copy Code</span>
-                    </>
+                <div className="flex gap-2 items-center py-1">
+                  {saveStatus !== "idle" && (
+                    <span className={`px-2 py-0.5 text-[9px] rounded font-mono ${
+                      saveStatus === "saving" ? "bg-amber-500/10 text-amber-400 border border-amber-500/20" :
+                      saveStatus === "saved" ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" :
+                      "bg-red-500/10 text-red-400 border-red-500/20"
+                    }`}>
+                      {saveStatus === "saving" ? "Saving..." :
+                       saveStatus === "saved" ? "Saved!" :
+                       "Failed"}
+                    </span>
                   )}
-                </button>
+                  {activeEditorFile === "lsp" && (
+                    <button
+                      onClick={() => saveLispToDisk(layouts)}
+                      className="flex items-center gap-1 px-2 py-1 text-[11px] bg-slate-850 hover:bg-slate-800 text-slate-300 rounded border border-slate-700/35 font-medium transition-all"
+                      title="Save changes directly to generate_sheets.lsp on disk"
+                    >
+                      <Save className="w-3 h-3 text-emerald-400" />
+                      <span>Save to Disk</span>
+                    </button>
+                  )}
+                  <button
+                    onClick={handleCopyCode}
+                    className="flex items-center gap-1.5 px-2.5 py-1 text-xs bg-slate-800 hover:bg-slate-750 text-slate-300 rounded border border-slate-700/40 font-medium transition-all"
+                  >
+                    {copied ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <span className="text-emerald-400">Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy Code</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               {/* Code Editor Body */}
-              <div className="flex-1 p-4 font-mono text-xs overflow-y-auto bg-black text-slate-300 leading-relaxed scrollbar-thin scrollbar-thumb-slate-800 select-text selection:bg-slate-800">
+              <div ref={codeEditorRef} className="flex-1 p-4 font-mono text-xs overflow-y-auto bg-black text-slate-300 leading-relaxed scrollbar-thin scrollbar-thumb-slate-800 select-text selection:bg-slate-800">
                 <div className="space-y-1">
                   {activeCode.split("\n").map((line, idx) => (
                     <div key={idx} className="flex hover:bg-slate-900/40 px-1 rounded">
@@ -299,7 +417,7 @@ export default function App() {
             </section>
 
             {/* Column 3: BricsCAD Simulator & AI Copilot Feed (4 cols) */}
-            <section className="col-span-1 xl:col-span-4 flex flex-col gap-6">
+            <section className="col-span-1 xl:col-span-4 flex flex-col gap-6 min-h-0 overflow-hidden">
               
               {/* Simulated Viewport Component */}
               <div className="h-100 flex-1">
