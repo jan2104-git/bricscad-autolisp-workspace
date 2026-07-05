@@ -1,8 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { 
   DEFAULT_LAYOUTS, 
-  generateAutoLispCode,
-  generatePythonController
+  generateAutoLispCode
 } from "./utils/lispGenerator";
 import CADSimulator from "./components/CADSimulator";
 import AIAssistant from "./components/AIAssistant";
@@ -22,7 +21,6 @@ import {
   ExternalLink,
   Terminal,
   FileCode2,
-  Server,
   Save
 } from "lucide-react";
 
@@ -36,16 +34,15 @@ export default function App() {
   });
   const [newLayoutName, setNewLayoutName] = useState<string>("");
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<"architect" | "debugger">("architect");
-  const [activeEditorFile, setActiveEditorFile] = useState<"lsp" | "python">("python");
+  const [activeEditorFile, setActiveEditorFile] = useState<"lsp">("lsp");
   const [copied, setCopied] = useState<boolean>(false);
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
 
   // Generate codes on the fly
   const generatedLisp = generateAutoLispCode(layouts);
-  const generatedPython = generatePythonController(layouts);
 
-  const activeCode = activeEditorFile === "lsp" ? generatedLisp : generatedPython;
-  const activeFileName = activeEditorFile === "lsp" ? "layout-manager.lsp" : "bricscad_controller.py";
+  const activeCode = generatedLisp;
+  const activeFileName = "generate_sheets.lsp";
 
   // Lock the code editor scroll position so it doesn't jump when code regenerates
   const codeEditorRef = useRef<HTMLDivElement>(null);
@@ -312,31 +309,11 @@ export default function App() {
             {/* Column 2: Code Editor & Preview Tab (5 cols) */}
             <section className="col-span-1 xl:col-span-5 bg-[#141416] border border-slate-800 rounded-xl flex flex-col shadow-xl overflow-hidden min-h-0">
               
-              {/* Editor Header / File Switcher Tabs */}
-              <div className="border-b border-slate-800 bg-slate-950/90 flex items-center justify-between px-2">
-                <div className="flex gap-1 pt-2">
-                  <button
-                    onClick={() => setActiveEditorFile("python")}
-                    className={`flex items-center gap-1.5 px-3 py-2 text-[11px] font-mono font-semibold border-t-2 transition-all rounded-t-md ${
-                      activeEditorFile === "python"
-                        ? "bg-[#141416] text-sky-400 border-t-sky-500"
-                        : "text-slate-500 hover:text-slate-300 border-t-transparent hover:bg-slate-900/50"
-                    }`}
-                  >
-                    <Server className="w-3.5 h-3.5 text-sky-500" />
-                    bricscad_controller.py
-                  </button>
-                  <button
-                    onClick={() => setActiveEditorFile("lsp")}
-                    className={`flex items-center gap-1.5 px-3 py-2 text-[11px] font-mono font-semibold border-t-2 transition-all rounded-t-md ${
-                      activeEditorFile === "lsp"
-                        ? "bg-[#141416] text-sky-400 border-t-sky-500"
-                        : "text-slate-500 hover:text-slate-300 border-t-transparent hover:bg-slate-900/50"
-                    }`}
-                  >
-                    <FileCode2 className="w-3.5 h-3.5 text-indigo-400" />
-                    generate_sheets.lsp
-                  </button>
+              {/* Editor Header / File Static Header */}
+              <div className="border-b border-slate-800 bg-slate-950/90 flex items-center justify-between px-3">
+                <div className="flex gap-1.5 items-center py-2 text-[11px] font-mono font-semibold text-slate-300">
+                  <FileCode2 className="w-4 h-4 text-indigo-400" />
+                  <span>generate_sheets.lsp</span>
                 </div>
                 
                 <div className="flex gap-2 items-center py-1">
@@ -351,16 +328,14 @@ export default function App() {
                        "Failed"}
                     </span>
                   )}
-                  {activeEditorFile === "lsp" && (
-                    <button
-                      onClick={() => saveLispToDisk(layouts)}
-                      className="flex items-center gap-1 px-2 py-1 text-[11px] bg-slate-850 hover:bg-slate-800 text-slate-300 rounded border border-slate-700/35 font-medium transition-all"
-                      title="Save changes directly to generate_sheets.lsp on disk"
-                    >
-                      <Save className="w-3 h-3 text-emerald-400" />
-                      <span>Save to Disk</span>
-                    </button>
-                  )}
+                  <button
+                    onClick={saveLispToDisk(layouts) as any}
+                    className="flex items-center gap-1 px-2 py-1 text-[11px] bg-slate-850 hover:bg-slate-800 text-slate-300 rounded border border-slate-700/35 font-medium transition-all"
+                    title="Save changes directly to generate_sheets.lsp on disk"
+                  >
+                    <Save className="w-3 h-3 text-emerald-400" />
+                    <span>Save to Disk</span>
+                  </button>
                   <button
                     onClick={handleCopyCode}
                     className="flex items-center gap-1.5 px-2.5 py-1 text-xs bg-slate-800 hover:bg-slate-750 text-slate-300 rounded border border-slate-700/40 font-medium transition-all"
@@ -392,27 +367,17 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Helpful Command Instructions Block depending on active file */}
+              {/* Helpful Command Instructions Block */}
               <div className="p-3 bg-[#111114] border-t border-slate-800 text-[11px] text-slate-400">
-                {activeEditorFile === "python" ? (
-                  <div>
-                    <p className="font-semibold text-slate-300 mb-1">To run this Windows COM automation controller:</p>
-                    <ol className="list-decimal list-inside pl-1 space-y-1">
-                      <li>Install Python 3 and the Windows COM libraries: <code className="text-sky-400 font-mono">pip install pywin32</code></li>
-                      <li>Save both generated files next to each other on your PC.</li>
-                      <li>Run the pipeline script: <code className="text-sky-400 font-mono">python bricscad_controller.py</code></li>
-                    </ol>
-                  </div>
-                ) : (
-                  <div>
-                    <p className="font-semibold text-slate-300 mb-1">To load this layout manager directly in BricsCAD:</p>
-                    <ol className="list-decimal list-inside pl-1 space-y-1">
-                      <li>Save the copied script as <code className="text-indigo-400 font-mono">layout-manager.lsp</code></li>
-                      <li>Type <code className="text-indigo-400 font-mono">(load "layout-manager.lsp")</code> at the command prompt</li>
-                      <li>Type <code className="text-indigo-400 font-mono">MAIN</code> or <code className="text-indigo-400 font-mono">LAYOUTSSETUP</code> to run the automation</li>
-                    </ol>
-                  </div>
-                )}
+                <div>
+                  <p className="font-semibold text-slate-300 mb-1">To load this layout manager directly in BricsCAD:</p>
+                  <ol className="list-decimal list-inside pl-1 space-y-1">
+                    <li>Make sure the sheet sequence is correct in the panel.</li>
+                    <li>Click <span className="text-emerald-400 font-semibold">Save to Disk</span> (writes to generate_sheets.lsp).</li>
+                    <li>In BricsCAD, type <code className="text-indigo-400 font-mono">RL</code> to reload the file.</li>
+                    <li>Type <code className="text-indigo-400 font-mono">MAIN</code> to execute the drawings layout preparation.</li>
+                  </ol>
+                </div>
               </div>
             </section>
 
