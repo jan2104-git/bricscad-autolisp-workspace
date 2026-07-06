@@ -1,22 +1,280 @@
-/**
- * Utility to generate fully-commented, production-quality BricsCAD AutoLISP code
- * based on a list of target layouts and execution sequence.
- */
+export interface ProjectInfo {
+  projectName: string;
+  address: string;
+  city: string;
+  state: string;
+  zip: string;
+}
 
-export const DEFAULT_LAYOUTS = [
-  "G-01",
-  "G-02",
-  "A-01",
-  "E-01",
-  "E-02",
-  "E-03",
-  "E-03.1",
-  "E-03.2",
-  "SS-01"
+export interface BlockConfig {
+  name: string;
+  x: number;
+  y: number;
+  scale: number;
+}
+
+export interface LayoutConfig {
+  name: string;
+  title: string;
+  scale: string;
+  notes?: string;
+  blocks?: BlockConfig[];
+}
+
+export const BLOCK_COORDINATE_MAPS: Record<string, Array<{ name: string; x: number; y: number; scale: number; w?: number; h?: number }>> = {
+  "G-01": [
+    { name: "TITLE BLOCK", x: 0.375, y: 23.625, scale: 1.0, w: 31.6875, h: 2.5 },
+    { name: "SHEET CATALOG", x: 0.375, y: 21.125, scale: 1.0, w: 5.5, h: 11.0 },
+    { name: "LOCATION MAP", x: 5.875, y: 21.125, scale: 1.0, w: 19.1875, h: 0.375 },
+    { name: "GENERAL NOTES", x: 5.875, y: 10.125, scale: 1.0, w: 9.625, h: 9.8125 },
+    { name: "ENGINEERING SCOPE OF WORK", x: 15.5, y: 10.125, scale: 1.0, w: 9.5625, h: 3.75 },
+    { name: "LOCATION INFORMATION", x: 25.0625, y: 21.125, scale: 1.0, w: 7.0, h: 3.4375 },
+    { name: "APPLICABLE CODES AND COMPLIANCE", x: 25.0625, y: 17.6875, scale: 1.0, w: 7.0, h: 2.25 },
+    { name: "PROJECT SCOPE OF WORK", x: 25.0625, y: 12.3125, scale: 1.0, w: 7.0, h: 5.625 },
+    { name: "VICINITY MAP", x: 25.0625, y: 6.6875, scale: 1.0, w: 7.0, h: 6.375 }
+  ],
+  "E-01": [
+    { name: "Ref point", x: 5.65, y: 0.2847, scale: 1.0 },
+    { name: "Ref point", x: 0.3541, y: 23.6525, scale: 1.0 },
+    { name: "NA2", x: 31.4319, y: 0.8653, scale: 0.52 },
+    { name: "Ref point", x: 32.0856, y: 0.2847, scale: 1.0 },
+    { name: "NA2", x: -3.291, y: 27.2779, scale: 0.52 },
+    { name: "Ref point", x: -10.8002, y: 26.617, scale: 1.0 },
+    { name: "Ref point", x: 32.9146, y: -27.6016, scale: 1.0 },
+    { name: "Ref point", x: 5.65, y: 11.9686, scale: 1.0 },
+    { name: "Ref point", x: 5.65, y: -2.8455, scale: 1.0 },
+    { name: "A$C69E32D9E", x: 1.2496, y: 18.2311, scale: 1.0 }
+  ],
+  "E-02": [
+    { name: "bollard elevation", x: 2.4797, y: 15.039, scale: 1.0 },
+    { name: "reach range and bollard", x: 0.0, y: 0.0, scale: 1.0 },
+    { name: "pick point", x: 18.6352, y: 16.7159, scale: 1.0 },
+    { name: "pick point", x: 25.2613, y: 18.4054, scale: 0.68 },
+    { name: "pick point", x: 27.8614, y: 14.1727, scale: 1.06 },
+    { name: "pick point", x: 25.7642, y: 8.0835, scale: 0.5 },
+    { name: "pick point", x: 18.5041, y: 8.7534, scale: 1.0 },
+    { name: "pick point", x: 15.4534, y: 18.4003, scale: 0.68 }
+  ],
+  "E-03": [
+    { name: "Calculation_2023", x: 0.0, y: 0.0, scale: 1.0 },
+    { name: "Calculation_2020", x: 0.0, y: 0.0, scale: 1.0 },
+    { name: "calculation_2017", x: 0.0, y: 0.0, scale: 1.0 }
+  ],
+  "E-03.1": [
+    { name: "Ref point", x: 0.3541, y: 0.2847, scale: 1.0 },
+    { name: "Ref point", x: 0.3541, y: -0.048, scale: 1.0 },
+    { name: "Ref point", x: 0.3541, y: 23.6525, scale: 1.0 },
+    { name: "Ref point", x: 0.3541, y: 15.8619, scale: 1.0 }
+  ],
+  "E-03.2": [
+    { name: "Ref point", x: 0.3541, y: 0.2847, scale: 1.0 },
+    { name: "Ref point", x: 0.3541, y: 23.6525, scale: 1.0 },
+    { name: "Ref point", x: 0.3541, y: 7.9000, scale: 1.0 }
+  ],
+  "SS": [
+    { name: "Ref point", x: 0.3541, y: 0.2847, scale: 1.0 },
+    { name: "Ref point", x: 0.3541, y: 23.6525, scale: 1.0 },
+    { name: "Ref point", x: 0.3541, y: 0.2847, scale: 1.0 },
+    { name: "Ref point", x: 0.3541, y: 10.3538, scale: 1.0 }
+  ],
+  "A-01": []
+};
+
+export const DEFAULT_LAYOUTS_CONFIG: LayoutConfig[] = [
+  { 
+    name: "G-01", 
+    title: "COVER SHEET", 
+    scale: "1:1",
+    blocks: [
+      { name: "TITLE BLOCK", x: 0.375, y: 23.625, scale: 1.0 },
+      { name: "SHEET CATALOG", x: 0.375, y: 21.125, scale: 1.0 },
+      { name: "LOCATION MAP", x: 5.875, y: 21.125, scale: 1.0 },
+      { name: "GENERAL NOTES", x: 5.875, y: 10.125, scale: 1.0 },
+      { name: "ENGINEERING SCOPE OF WORK", x: 15.5, y: 10.125, scale: 1.0 },
+      { name: "LOCATION INFORMATION", x: 25.0625, y: 21.125, scale: 1.0 },
+      { name: "APPLICABLE CODES AND COMPLIANCE", x: 25.0625, y: 17.6875, scale: 1.0 },
+      { name: "PROJECT SCOPE OF WORK", x: 25.0625, y: 12.3125, scale: 1.0 },
+      { name: "VICINITY MAP", x: 25.0625, y: 6.6875, scale: 1.0 }
+    ]
+  },
+  { 
+    name: "G-02", 
+    title: "GENERAL NOTES", 
+    scale: "1:1",
+    blocks: []
+  },
+  { 
+    name: "A-01", 
+    title: "SITE PLAN", 
+    scale: "1/4\" = 1'-0\"",
+    blocks: []
+  },
+  { 
+    name: "E-01", 
+    title: "ENLARGED SITE PLAN", 
+    scale: "N.T.S.",
+    blocks: [
+      { name: "Ref point", x: 5.65, y: 0.2847, scale: 1.0 },
+      { name: "Ref point", x: 0.3541, y: 23.6525, scale: 1.0 },
+      { name: "NA2", x: 31.4319, y: 0.8653, scale: 0.52 },
+      { name: "Ref point", x: 32.0856, y: 0.2847, scale: 1.0 },
+      { name: "NA2", x: -3.291, y: 27.2779, scale: 0.52 },
+      { name: "Ref point", x: -10.8002, y: 26.617, scale: 1.0 },
+      { name: "Ref point", x: 32.9146, y: -27.6016, scale: 1.0 },
+      { name: "Ref point", x: 5.65, y: 11.9686, scale: 1.0 },
+      { name: "Ref point", x: 5.65, y: -2.8455, scale: 1.0 },
+      { name: "A$C69E32D9E", x: 1.2496, y: 18.2311, scale: 1.0 }
+    ]
+  },
+  { 
+    name: "E-02", 
+    title: "MOUNTING DETAILS", 
+    scale: "1/2\" = 1'-0\"",
+    blocks: [
+      { name: "bollard elevation", x: 2.4797, y: 15.039, scale: 1.0 },
+      { name: "reach range and bollard", x: 0.0, y: 0.0, scale: 1.0 },
+      { name: "pick point", x: 18.6352, y: 16.7159, scale: 1.0 },
+      { name: "pick point", x: 25.2613, y: 18.4054, scale: 0.68 },
+      { name: "pick point", x: 27.8614, y: 14.1727, scale: 1.06 },
+      { name: "pick point", x: 25.7642, y: 8.0835, scale: 0.5 },
+      { name: "pick point", x: 18.5041, y: 8.7534, scale: 1.0 },
+      { name: "pick point", x: 15.4534, y: 18.4003, scale: 0.68 }
+    ]
+  },
+  { 
+    name: "E-03", 
+    title: "ELECTRICAL DAIGRAM AND CALCULATIONS", 
+    scale: "N.T.S.",
+    blocks: [
+      { name: "Calculation_2023", x: 0.0, y: 0.0, scale: 1.0 },
+      { name: "Calculation_2020", x: 0.0, y: 0.0, scale: 1.0 },
+      { name: "calculation_2017", x: 0.0, y: 0.0, scale: 1.0 }
+    ]
+  },
+  { 
+    name: "E-03.1", 
+    title: "VOLTAGE DROP AND CALCULATIONS", 
+    scale: "N.T.S.",
+    blocks: [
+      { name: "Ref point", x: 0.3541, y: 0.2847, scale: 1.0 },
+      { name: "Ref point", x: 0.3541, y: -0.048, scale: 1.0 },
+      { name: "Ref point", x: 0.3541, y: 23.6525, scale: 1.0 },
+      { name: "Ref point", x: 0.3541, y: 15.8619, scale: 1.0 }
+    ]
+  },
+  { 
+    name: "SS", 
+    title: "SPEC SHEETS", 
+    scale: "1/4\" = 1'-0\"",
+    blocks: [
+      { name: "Ref point", x: 0.3541, y: 0.2847, scale: 1.0 },
+      { name: "Ref point", x: 0.3541, y: 23.6525, scale: 1.0 },
+      { name: "Ref point", x: 0.3541, y: 0.2847, scale: 1.0 },
+      { name: "Ref point", x: 0.3541, y: 10.3538, scale: 1.0 }
+    ]
+  }
 ];
 
-export function generateAutoLispCode(layoutsList: string[]): string {
-  const layoutsLispList = layoutsList.map(name => `    "${name}"`).join("\n");
+function generateInsertLayoutBlocks(layouts: LayoutConfig[]): string {
+  let lisp = `;; ==========================================================================\n`;
+  lisp += `;; FUNCTION: InsertLayoutBlocks\n`;
+  lisp += `;; Description: Inserts layout-specific template blocks dynamically.\n`;
+  lisp += `;; ==========================================================================\n`;
+  lisp += `(defun InsertLayoutBlocks (layoutName / name)\n`;
+  lisp += `  (setq name (strcase layoutName))\n`;
+  lisp += `  (cond\n`;
+  
+  layouts.forEach(l => {
+    if (l.blocks && l.blocks.length > 0) {
+      const isSS = l.name === "SS" || /^SS(-?\d+)?$/.test(l.name);
+      if (isSS) {
+        lisp += `    ((or (= name "${l.name.toUpperCase()}") (= name "SS-01") (= name "SS"))\n`;
+      } else {
+        lisp += `    ((= name "${l.name.toUpperCase()}")\n`;
+      }
+
+      const blockIndexMap: Record<string, number> = {};
+
+      l.blocks.forEach(b => {
+        const bName = b.name;
+        if (blockIndexMap[bName] === undefined) {
+          blockIndexMap[bName] = 0;
+        }
+        const occurrenceIndex = blockIndexMap[bName];
+        blockIndexMap[bName]++;
+
+        let resolvedX = b.x;
+        let resolvedY = b.y;
+        let resolvedScale = b.scale;
+
+        const mapKey = BLOCK_COORDINATE_MAPS[l.name] ? l.name : (isSS ? "SS" : "");
+        const mappedBlocks = mapKey ? BLOCK_COORDINATE_MAPS[mapKey] : null;
+        if (mappedBlocks) {
+          const matches = mappedBlocks.filter(m => m.name.toLowerCase() === bName.toLowerCase());
+          if (matches[occurrenceIndex]) {
+            resolvedX = matches[occurrenceIndex].x;
+            resolvedY = matches[occurrenceIndex].y;
+            resolvedScale = matches[occurrenceIndex].scale;
+          }
+        }
+
+        if (bName.toUpperCase() === "SHEET CATALOG") {
+          lisp += `     (InsertSheetCatalogTable layoutName)\n`;
+        } else {
+          lisp += `     (InsertBlockAt layoutName "${bName}" ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)} ${resolvedScale.toFixed(4)})\n`;
+
+          // Add table header text for all G-01 blocks except TITLE BLOCK
+          // (TITLE BLOCK header is handled separately via project info)
+          if (l.name === "G-01" && bName.toUpperCase() !== "TITLE BLOCK") {
+            const escapedName = bName.replace(/"/g, '\\"');
+            lisp += `     ;; Table header: ${bName}\n`;
+            lisp += `     (AddTextToLayout layoutName "${escapedName}" ${resolvedX.toFixed(4)} ${(resolvedY + 0.1).toFixed(4)} 0.8)\n`;
+          }
+        }
+      });
+      lisp += `    )\n`;
+    }
+  });
+  
+  lisp += `  )\n  (princ)\n)`;
+  return lisp;
+}
+
+function generateTitleBlockText(projectInfo: ProjectInfo): string {
+  const { projectName, address, city, state, zip } = projectInfo;
+  const filled = projectName || address || city || state || zip;
+  if (!filled) return "; (Title Block text: fill in Project Info tab)";
+
+  const titleText = `${projectName} ELECTRIC VEHICLE CHARGING STATION ${address}, ${city}, ${state}, ${zip}`;
+  const escaped = titleText.replace(/"/g, '\\"');
+  return `(if (LayoutExists "G-01")\n  (AddTextToLayout "G-01" "${escaped}" 0.0 0.0 0.9)\n)`;
+}
+
+export function generateAutoLispCode(layoutsList: LayoutConfig[], projectInfo?: ProjectInfo): string {
+  const info: ProjectInfo = projectInfo || { projectName: "", address: "", city: "", state: "", zip: "" };
+  const layoutsLispList = layoutsList.map(l => `    "${l.name}"`).join("\n");
+  const catalogListLisp = layoutsList
+    .map(l => `         ("${l.name}" "${l.title.toUpperCase().replace(/"/g, '\\"')}")`)
+    .join("\n");
+  
+  const titlesLispLines = layoutsList
+    .map(l => {
+      const escapedTitle = l.title.toUpperCase().replace(/"/g, '\\"');
+      const escapedScale = l.scale.toUpperCase().replace(/"/g, '\\"');
+      return `  (if (LayoutExists "${l.name}")
+    (progn
+      (AddTextToLayout "${l.name}" "${escapedTitle}" 18.0 12.0 1.5)
+      (AddTextToLayout "${l.name}" "Scale: ${escapedScale}" 18.0 10.0 0.8)
+    )
+  )`;
+    })
+    .join("\n\n");
+
+  // Title Block project info text for G-01
+  const titleBlockText = generateTitleBlockText(info);
+  const titleBlockSection = layoutsList.some(l => l.name === "G-01")
+    ? `\n\n  ;; 4a. Title Block project information (G-01)\n  ${titleBlockText}`
+    : "";
 
   return `;; ==========================================================================
 ;; BricsCAD AutoLISP Layout Automation Engine - Phase 1
@@ -244,6 +502,23 @@ export function generateAutoLispCode(layoutsList: string[]): string {
 )
 
 ;; ==========================================================================
+;; FUNCTION: EnsureTextStyleVerdana
+;; Description: Ensures that the Verdana text style exists in the active drawing
+;;              with the font file "verdana.ttf".
+;; ==========================================================================
+(defun EnsureTextStyleVerdana (/ acadObj doc textStyles textStyle)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq textStyles (vla-get-textstyles doc))
+  (if (vl-catch-all-error-p (vl-catch-all-apply 'vla-item (list textStyles "Verdana")))
+    (progn
+      (setq textStyle (vla-add textStyles "Verdana"))
+      (vla-put-fontfile textStyle "verdana.ttf")
+    )
+  )
+)
+
+;; ==========================================================================
 ;; FUNCTION: InsertTitleBlock
 ;; Description: Inserts the title block at (0, 0, 0) on the layout.
 ;; Arguments:   layoutName (STR) - Name of layout to insert title block on.
@@ -279,6 +554,258 @@ export function generateAutoLispCode(layoutsList: string[]): string {
   )
   (princ)
 )
+
+;; ==========================================================================
+;; FUNCTION: CatalogTableInserted
+;; Description: Checks if a table with StyleName "Catalog Tables" at the Title Block coordinate
+;;              already exists on the layout.
+;; Arguments:   layoutName (STR) - Name of layout.
+;; Returns:     T if it already exists, nil otherwise.
+;; ==========================================================================
+(defun CatalogTableInserted (layoutName / acadObj doc layouts lay block inserted style insPt)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layouts (vla-get-layouts doc))
+  (setq lay (vla-item layouts layoutName))
+  (setq block (vla-get-block lay))
+  (setq inserted nil)
+  (vlax-for ent block
+    (if (= (vla-get-objectname ent) "AcDbTable")
+      (progn
+        (setq insPt (vl-catch-all-apply '(lambda () (vlax-safearray->list (vlax-variant-value (vla-get-insertionpoint ent))))))
+        (if (and (not (vl-catch-all-error-p insPt))
+                 (equal (car insPt) 0.375 0.01)
+                 (equal (cadr insPt) 23.625 0.01))
+          (setq inserted t)
+        )
+      )
+    )
+  )
+  inserted
+)
+
+;; ==========================================================================
+;; FUNCTION: InsertCatalogTable
+;; Description: Inserts a catalog table at the specified coordinate.
+;; Arguments:   layoutName (STR) - Name of layout.
+;; Returns:     None
+;; ==========================================================================
+(defun InsertCatalogTable (layoutName / acadObj doc layouts lay block pt tableObj)
+  (cond
+    ((CatalogTableInserted layoutName)
+     (princ (strcat "\\nCatalog table already present on layout: " layoutName ". Skipping insertion."))
+    )
+    (t
+     ;; Ensure Verdana text style is created
+     (EnsureTextStyleVerdana)
+     
+     (setq acadObj (vlax-get-acad-object))
+     (setq doc (vla-get-activedocument acadObj))
+     (setq layouts (vla-get-layouts doc))
+     (setq lay (vla-item layouts layoutName))
+     (setq block (vla-get-block lay))
+     
+     (princ (strcat "\\nInserting catalog table on layout: " layoutName))
+     
+     (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+     (vlax-safearray-fill pt '(0.375 23.625 0.0))
+     
+     (vl-catch-all-apply
+       '(lambda ()
+          ;; Create table with 1 row, 1 column, row height 2.5, column width 31.75
+          (setq tableObj (vla-AddTable block pt 1 1 2.5 31.75))
+          
+          ;; Set table style
+          (vl-catch-all-apply 'vlax-put-property (list tableObj 'StyleName "Catalog Tables"))
+          
+          ;; Set text style to Verdana for all row types
+          (vl-catch-all-apply 'vla-SetTextStyle (list tableObj 1 "Verdana")) ; 1 = acTitleRow
+          (vl-catch-all-apply 'vla-SetTextStyle (list tableObj 2 "Verdana")) ; 2 = acHeaderRow
+          (vl-catch-all-apply 'vla-SetTextStyle (list tableObj 4 "Verdana")) ; 4 = acDataRow
+          
+          ;; Set text height: Title 0.12, Headers/Data 0.08
+          (vl-catch-all-apply 'vla-SetTextHeight (list tableObj 1 0.12))
+          (vl-catch-all-apply 'vla-SetTextHeight (list tableObj 2 0.08))
+          (vl-catch-all-apply 'vla-SetTextHeight (list tableObj 4 0.08))
+          
+          ;; Enable and configure table breaks
+          (vl-catch-all-apply 'vla-put-EnableBreak (list tableObj :vlax-true))
+          (vl-catch-all-apply 'vla-put-TableBreakHeight (list tableObj 2.75))
+          (vl-catch-all-apply 'vla-put-TableBreakFlowDirection (list tableObj 1)) ; 1 = Right
+          (vl-catch-all-apply 'vla-put-BreakSpacing (list tableObj 1.0))
+        )
+      )
+    )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: SheetCatalogTableInserted
+;; Description: Checks if the Sheet Catalog table already exists at the correct coordinates.
+;; Arguments:   layoutName (STR) - Name of layout.
+;; Returns:     T if it already exists, nil otherwise.
+;; ==========================================================================
+(defun SheetCatalogTableInserted (layoutName / acadObj doc layouts lay block inserted insPt)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layouts (vla-get-layouts doc))
+  (setq lay (vla-item layouts layoutName))
+  (setq block (vla-get-block lay))
+  (setq inserted nil)
+  (vlax-for ent block
+    (if (= (vla-get-objectname ent) "AcDbTable")
+      (progn
+        (setq insPt (vl-catch-all-apply '(lambda () (vlax-safearray->list (vlax-variant-value (vla-get-insertionpoint ent))))))
+        (if (and (not (vl-catch-all-error-p insPt))
+                 (equal (car insPt) 0.375 0.01)
+                 (equal (cadr insPt) 21.125 0.01))
+          (setq inserted t)
+        )
+      )
+    )
+  )
+  inserted
+)
+
+;; ==========================================================================
+;; FUNCTION: InsertSheetCatalogTable
+;; Description: Inserts a dynamic Sheet Catalog table on the layout.
+;; Arguments:   layoutName (STR) - Name of layout.
+;; Returns:     None
+;; ==========================================================================
+(defun InsertSheetCatalogTable (layoutName / acadObj doc layouts lay block pt tableObj numRows i item layoutNameStr layoutTitleStr)
+  (cond
+    ((SheetCatalogTableInserted layoutName)
+     (princ (strcat "\\nSheet Catalog table already present on layout: " layoutName ". Skipping insertion."))
+    )
+    (t
+     (setq numRows ${layoutsList.length + 2})
+     (setq acadObj (vlax-get-acad-object))
+     (setq doc (vla-get-activedocument acadObj))
+     (setq layouts (vla-get-layouts doc))
+     (setq lay (vla-item layouts layoutName))
+     (setq block (vla-get-block lay))
+     
+     (princ (strcat "\\nInserting Sheet Catalog table on layout: " layoutName))
+     
+     (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+     (vlax-safearray-fill pt '(0.375 21.125 0.0))
+     
+     (vl-catch-all-apply
+       '(lambda ()
+          ;; Ensure Verdana text style is created
+          (EnsureTextStyleVerdana)
+          
+          ;; Create table: numRows rows, 2 columns, row height 0.35, column width 2.75
+          (setq tableObj (vla-AddTable block pt numRows 2 0.35 2.75))
+          
+          ;; Set table style
+          (vl-catch-all-apply 'vlax-put-property (list tableObj 'StyleName "Catalog Tables"))
+          
+          ;; Set text style to Verdana for all row types
+          (vl-catch-all-apply 'vla-SetTextStyle (list tableObj 1 "Verdana")) ; 1 = acTitleRow
+          (vl-catch-all-apply 'vla-SetTextStyle (list tableObj 2 "Verdana")) ; 2 = acHeaderRow
+          (vl-catch-all-apply 'vla-SetTextStyle (list tableObj 4 "Verdana")) ; 4 = acDataRow
+          
+          ;; Set text height: Title 0.12, Headers/Data 0.08
+          (vl-catch-all-apply 'vla-SetTextHeight (list tableObj 1 0.12))
+          (vl-catch-all-apply 'vla-SetTextHeight (list tableObj 2 0.08))
+          (vl-catch-all-apply 'vla-SetTextHeight (list tableObj 4 0.08))
+          
+          ;; Set column widths
+          (vla-SetColumnWidth tableObj 0 1.25)
+          (vla-SetColumnWidth tableObj 1 4.25)
+          
+          ;; Set table headers
+          (vla-SetText tableObj 0 0 "SHEET CATALOG")
+          (vla-SetText tableObj 1 0 "SHEET#")
+          (vla-SetText tableObj 1 1 "DESCRIPTION")
+          
+          ;; Populate layout data
+          (setq i 0)
+          (foreach item '(
+${catalogListLisp}
+          )
+            (setq layoutNameStr (car item))
+            (setq layoutTitleStr (cadr item))
+            (vla-SetText tableObj (+ 2 i) 0 layoutNameStr)
+            (vla-SetText tableObj (+ 2 i) 1 layoutTitleStr)
+            (setq i (1+ i))
+          )
+        )
+      )
+    )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: BlockAtCoordinateExists
+;; Description: Checks if a block reference with style name already exists at a coordinate.
+;; ==========================================================================
+(defun BlockAtCoordinateExists (layoutName blockName x y / acadObj doc layouts lay block exists effName insPt)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layouts (vla-get-layouts doc))
+  (setq lay (vla-item layouts layoutName))
+  (setq block (vla-get-block lay))
+  (setq exists nil)
+  (vlax-for ent block
+    (if (= (vla-get-objectname ent) "AcDbBlockReference")
+      (progn
+        (setq effName (vl-catch-all-apply '(lambda () (vla-get-effectivename ent))))
+        (if (vl-catch-all-error-p effName)
+          (setq effName (vl-catch-all-apply '(lambda () (vla-get-name ent))))
+        )
+        (setq insPt (vl-catch-all-apply '(lambda () (vlax-safearray->list (vlax-variant-value (vla-get-insertionpoint ent))))))
+        (if (and (not (vl-catch-all-error-p insPt))
+                 (not (vl-catch-all-error-p effName))
+                 (= (strcase effName) (strcase blockName))
+                 (equal (car insPt) x 0.01)
+                 (equal (cadr insPt) y 0.01)
+            )
+          (setq exists t)
+        )
+      )
+    )
+  )
+  exists
+)
+
+;; ==========================================================================
+;; FUNCTION: InsertBlockAt
+;; Description: Inserts a block definition at coordinates with a scale factor.
+;; ==========================================================================
+(defun InsertBlockAt (layoutName blockName x y scale / acadObj doc layouts lay block pt blockRef)
+  (cond
+    ((not (BlockExists blockName))
+     (princ (strcat "\\nWarning: Block definition '" blockName "' not found in drawing."))
+    )
+    ((BlockAtCoordinateExists layoutName blockName x y)
+     (princ (strcat "\\nBlock '" blockName "' already exists at (" (rtos x) "," (rtos y) ") on layout: " layoutName ". Skipping."))
+    )
+    (t
+     (setq acadObj (vlax-get-acad-object))
+     (setq doc (vla-get-activedocument acadObj))
+     (setq layouts (vla-get-layouts doc))
+     (setq lay (vla-item layouts layoutName))
+     (setq block (vla-get-block lay))
+     
+     (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+     (vlax-safearray-fill pt (list x y 0.0))
+     
+     (vl-catch-all-apply
+       '(lambda ()
+          (setq blockRef (vla-InsertBlock block pt blockName scale scale scale 0.0))
+        )
+     )
+    )
+  )
+  (princ)
+)
+
+${generateInsertLayoutBlocks(layoutsList)}
 
 ;; ==========================================================================
 ;; FUNCTION: CreateCustomViewport
@@ -414,6 +941,8 @@ export function generateAutoLispCode(layoutsList: string[]): string {
         (vla-put-taborder lay count)
         (ConfigureLayout name)
         (InsertTitleBlock name)
+        (InsertCatalogTable name)
+        (InsertLayoutBlocks name)
         (SetupLayoutViewport name)
         (princ (strcat "\\nLayout " name " created."))
       )
@@ -424,12 +953,28 @@ export function generateAutoLispCode(layoutsList: string[]): string {
         (vla-put-taborder lay count)
         (ConfigureLayout name)
         (InsertTitleBlock name)
+        (InsertCatalogTable name)
+        (InsertLayoutBlocks name)
         (SetupLayoutViewport name)
       )
     )
     (setq count (1+ count))
   )
   (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: ConfigureDrawingUnits
+;; Description: Configures linear/angular formats, units, and imperial settings.
+;; ==========================================================================
+(defun ConfigureDrawingUnits ()
+  (vl-catch-all-apply 'setvar (list "MEASUREMENT" 0)) ; Imperial
+  (vl-catch-all-apply 'setvar (list "INSUNITS" 1))     ; Inches
+  (vl-catch-all-apply 'setvar (list "LUNITS" 4))       ; Architectural
+  (vl-catch-all-apply 'setvar (list "LUPREC" 4))       ; 1/16" precision
+  (vl-catch-all-apply 'setvar (list "AUNITS" 0))       ; Decimal Degrees
+  (vl-catch-all-apply 'setvar (list "AUPREC" 2))       ; 2 decimal places
+  (princ "\\nDrawing units configured: Inches (Architectural, 1/16\\\" precision).")
 )
 
 ;; ==========================================================================
@@ -455,6 +1000,9 @@ export function generateAutoLispCode(layoutsList: string[]): string {
   (princ "\\nStarting CAD layout automation...")
   (princ "\\n==================================================")
   
+  ;; Configure units and measurement scale first
+  (ConfigureDrawingUnits)
+  
   ;; Define target layouts in the exact order requested
   (setq targetLayouts '(
 ${layoutsLispList}
@@ -466,7 +1014,10 @@ ${layoutsLispList}
   ;; 2. Construct layout structure in sequential order
   (CreateLayouts targetLayouts)
   
-  ;; 3. Zoom to fit sheets to screen (Zoom Extents)
+  ;; 3. Add layout-specific text titles/watermarks
+${titlesLispLines}${titleBlockSection}
+  
+  ;; 4. Zoom to fit sheets to screen (Zoom Extents)
   (ZoomExtentsAllLayouts targetLayouts)
   
   (princ "\\n==================================================")

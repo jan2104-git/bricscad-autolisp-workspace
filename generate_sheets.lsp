@@ -37,7 +37,7 @@
 ;; Arguments:   None
 ;; Returns:     None
 ;; ==========================================================================
-(defun DeleteExistingLayouts (/ acadObj doc layouts lay name)
+(defun DeleteExistingLayouts (/ acadObj doc layouts lay name namesToDelete)
   (setq acadObj (vlax-get-acad-object))
   (setq doc (vla-get-activedocument acadObj))
   (setq layouts (vla-get-layouts doc))
@@ -224,6 +224,23 @@
 )
 
 ;; ==========================================================================
+;; FUNCTION: EnsureTextStyleVerdana
+;; Description: Ensures that the Verdana text style exists in the active drawing
+;;              with the font file "verdana.ttf".
+;; ==========================================================================
+(defun EnsureTextStyleVerdana (/ acadObj doc textStyles textStyle)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq textStyles (vla-get-textstyles doc))
+  (if (vl-catch-all-error-p (vl-catch-all-apply 'vla-item (list textStyles "Verdana")))
+    (progn
+      (setq textStyle (vla-add textStyles "Verdana"))
+      (vla-put-fontfile textStyle "verdana.ttf")
+    )
+  )
+)
+
+;; ==========================================================================
 ;; FUNCTION: InsertTitleBlock
 ;; Description: Inserts the title block at (0, 0, 0) on the layout.
 ;; Arguments:   layoutName (STR) - Name of layout to insert title block on.
@@ -255,6 +272,326 @@
           (setq blockRef (vla-InsertBlock block pt name 1.0 1.0 1.0 0.0))
         )
      )
+    )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: CatalogTableInserted
+;; Description: Checks if a table with StyleName "Catalog Tables" at the Title Block coordinate
+;;              already exists on the layout.
+;; Arguments:   layoutName (STR) - Name of layout.
+;; Returns:     T if it already exists, nil otherwise.
+;; ==========================================================================
+(defun CatalogTableInserted (layoutName / acadObj doc layouts lay block inserted style insPt)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layouts (vla-get-layouts doc))
+  (setq lay (vla-item layouts layoutName))
+  (setq block (vla-get-block lay))
+  (setq inserted nil)
+  (vlax-for ent block
+    (if (= (vla-get-objectname ent) "AcDbTable")
+      (progn
+        (setq insPt (vl-catch-all-apply '(lambda () (vlax-safearray->list (vlax-variant-value (vla-get-insertionpoint ent))))))
+        (if (and (not (vl-catch-all-error-p insPt))
+                 (equal (car insPt) 0.375 0.01)
+                 (equal (cadr insPt) 23.625 0.01))
+          (setq inserted t)
+        )
+      )
+    )
+  )
+  inserted
+)
+
+;; ==========================================================================
+;; FUNCTION: InsertCatalogTable
+;; Description: Inserts a catalog table at the specified coordinate.
+;; Arguments:   layoutName (STR) - Name of layout.
+;; Returns:     None
+;; ==========================================================================
+(defun InsertCatalogTable (layoutName / acadObj doc layouts lay block pt tableObj)
+  (cond
+    ((CatalogTableInserted layoutName)
+     (princ (strcat "\nCatalog table already present on layout: " layoutName ". Skipping insertion."))
+    )
+    (t
+     ;; Ensure Verdana text style is created
+     (EnsureTextStyleVerdana)
+     
+     (setq acadObj (vlax-get-acad-object))
+     (setq doc (vla-get-activedocument acadObj))
+     (setq layouts (vla-get-layouts doc))
+     (setq lay (vla-item layouts layoutName))
+     (setq block (vla-get-block lay))
+     
+     (princ (strcat "\nInserting catalog table on layout: " layoutName))
+     
+     (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+     (vlax-safearray-fill pt '(0.375 23.625 0.0))
+     
+     (vl-catch-all-apply
+       '(lambda ()
+          ;; Create table with 1 row, 1 column, row height 2.5, column width 31.75
+          (setq tableObj (vla-AddTable block pt 1 1 2.5 31.75))
+          
+          ;; Set table style
+          (vl-catch-all-apply 'vlax-put-property (list tableObj 'StyleName "Catalog Tables"))
+          
+          ;; Set text style to Verdana for all row types
+          (vl-catch-all-apply 'vla-SetTextStyle (list tableObj 1 "Verdana")) ; 1 = acTitleRow
+          (vl-catch-all-apply 'vla-SetTextStyle (list tableObj 2 "Verdana")) ; 2 = acHeaderRow
+          (vl-catch-all-apply 'vla-SetTextStyle (list tableObj 4 "Verdana")) ; 4 = acDataRow
+          
+          ;; Set text height: Title 0.12, Headers/Data 0.08
+          (vl-catch-all-apply 'vla-SetTextHeight (list tableObj 1 0.12))
+          (vl-catch-all-apply 'vla-SetTextHeight (list tableObj 2 0.08))
+          (vl-catch-all-apply 'vla-SetTextHeight (list tableObj 4 0.08))
+          
+          ;; Enable and configure table breaks
+          (vl-catch-all-apply 'vla-put-EnableBreak (list tableObj :vlax-true))
+          (vl-catch-all-apply 'vla-put-TableBreakHeight (list tableObj 2.75))
+          (vl-catch-all-apply 'vla-put-TableBreakFlowDirection (list tableObj 1)) ; 1 = Right
+          (vl-catch-all-apply 'vla-put-BreakSpacing (list tableObj 1.0))
+        )
+      )
+    )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: SheetCatalogTableInserted
+;; Description: Checks if the Sheet Catalog table already exists at the correct coordinates.
+;; Arguments:   layoutName (STR) - Name of layout.
+;; Returns:     T if it already exists, nil otherwise.
+;; ==========================================================================
+(defun SheetCatalogTableInserted (layoutName / acadObj doc layouts lay block inserted insPt)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layouts (vla-get-layouts doc))
+  (setq lay (vla-item layouts layoutName))
+  (setq block (vla-get-block lay))
+  (setq inserted nil)
+  (vlax-for ent block
+    (if (= (vla-get-objectname ent) "AcDbTable")
+      (progn
+        (setq insPt (vl-catch-all-apply '(lambda () (vlax-safearray->list (vlax-variant-value (vla-get-insertionpoint ent))))))
+        (if (and (not (vl-catch-all-error-p insPt))
+                 (equal (car insPt) 0.375 0.01)
+                 (equal (cadr insPt) 21.125 0.01))
+          (setq inserted t)
+        )
+      )
+    )
+  )
+  inserted
+)
+
+;; ==========================================================================
+;; FUNCTION: InsertSheetCatalogTable
+;; Description: Inserts a dynamic Sheet Catalog table on the layout.
+;; Arguments:   layoutName (STR) - Name of layout.
+;; Returns:     None
+;; ==========================================================================
+(defun InsertSheetCatalogTable (layoutName / acadObj doc layouts lay block pt tableObj numRows i item layoutNameStr layoutTitleStr)
+  (cond
+    ((SheetCatalogTableInserted layoutName)
+     (princ (strcat "\nSheet Catalog table already present on layout: " layoutName ". Skipping insertion."))
+    )
+    (t
+     (setq numRows 11)
+     (setq acadObj (vlax-get-acad-object))
+     (setq doc (vla-get-activedocument acadObj))
+     (setq layouts (vla-get-layouts doc))
+     (setq lay (vla-item layouts layoutName))
+     (setq block (vla-get-block lay))
+     
+     (princ (strcat "\nInserting Sheet Catalog table on layout: " layoutName))
+     
+     (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+     (vlax-safearray-fill pt '(0.375 21.125 0.0))
+     
+     (vl-catch-all-apply
+       '(lambda ()
+          ;; Create table: numRows rows, 2 columns, row height 0.35, column width 2.75
+          (setq tableObj (vla-AddTable block pt numRows 2 0.35 2.75))
+          
+          ;; Set table style
+          (vl-catch-all-apply 'vlax-put-property (list tableObj 'StyleName "Catalog Tables"))
+          
+          ;; Set column widths
+          (vla-SetColumnWidth tableObj 0 1.25)
+          (vla-SetColumnWidth tableObj 1 4.25)
+          
+          ;; Set table headers
+          (vla-SetText tableObj 0 0 "SHEET CATALOG")
+          (vla-SetText tableObj 1 0 "SHEET#")
+          (vla-SetText tableObj 1 1 "DESCRIPTION")
+          
+          ;; Populate layout data
+          (setq i 0)
+          (foreach item '(
+         ("G-01" "COVER SHEET ")
+         ("G-02" "GENERAL NOTES")
+         ("A-01" "SITE PLAN")
+         ("E-01" "ENLARGED SITE PLAN")
+         ("E-02" "MOUNTING DETAILS")
+         ("E-03" "ELECTRICAL DAIGRAM AND CALCULATIONS")
+         ("E-03.1" "VOLTAGE DROP AND CALCULATIONS")
+         ("SS-01" "SPEC SHEETS")
+         ("SS-02" "STRUCTURAL PLAN & DETAILS")
+          )
+            (setq layoutNameStr (car item))
+            (setq layoutTitleStr (cadr item))
+            (vla-SetText tableObj (+ 2 i) 0 layoutNameStr)
+            (vla-SetText tableObj (+ 2 i) 1 layoutTitleStr)
+            (setq i (1+ i))
+          )
+        )
+      )
+    )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: BlockAtCoordinateExists
+;; Description: Checks if a block reference with style name already exists at a coordinate.
+;; ==========================================================================
+(defun BlockAtCoordinateExists (layoutName blockName x y / acadObj doc layouts lay block exists effName insPt)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layouts (vla-get-layouts doc))
+  (setq lay (vla-item layouts layoutName))
+  (setq block (vla-get-block lay))
+  (setq exists nil)
+  (vlax-for ent block
+    (if (= (vla-get-objectname ent) "AcDbBlockReference")
+      (progn
+        (setq effName (vl-catch-all-apply '(lambda () (vla-get-effectivename ent))))
+        (if (vl-catch-all-error-p effName)
+          (setq effName (vl-catch-all-apply '(lambda () (vla-get-name ent))))
+        )
+        (setq insPt (vl-catch-all-apply '(lambda () (vlax-safearray->list (vlax-variant-value (vla-get-insertionpoint ent))))))
+        (if (and (not (vl-catch-all-error-p insPt))
+                 (not (vl-catch-all-error-p effName))
+                 (= (strcase effName) (strcase blockName))
+                 (equal (car insPt) x 0.01)
+                 (equal (cadr insPt) y 0.01)
+            )
+          (setq exists t)
+        )
+      )
+    )
+  )
+  exists
+)
+
+;; ==========================================================================
+;; FUNCTION: InsertBlockAt
+;; Description: Inserts a block definition at coordinates with a scale factor.
+;; ==========================================================================
+(defun InsertBlockAt (layoutName blockName x y scale / acadObj doc layouts lay block pt blockRef)
+  (cond
+    ((not (BlockExists blockName))
+     (princ (strcat "\nWarning: Block definition '" blockName "' not found in drawing."))
+    )
+    ((BlockAtCoordinateExists layoutName blockName x y)
+     (princ (strcat "\nBlock '" blockName "' already exists at (" (rtos x) "," (rtos y) ") on layout: " layoutName ". Skipping."))
+    )
+    (t
+     (setq acadObj (vlax-get-acad-object))
+     (setq doc (vla-get-activedocument acadObj))
+     (setq layouts (vla-get-layouts doc))
+     (setq lay (vla-item layouts layoutName))
+     (setq block (vla-get-block lay))
+     
+     (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+     (vlax-safearray-fill pt (list x y 0.0))
+     
+     (vl-catch-all-apply
+       '(lambda ()
+          (setq blockRef (vla-InsertBlock block pt blockName scale scale scale 0.0))
+        )
+     )
+    )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: InsertLayoutBlocks
+;; Description: Inserts layout-specific template blocks dynamically.
+;; ==========================================================================
+(defun InsertLayoutBlocks (layoutName / name)
+  (setq name (strcase layoutName))
+  (cond
+    ((= name "G-01")
+     (InsertBlockAt layoutName "TITLE BLOCK" 0.3750 23.6250 1.0000)
+     (InsertSheetCatalogTable layoutName)
+     (InsertBlockAt layoutName "LOCATION MAP" 5.8750 21.1250 1.0000)
+     ;; Table header: LOCATION MAP
+     (AddTextToLayout layoutName "LOCATION MAP" 5.8750 21.2250 0.8)
+     (InsertBlockAt layoutName "GENERAL NOTES" 5.8750 10.1250 1.0000)
+     ;; Table header: GENERAL NOTES
+     (AddTextToLayout layoutName "GENERAL NOTES" 5.8750 10.2250 0.8)
+     (InsertBlockAt layoutName "ENGINEERING SCOPE OF WORK" 15.5000 10.1250 1.0000)
+     ;; Table header: ENGINEERING SCOPE OF WORK
+     (AddTextToLayout layoutName "ENGINEERING SCOPE OF WORK" 15.5000 10.2250 0.8)
+     (InsertBlockAt layoutName "LOCATION INFORMATION" 25.0625 21.1250 1.0000)
+     ;; Table header: LOCATION INFORMATION
+     (AddTextToLayout layoutName "LOCATION INFORMATION" 25.0625 21.2250 0.8)
+     (InsertBlockAt layoutName "APPLICABLE CODES AND COMPLIANCE" 25.0625 17.6875 1.0000)
+     ;; Table header: APPLICABLE CODES AND COMPLIANCE
+     (AddTextToLayout layoutName "APPLICABLE CODES AND COMPLIANCE" 25.0625 17.7875 0.8)
+     (InsertBlockAt layoutName "PROJECT SCOPE OF WORK" 25.0625 12.3125 1.0000)
+     ;; Table header: PROJECT SCOPE OF WORK
+     (AddTextToLayout layoutName "PROJECT SCOPE OF WORK" 25.0625 12.4125 0.8)
+     (InsertBlockAt layoutName "VICINITY MAP" 25.0625 6.6875 1.0000)
+     ;; Table header: VICINITY MAP
+     (AddTextToLayout layoutName "VICINITY MAP" 25.0625 6.7875 0.8)
+    )
+    ((= name "E-01")
+     (InsertBlockAt layoutName "Ref point" 5.6500 0.2847 1.0000)
+     (InsertBlockAt layoutName "Ref point" 0.3541 23.6525 1.0000)
+     (InsertBlockAt layoutName "NA2" 31.4319 0.8653 0.5200)
+     (InsertBlockAt layoutName "Ref point" 32.0856 0.2847 1.0000)
+     (InsertBlockAt layoutName "NA2" -3.2910 27.2779 0.5200)
+     (InsertBlockAt layoutName "Ref point" -10.8002 26.6170 1.0000)
+     (InsertBlockAt layoutName "Ref point" 32.9146 -27.6016 1.0000)
+     (InsertBlockAt layoutName "Ref point" 5.6500 11.9686 1.0000)
+     (InsertBlockAt layoutName "Ref point" 5.6500 -2.8455 1.0000)
+     (InsertBlockAt layoutName "A$C69E32D9E" 1.2496 18.2311 1.0000)
+    )
+    ((= name "E-02")
+     (InsertBlockAt layoutName "bollard elevation" 2.4797 15.0390 1.0000)
+     (InsertBlockAt layoutName "reach range and bollard" 0.0000 0.0000 1.0000)
+     (InsertBlockAt layoutName "pick point" 18.6352 16.7159 1.0000)
+     (InsertBlockAt layoutName "pick point" 25.2613 18.4054 0.6800)
+     (InsertBlockAt layoutName "pick point" 27.8614 14.1727 1.0600)
+     (InsertBlockAt layoutName "pick point" 25.7642 8.0835 0.5000)
+     (InsertBlockAt layoutName "pick point" 18.5041 8.7534 1.0000)
+     (InsertBlockAt layoutName "pick point" 15.4534 18.4003 0.6800)
+    )
+    ((= name "E-03")
+     (InsertBlockAt layoutName "Calculation_2023" 0.0000 0.0000 1.0000)
+     (InsertBlockAt layoutName "Calculation_2020" 0.0000 0.0000 1.0000)
+     (InsertBlockAt layoutName "calculation_2017" 0.0000 0.0000 1.0000)
+    )
+    ((= name "E-03.1")
+     (InsertBlockAt layoutName "Ref point" 0.3541 0.2847 1.0000)
+     (InsertBlockAt layoutName "Ref point" 0.3541 -0.0480 1.0000)
+     (InsertBlockAt layoutName "Ref point" 0.3541 23.6525 1.0000)
+     (InsertBlockAt layoutName "Ref point" 0.3541 15.8619 1.0000)
+    )
+    ((or (= name "SS-01") (= name "SS-01") (= name "SS"))
+     (InsertBlockAt layoutName "Ref point" 0.3541 0.2847 1.0000)
+     (InsertBlockAt layoutName "Ref point" 0.3541 23.6525 1.0000)
+     (InsertBlockAt layoutName "Ref point" 0.3541 0.2847 1.0000)
+     (InsertBlockAt layoutName "Ref point" 0.3541 10.3538 1.0000)
     )
   )
   (princ)
@@ -294,42 +631,42 @@
 
 ;; ==========================================================================
 ;; FUNCTION: SetupLayoutViewport
-;; Description: Deletes all auto-created model space viewports on a layout.
-;;              Uses viewport number to identify and remove non-sheet viewports.
-;;              vla-get-viewport is NOT used as it is unsupported in BricsCAD.
+;; Description: Checks if any viewport with ID > 1 exists. If none exist,
+;;              deletes default viewports and creates the custom one.
 ;; Arguments:   layoutName (STR) - Name of layout.
 ;; Returns:     None
 ;; ==========================================================================
-(defun SetupLayoutViewport (layoutName / acadObj doc layouts lay block entsToDelete ent)
+(defun SetupLayoutViewport (layoutName / acadObj doc layouts lay block layoutVportId entId)
   (setq acadObj (vlax-get-acad-object))
   (setq doc (vla-get-activedocument acadObj))
   (setq layouts (vla-get-layouts doc))
   (setq lay (vla-item layouts layoutName))
   (setq block (vla-get-block lay))
   
-  ;; Collect viewport entities with number > 1 (these are model-space viewports)
-  ;; Viewport number 1 is the sheet boundary — we must NOT delete that one.
-  (setq entsToDelete '())
-  (vlax-for ent block
-    (if (= (vla-get-objectname ent) "AcDbViewport")
-      (if (vl-catch-all-error-p
-            (vl-catch-all-apply
-              '(lambda ()
-                 (if (> (vla-get-number ent) 1)
-                   (setq entsToDelete (cons ent entsToDelete))
-                 )
-               )
-            )
-          )
-        nil
-      )
-    )
+  ;; Get the ObjectID of the layout's own sheet viewport (Viewport 1)
+  (setq layoutVportId (vl-catch-all-apply 'vla-get-objectid (list (vla-get-viewport lay))))
+  (if (vl-catch-all-error-p layoutVportId)
+    (setq layoutVportId nil)
   )
   
-  ;; Delete collected viewports outside the iteration loop
-  (foreach vp entsToDelete
-    (princ (strcat "\nRemoving default viewport on layout: " layoutName))
-    (vl-catch-all-apply 'vla-delete (list vp))
+  (vlax-for ent block
+    (if (= (vla-get-objectname ent) "AcDbViewport")
+      (progn
+        (setq entId (vla-get-objectid ent))
+        (cond
+          ;; Match against the sheet viewport ObjectID if available
+          ((and layoutVportId (/= entId layoutVportId))
+           (princ (strcat "\nDeleting viewport on layout: " layoutName))
+           (vl-catch-all-apply 'vla-delete (list ent))
+          )
+          ;; Fallback: check if viewport number is greater than 1
+          ((and (not layoutVportId) (> (vla-get-number ent) 1))
+           (princ (strcat "\nDeleting viewport on layout: " layoutName))
+           (vl-catch-all-apply 'vla-delete (list ent))
+          )
+        )
+      )
+    )
   )
   (princ)
 )
@@ -394,6 +731,8 @@
         (vla-put-taborder lay count)
         (ConfigureLayout name)
         (InsertTitleBlock name)
+        (InsertCatalogTable name)
+        (InsertLayoutBlocks name)
         (SetupLayoutViewport name)
         (princ (strcat "\nLayout " name " created."))
       )
@@ -404,12 +743,28 @@
         (vla-put-taborder lay count)
         (ConfigureLayout name)
         (InsertTitleBlock name)
+        (InsertCatalogTable name)
+        (InsertLayoutBlocks name)
         (SetupLayoutViewport name)
       )
     )
     (setq count (1+ count))
   )
   (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: ConfigureDrawingUnits
+;; Description: Configures linear/angular formats, units, and imperial settings.
+;; ==========================================================================
+(defun ConfigureDrawingUnits ()
+  (vl-catch-all-apply 'setvar (list "MEASUREMENT" 0)) ; Imperial
+  (vl-catch-all-apply 'setvar (list "INSUNITS" 1))     ; Inches
+  (vl-catch-all-apply 'setvar (list "LUNITS" 4))       ; Architectural
+  (vl-catch-all-apply 'setvar (list "LUPREC" 4))       ; 1/16" precision
+  (vl-catch-all-apply 'setvar (list "AUNITS" 0))       ; Decimal Degrees
+  (vl-catch-all-apply 'setvar (list "AUPREC" 2))       ; 2 decimal places
+  (princ "\nDrawing units configured: Inches (Architectural, 1/16\" precision).")
 )
 
 ;; ==========================================================================
@@ -435,6 +790,9 @@
   (princ "\nStarting CAD layout automation...")
   (princ "\n==================================================")
   
+  ;; Configure units and measurement scale first
+  (ConfigureDrawingUnits)
+  
   ;; Define target layouts in the exact order requested
   (setq targetLayouts '(
     "G-01"
@@ -444,8 +802,8 @@
     "E-02"
     "E-03"
     "E-03.1"
-    "E-03.2"
     "SS-01"
+    "SS-02"
   ))
   
   ;; 1. Erase non-Model layouts
@@ -454,7 +812,76 @@
   ;; 2. Construct layout structure in sequential order
   (CreateLayouts targetLayouts)
   
-  ;; 3. Zoom to fit sheets to screen (Zoom Extents)
+  ;; 3. Add layout-specific text titles/watermarks
+  (if (LayoutExists "G-01")
+    (progn
+      (AddTextToLayout "G-01" "COVER SHEET " 18.0 12.0 1.5)
+      (AddTextToLayout "G-01" "Scale: 1:1" 18.0 10.0 0.8)
+    )
+  )
+
+  (if (LayoutExists "G-02")
+    (progn
+      (AddTextToLayout "G-02" "GENERAL NOTES" 18.0 12.0 1.5)
+      (AddTextToLayout "G-02" "Scale: 1:1" 18.0 10.0 0.8)
+    )
+  )
+
+  (if (LayoutExists "A-01")
+    (progn
+      (AddTextToLayout "A-01" "SITE PLAN" 18.0 12.0 1.5)
+      (AddTextToLayout "A-01" "Scale: 1/4\" = 1'-0\"" 18.0 10.0 0.8)
+    )
+  )
+
+  (if (LayoutExists "E-01")
+    (progn
+      (AddTextToLayout "E-01" "ENLARGED SITE PLAN" 18.0 12.0 1.5)
+      (AddTextToLayout "E-01" "Scale: N.T.S." 18.0 10.0 0.8)
+    )
+  )
+
+  (if (LayoutExists "E-02")
+    (progn
+      (AddTextToLayout "E-02" "MOUNTING DETAILS" 18.0 12.0 1.5)
+      (AddTextToLayout "E-02" "Scale: 1/2\" = 1'-0\"" 18.0 10.0 0.8)
+    )
+  )
+
+  (if (LayoutExists "E-03")
+    (progn
+      (AddTextToLayout "E-03" "ELECTRICAL DAIGRAM AND CALCULATIONS" 18.0 12.0 1.5)
+      (AddTextToLayout "E-03" "Scale: N.T.S." 18.0 10.0 0.8)
+    )
+  )
+
+  (if (LayoutExists "E-03.1")
+    (progn
+      (AddTextToLayout "E-03.1" "VOLTAGE DROP AND CALCULATIONS" 18.0 12.0 1.5)
+      (AddTextToLayout "E-03.1" "Scale: N.T.S." 18.0 10.0 0.8)
+    )
+  )
+
+  (if (LayoutExists "SS-01")
+    (progn
+      (AddTextToLayout "SS-01" "SPEC SHEETS" 18.0 12.0 1.5)
+      (AddTextToLayout "SS-01" "Scale: 1/4\" = 1'-0\"" 18.0 10.0 0.8)
+    )
+  )
+
+  (if (LayoutExists "SS-02")
+    (progn
+      (AddTextToLayout "SS-02" "STRUCTURAL PLAN & DETAILS" 18.0 12.0 1.5)
+      (AddTextToLayout "SS-02" "Scale: 1/4\" = 1'-0\"" 18.0 10.0 0.8)
+    )
+  )
+
+  ;; 4a. Title Block project information (G-01)
+  (if (LayoutExists "G-01")
+  (AddTextToLayout "G-01" "MOMO HUT ELECTRIC VEHICLE CHARGING STATION 198, PEDIGREE LANE, FUN, UJ, 34563" 0.0 0.0 0.9)
+)
+  
+  ;; 4. Zoom to fit sheets to screen (Zoom Extents)
   (ZoomExtentsAllLayouts targetLayouts)
   
   (princ "\n==================================================")

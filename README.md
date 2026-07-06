@@ -1,20 +1,45 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# BricsCAD Sheet Layout Automation Tool
 
-# Run and deploy your AI Studio app
+An AutoLISP-powered sheet generation and CAD permit plan template replication system designed for BricsCAD (V20+) and AutoCAD.
 
-This contains everything you need to run your app locally.
+---
 
-View your app in AI Studio: https://ai.studio/apps/36171b1b-7aad-43dc-b12a-0b20ca588e8a
+## Active Engine Scripts
 
-## Run Locally
+1. **Sheet Generator**: [`generate_sheets.lsp`](./generate_sheets.lsp)
+   - Automated builder which deletes old layouts, creates new tabs in sequence, and applies page setups.
+   - Configures linear/angular units, precision format, and measurement scales.
+   - Positions title blocks, catalog tables, text watermarks, and specific coordinate block references.
+2. **Template UI Engine**: [`src/utils/lispGenerator.ts`](./src/utils/lispGenerator.ts)
+   - Synchronizes layouts setup selections from the Web UI dashboard into LISP commands.
 
-**Prerequisites:**  Node.js
+---
 
+## Running Guide
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+### Step 1: Open Target Project DWG
+Open the DWG project drawing that you want to configure with layouts in BricsCAD.
+
+### Step 2: Load the Automation Script
+Load the sheet generator:
+```lisp
+(load "generate_sheets.lsp")
+```
+
+### Step 3: Run Sheet Generation
+Execute drawing layout setup:
+```lisp
+LAYOUTSSETUP
+```
+or
+```lisp
+MAIN
+```
+Verify layouts (`E-01`, `E-02`, `E-03`, `SS-01`, etc.) are created and positioned correctly in sequence.
+
+### Reloading During Development
+If you make changes to the script file, you can reload it instantly in BricsCAD by typing:
+```lisp
+RL
+```
+

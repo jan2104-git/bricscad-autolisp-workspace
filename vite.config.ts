@@ -17,8 +17,8 @@ export default defineConfig(() => {
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {
-        // Exclude .lsp files from watcher - saving generate_sheets.lsp should NOT trigger page reload
-        ignored: ['**/*.lsp'],
+        // Exclude all LISP files from watcher - saving generate_sheets.lsp should NOT trigger page reload
+        ignored: ['**/generate_sheets.lsp', '**/on_doc_load.lsp', '**/*.lsp'],
       },
     },
   };
