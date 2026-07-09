@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# BricsCAD / AutoCAD drawing files (may contain project/client data)
+*.dwg
+*.dwl
+*.dwl2
+*.bak
+*.tmp
+*.dwg.bak
+plan.*

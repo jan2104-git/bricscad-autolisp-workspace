@@ -1,0 +1,6 @@
+{
+  "name": "BricsCAD AutoLISP Workspace",
+  "description": "An interactive developer workspace and CAD simulator for BricsCAD AutoLISP, supporting automatic layout creation, script generation, and AI-assisted debugging.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
