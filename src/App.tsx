@@ -4,10 +4,12 @@ import {
   LayoutConfig,
   ProjectInfo,
   BLOCK_COORDINATE_MAPS,
-  generateAutoLispCode
+  generateAutoLispCode,
+  DEFAULT_PROJECT_SCOPE
 } from "./utils/lispGenerator";
 import CADSimulator from "./components/CADSimulator";
 import SheetLayoutMapper from "./components/SheetLayoutMapper";
+import WireSizer from "./components/WireSizer";
 import { 
   Copy, 
   Check, 
@@ -20,7 +22,8 @@ import {
   ArrowUp,
   ArrowDown,
   ClipboardList,
-  Lock
+  Lock,
+  Trash2
 } from "lucide-react";
 
 export default function App() {
@@ -29,8 +32,8 @@ export default function App() {
       const saved = localStorage.getItem("bricscad_layouts_config");
       if (saved) {
         const parsed = JSON.parse(saved) as LayoutConfig[];
-        // Auto-migration to the new default layouts config if A-01 is missing
-        if (!parsed.some(l => l.name === "A-01")) {
+        // Auto-migration to the new default layouts config if A-01 is missing or E-03 lacks new default tables
+        if (!parsed.some(l => l.name === "A-01") || parsed.some(l => l.name === "E-03" && l.blocks && !l.blocks.some(b => b.name === "CONDUIT TABLE"))) {
           localStorage.setItem("bricscad_layouts_config", JSON.stringify(DEFAULT_LAYOUTS_CONFIG));
           return DEFAULT_LAYOUTS_CONFIG;
         }
@@ -69,14 +72,32 @@ export default function App() {
   const [copied, setCopied] = useState<boolean>(false);
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [editingNames, setEditingNames] = useState<Record<number, string>>({});
-  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<"sequence" | "blocks" | "project" | "lisp">("sequence");
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<"sequence" | "blocks" | "general" | "lisp">("sequence");
+  const [activeSheetSlide, setActiveSheetSlide] = useState<"inputs" | "tables">("inputs");
   const [showMapper, setShowMapper] = useState(false);
   const [projectInfo, setProjectInfo] = useState<ProjectInfo>(() => {
     try {
       const saved = localStorage.getItem("bricscad_project_info");
-      if (saved) return JSON.parse(saved) as ProjectInfo;
+      if (saved) {
+        const parsed = JSON.parse(saved) as ProjectInfo;
+        if (!parsed.projectScope || parsed.projectScope.length === 0) {
+          parsed.projectScope = DEFAULT_PROJECT_SCOPE;
+        }
+        return parsed;
+      }
     } catch {}
-    return { projectName: "", address: "", city: "", state: "", zip: "" };
+    return { 
+      projectName: "", 
+      address: "", 
+      city: "", 
+      state: "", 
+      zip: "",
+      siteCoordinates: "",
+      county: "",
+      permittingAuthority: "",
+      utility: "",
+      projectScope: DEFAULT_PROJECT_SCOPE 
+    };
   });
 
   const updateProjectInfo = (updated: ProjectInfo) => {
@@ -369,15 +390,15 @@ export default function App() {
                   BLOCKS
                 </button>
                 <button
-                  onClick={() => setActiveWorkspaceTab("project")}
+                  onClick={() => setActiveWorkspaceTab("general")}
                   className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
-                    activeWorkspaceTab === "project"
+                    activeWorkspaceTab === "general"
                       ? "bg-emerald-950/40 text-emerald-400 border border-emerald-500/25 shadow-md shadow-emerald-500/5"
                       : "hover:bg-slate-900 text-slate-500 hover:text-slate-350"
                   }`}
                 >
                   <ClipboardList className="w-3.5 h-3.5" />
-                  PROJECT INFO
+                  GENERAL INPUTS
                 </button>
                 <button
                   onClick={() => setActiveWorkspaceTab("lisp")}
@@ -677,8 +698,32 @@ export default function App() {
 
                     return (
                       <div className="flex flex-col flex-1 min-h-0 overflow-hidden pt-3">
-                        {/* === BLOCKS TABLE + ADD FORM === */}
-                        <div className="flex-1 px-4 pb-4 flex flex-col gap-3 overflow-y-auto scrollbar-thin scrollbar-thumb-slate-850 min-h-0">
+                        {/* Sub-slide navigation (Inputs vs. Tables) */}
+                        <div className="flex border-b border-slate-900 bg-slate-950/20 px-4 py-1.5 gap-2 shrink-0">
+                          <button
+                            onClick={() => setActiveSheetSlide("inputs")}
+                            className={`px-4 py-1.5 text-xs font-mono rounded-lg border font-semibold transition-all ${
+                              activeSheetSlide === "inputs"
+                                ? "bg-sky-950/40 text-sky-400 border-sky-500/20 shadow-md shadow-sky-500/5 font-bold"
+                                : "bg-transparent border-transparent hover:bg-slate-900 text-slate-500 hover:text-slate-350"
+                            }`}
+                          >
+                            Inputs (Blocks)
+                          </button>
+                          <button
+                            onClick={() => setActiveSheetSlide("tables")}
+                            className={`px-4 py-1.5 text-xs font-mono rounded-lg border font-semibold transition-all ${
+                              activeSheetSlide === "tables"
+                                ? "bg-sky-950/40 text-sky-400 border-sky-500/20 shadow-md shadow-sky-500/5 font-bold"
+                                : "bg-transparent border-transparent hover:bg-slate-900 text-slate-500 hover:text-slate-350"
+                            }`}
+                          >
+                            Tables
+                          </button>
+                        </div>
+
+                        {activeSheetSlide === "inputs" ? (
+                          <div className="flex-1 px-4 pb-4 flex flex-col gap-3 overflow-y-auto scrollbar-thin scrollbar-thumb-slate-850 min-h-0">
 
                           {/* Header row */}
                           <div className="flex items-center justify-between pt-1 shrink-0">
@@ -803,22 +848,70 @@ export default function App() {
                             </div>
                           )}
                         </div>
+                      ) : (
+                        <div className="flex-1 px-4 pb-4 flex flex-col gap-4 overflow-y-auto scrollbar-thin scrollbar-thumb-slate-850 min-h-0">
+                          {/* 1. G-01 Cover Sheet Catalog Preview */}
+                          {layout.name === "G-01" && (
+                            <div className="flex flex-col gap-3">
+                              <div>
+                                <h4 className="text-xs font-mono font-bold text-sky-400 uppercase tracking-wider mb-1">Sheet Catalog (Cover Sheet)</h4>
+                                <p className="text-[10px] text-slate-500 mb-2">This table is automatically generated from your active drawing sheet list.</p>
+                              </div>
+                              <div className="border border-slate-850 rounded-lg overflow-hidden bg-slate-950/20">
+                                <table className="w-full text-left font-sans text-xs">
+                                  <thead>
+                                    <tr className="bg-slate-950/50 border-b border-slate-850 text-[10px] uppercase font-mono font-bold text-slate-500 tracking-wider">
+                                      <th className="py-2 px-3 w-28">Sheet No.</th>
+                                      <th className="py-2 px-3">Title</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {layouts.map((l, idx) => (
+                                      <tr key={idx} className="border-b border-slate-900/50">
+                                        <td className="py-1.5 px-3 font-mono font-semibold text-sky-400">{l.name}</td>
+                                        <td className="py-1.5 px-3 text-slate-300 font-mono uppercase">{l.title || "-"}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* 2. NEC Conductor Sizing Dashboard */}
+                          {(layout.blocks || []).some(b => b.name.toUpperCase() === "CONDUIT TABLE" || b.name.toUpperCase() === "WIRE CALCULATION") ? (
+                            <WireSizer
+                              layout={layout}
+                              layouts={layouts}
+                              selectedLayoutIndex={selectedLayoutIndex}
+                              updateLayouts={updateLayouts}
+                              saveLispToDisk={saveLispToDisk}
+                            />
+                          ) : layout.name !== "G-01" && (
+                            <div className="flex flex-col items-center justify-center text-slate-500 py-12 text-center select-none">
+                              <Cpu className="w-8 h-8 opacity-20 mb-2 animate-pulse" />
+                              <p className="italic text-xs">No customizable tables configured on this sheet.</p>
+                              <p className="text-[10px] text-slate-600 mt-1 max-w-[240px]">Registered tables like Conduit Table and Wire Calculation blocks will show editors here.</p>
+                            </div>
+                          )}
+                        </div>
+                      )}
                       </div>
                     );
                   })()}
                 </div>
 
-              ) : activeWorkspaceTab === "project" ? (
+              ) : activeWorkspaceTab === "general" ? (
                 <div className="flex flex-col flex-1 min-h-0 overflow-y-auto">
-                  {/* Project Info Header */}
+                  {/* General Inputs Header */}
                   <div className="p-4 border-b border-slate-800/60 bg-slate-900/10 flex items-center justify-between shrink-0">
                     <div>
                       <h2 className="text-xs font-bold text-emerald-400 uppercase tracking-widest font-mono flex items-center gap-2">
                         <ClipboardList className="w-4 h-4" />
-                        Project Information
+                        General Inputs
                       </h2>
                       <p className="text-[10px] text-slate-500 font-sans mt-0.5">
-                        These values populate the <span className="font-mono text-sky-400">TITLE BLOCK</span> on <span className="font-mono text-sky-400">G-01</span>
+                        These values populate the <span className="font-mono text-sky-400">LOCATION INFORMATION</span> and <span className="font-mono text-sky-400">TITLE BLOCK</span> on <span className="font-mono text-sky-400">G-01</span>
                       </p>
                     </div>
                   </div>
@@ -883,6 +976,160 @@ export default function App() {
                           maxLength={10}
                           className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
                         />
+                      </div>
+                    </div>
+
+                    {/* Location Information standard fields */}
+                    <div className="border-t border-slate-800/80 pt-4 mt-4">
+                      <h4 className="text-xs font-mono font-bold text-slate-300 uppercase tracking-wider mb-3 text-emerald-400">Location Information (Standard Left Column)</h4>
+                      
+                      <div className="grid grid-cols-2 gap-3 mb-3">
+                        <div>
+                          <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">Site Coordinates</label>
+                          <input
+                            type="text"
+                            value={projectInfo.siteCoordinates || ""}
+                            onChange={(e) => updateProjectInfo({ ...projectInfo, siteCoordinates: e.target.value })}
+                            placeholder="e.g. 34.0522, -118.2437"
+                            className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">County</label>
+                          <input
+                            type="text"
+                            value={projectInfo.county || ""}
+                            onChange={(e) => updateProjectInfo({ ...projectInfo, county: e.target.value })}
+                            placeholder="e.g. LOS ANGELES"
+                            className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">Permitting Authority</label>
+                          <input
+                            type="text"
+                            value={projectInfo.permittingAuthority || ""}
+                            onChange={(e) => updateProjectInfo({ ...projectInfo, permittingAuthority: e.target.value })}
+                            placeholder="e.g. LADBS"
+                            className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">Utility</label>
+                          <input
+                            type="text"
+                            value={projectInfo.utility || ""}
+                            onChange={(e) => updateProjectInfo({ ...projectInfo, utility: e.target.value })}
+                            placeholder="e.g. LADWP"
+                            className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* EV Charger Specifications */}
+                    <div className="border-t border-slate-800/80 pt-4 mt-4">
+                      <h4 className="text-xs font-mono font-bold text-slate-300 uppercase tracking-wider mb-3 text-emerald-400">EV Charger Specifications</h4>
+                      
+                      <div className="grid grid-cols-2 gap-3 mb-3">
+                        <div>
+                          <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">EV Charger Name</label>
+                          <input
+                            type="text"
+                            value={projectInfo.evChargerName || ""}
+                            onChange={(e) => updateProjectInfo({ ...projectInfo, evChargerName: e.target.value })}
+                            placeholder="e.g. DUAL-PORT EVSE-240V"
+                            className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">EV Charger Model</label>
+                          <input
+                            type="text"
+                            value={projectInfo.evChargerModel || ""}
+                            onChange={(e) => updateProjectInfo({ ...projectInfo, evChargerModel: e.target.value })}
+                            placeholder="e.g. CPF50-L18"
+                            className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">Manufacturer</label>
+                        <input
+                          type="text"
+                          value={projectInfo.manufacturer || ""}
+                          onChange={(e) => updateProjectInfo({ ...projectInfo, manufacturer: e.target.value })}
+                          placeholder="e.g. CHARGEPOINT"
+                          className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Customizable Project Scope of Work */}
+                    <div className="border-t border-slate-800/80 pt-4 mt-4">
+                      <div className="flex items-center justify-between mb-3">
+                        <h4 className="text-xs font-mono font-bold text-slate-300 uppercase tracking-wider text-emerald-400">Project Scope of Work</h4>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const currentScope = projectInfo.projectScope || [];
+                            updateProjectInfo({
+                              ...projectInfo,
+                              projectScope: [...currentScope, { scope: "", details: "" }]
+                            });
+                          }}
+                          className="flex items-center gap-1.5 px-2.5 py-1.5 bg-emerald-950 hover:bg-emerald-900/80 border border-emerald-800/40 text-emerald-400 hover:text-emerald-300 rounded-lg text-[10px] font-bold font-mono tracking-wider transition-all animate-pulse"
+                        >
+                          <Plus className="w-3 h-3" /> Add Row
+                        </button>
+                      </div>
+
+                      <div className="space-y-2.5 max-h-[180px] overflow-y-auto pr-1">
+                        {(projectInfo.projectScope || []).map((item, index) => (
+                          <div key={index} className="flex gap-2 items-center">
+                            <input
+                              type="text"
+                              value={item.scope}
+                              onChange={(e) => {
+                                const newScope = [...(projectInfo.projectScope || [])];
+                                newScope[index] = { ...newScope[index], scope: e.target.value };
+                                updateProjectInfo({ ...projectInfo, projectScope: newScope });
+                              }}
+                              placeholder="Scope Item"
+                              className="w-1/3 bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-2.5 py-2 rounded-lg text-slate-100 placeholder-slate-700 focus:outline-none text-xs font-mono transition-all"
+                            />
+                            <input
+                              type="text"
+                              value={item.details}
+                              onChange={(e) => {
+                                const newScope = [...(projectInfo.projectScope || [])];
+                                newScope[index] = { ...newScope[index], details: e.target.value };
+                                updateProjectInfo({ ...projectInfo, projectScope: newScope });
+                              }}
+                              placeholder="Details"
+                              className="flex-1 bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-2.5 py-2 rounded-lg text-slate-100 placeholder-slate-700 focus:outline-none text-xs font-mono transition-all"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const newScope = [...(projectInfo.projectScope || [])];
+                                newScope.splice(index, 1);
+                                updateProjectInfo({ ...projectInfo, projectScope: newScope });
+                              }}
+                              className="p-2 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-all"
+                              title="Delete Row"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                        {(projectInfo.projectScope || []).length === 0 && (
+                          <p className="text-slate-600 text-xs font-mono py-2 text-center">No scope items added. Click 'Add Row' to begin.</p>
+                        )}
                       </div>
                     </div>
 

@@ -1,10 +1,36 @@
+export interface ProjectScopeItem {
+  scope: string;
+  details: string;
+}
+
 export interface ProjectInfo {
   projectName: string;
   address: string;
   city: string;
   state: string;
   zip: string;
+  siteCoordinates?: string;
+  county?: string;
+  permittingAuthority?: string;
+  utility?: string;
+  projectScope?: ProjectScopeItem[];
+  evChargerName?: string;
+  evChargerModel?: string;
+  manufacturer?: string;
 }
+
+export const DEFAULT_PROJECT_SCOPE: ProjectScopeItem[] = [
+  { scope: "INSTALLATION TYPE", details: "LEVEL 2 DUAL-PORT EVSE" },
+  { scope: "TOTAL PROPOSED STATIONS", details: "2 CHARGING PORTS TOTAL" },
+  { scope: "MOUNTING METHOD", details: "BOLLARD / PEDESTAL MOUNT" },
+  { scope: "POWER DISTRIBUTION", details: "NEW 40A DEDICATED BRANCH CIRCUITS" },
+  { scope: "CONDUIT RUN", details: "1 INCH SCH 40 PVC UNDERGROUND" },
+  { scope: "TRENCH LENGTH", details: "APPROXIMATELY 45 FEET" },
+  { scope: "UTILITY CONNECTION", details: "RE-USE MAIN SWITCHBOARD MSB-1" },
+  { scope: "ADA ACCESSIBILITY", details: "1 DESIGNATED ACCESSIBLE VAN SPACE" },
+  { scope: "PROTECTION", details: "4-INCH CONCRETE-FILLED STEEL BOLLARDS" },
+  { scope: "STRIPING & SIGNAGE", details: "GREEN STALL PAINT & MUTCD R82S SIGN" }
+];
 
 export interface BlockConfig {
   name: string;
@@ -19,19 +45,22 @@ export interface LayoutConfig {
   scale: string;
   notes?: string;
   blocks?: BlockConfig[];
+  conduitTableData?: string[][];
+  wireCalculationText?: string;
 }
 
 export const BLOCK_COORDINATE_MAPS: Record<string, Array<{ name: string; x: number; y: number; scale: number; w?: number; h?: number }>> = {
   "G-01": [
-    { name: "TITLE BLOCK", x: 0.375, y: 23.625, scale: 1.0, w: 31.6875, h: 2.5 },
+    { name: "TITLE BLOCK", x: 5.875, y: 23.625, scale: 1.0, w: 19.1875, h: 2.5 },
     { name: "SHEET CATALOG", x: 0.375, y: 21.125, scale: 1.0, w: 5.5, h: 11.0 },
-    { name: "LOCATION MAP", x: 5.875, y: 21.125, scale: 1.0, w: 19.1875, h: 0.375 },
-    { name: "GENERAL NOTES", x: 5.875, y: 10.125, scale: 1.0, w: 9.625, h: 9.8125 },
-    { name: "ENGINEERING SCOPE OF WORK", x: 15.5, y: 10.125, scale: 1.0, w: 9.5625, h: 3.75 },
-    { name: "LOCATION INFORMATION", x: 25.0625, y: 21.125, scale: 1.0, w: 7.0, h: 3.4375 },
-    { name: "APPLICABLE CODES AND COMPLIANCE", x: 25.0625, y: 17.6875, scale: 1.0, w: 7.0, h: 2.25 },
-    { name: "PROJECT SCOPE OF WORK", x: 25.0625, y: 12.3125, scale: 1.0, w: 7.0, h: 5.625 },
-    { name: "VICINITY MAP", x: 25.0625, y: 6.6875, scale: 1.0, w: 7.0, h: 6.375 }
+    { name: "LOCATION MAP", x: 5.875, y: 21.125, scale: 1.0, w: 19.1875, h: 11.0 },
+    { name: "GENERAL NOTES", x: 5.875, y: 10.125, scale: 1.0, w: 9.59375, h: 9.75 },
+    { name: "ENGINEERING SCOPE OF WORK", x: 15.46875, y: 10.125, scale: 1.0, w: 9.59375, h: 9.75 },
+    { name: "LOCATION INFORMATION", x: 25.0625, y: 21.125, scale: 1.0, w: 7.0625, h: 3.4375 },
+    { name: "APPLICABLE CODES AND COMPLIANCE", x: 25.0625, y: 17.6875, scale: 1.0, w: 7.0625, h: 5.375 },
+    { name: "PROJECT SCOPE OF WORK", x: 25.0625, y: 12.3125, scale: 1.0, w: 7.0625, h: 5.625 },
+    { name: "VICINITY MAP", x: 25.0625, y: 6.6875, scale: 1.0, w: 7.0625, h: 6.3125 },
+    { name: "TEMPLATE BLOCK", x: 32.1250, y: 23.6250, scale: 1.0, w: 3.5, h: 23.375 }
   ],
   "E-01": [
     { name: "Ref point", x: 5.65, y: 0.2847, scale: 1.0 },
@@ -58,7 +87,9 @@ export const BLOCK_COORDINATE_MAPS: Record<string, Array<{ name: string; x: numb
   "E-03": [
     { name: "Calculation_2023", x: 0.0, y: 0.0, scale: 1.0 },
     { name: "Calculation_2020", x: 0.0, y: 0.0, scale: 1.0 },
-    { name: "calculation_2017", x: 0.0, y: 0.0, scale: 1.0 }
+    { name: "calculation_2017", x: 0.0, y: 0.0, scale: 1.0 },
+    { name: "CONDUIT TABLE", x: 10.22, y: 7.7138, scale: 1.0 },
+    { name: "WIRE CALCULATION", x: 0.5, y: 7.7, scale: 1.0 }
   ],
   "E-03.1": [
     { name: "Ref point", x: 0.3541, y: 0.2847, scale: 1.0 },
@@ -86,11 +117,11 @@ export const DEFAULT_LAYOUTS_CONFIG: LayoutConfig[] = [
     title: "COVER SHEET", 
     scale: "1:1",
     blocks: [
-      { name: "TITLE BLOCK", x: 0.375, y: 23.625, scale: 1.0 },
+      { name: "TITLE BLOCK", x: 5.875, y: 23.625, scale: 1.0 },
       { name: "SHEET CATALOG", x: 0.375, y: 21.125, scale: 1.0 },
       { name: "LOCATION MAP", x: 5.875, y: 21.125, scale: 1.0 },
       { name: "GENERAL NOTES", x: 5.875, y: 10.125, scale: 1.0 },
-      { name: "ENGINEERING SCOPE OF WORK", x: 15.5, y: 10.125, scale: 1.0 },
+      { name: "ENGINEERING SCOPE OF WORK", x: 15.46875, y: 10.125, scale: 1.0 },
       { name: "LOCATION INFORMATION", x: 25.0625, y: 21.125, scale: 1.0 },
       { name: "APPLICABLE CODES AND COMPLIANCE", x: 25.0625, y: 17.6875, scale: 1.0 },
       { name: "PROJECT SCOPE OF WORK", x: 25.0625, y: 12.3125, scale: 1.0 },
@@ -148,8 +179,19 @@ export const DEFAULT_LAYOUTS_CONFIG: LayoutConfig[] = [
     blocks: [
       { name: "Calculation_2023", x: 0.0, y: 0.0, scale: 1.0 },
       { name: "Calculation_2020", x: 0.0, y: 0.0, scale: 1.0 },
-      { name: "calculation_2017", x: 0.0, y: 0.0, scale: 1.0 }
-    ]
+      { name: "calculation_2017", x: 0.0, y: 0.0, scale: 1.0 },
+      { name: "CONDUIT TABLE", x: 10.22, y: 7.7138, scale: 1.0 },
+      { name: "WIRE CALCULATION", x: 0.5, y: 7.7, scale: 1.0 }
+    ],
+    conduitTableData: [
+      ["C-01", "3/4\" EMT", "MSB-1", "EVSE-1", "3#8 THHN + 1#10 GND", "22% FILL"],
+      ["C-02", "3/4\" EMT", "MSB-1", "EVSE-2", "3#8 THHN + 1#10 GND", "22% FILL"],
+      ["-", "-", "-", "-", "-", "-"],
+      ["-", "-", "-", "-", "-", "-"],
+      ["-", "-", "-", "-", "-", "-"],
+      ["-", "-", "-", "-", "-", "-"]
+    ],
+    wireCalculationText: `{\\fVerdana|b1|i0|c0|p34;\\LWIRE BEND & VOLTAGE DROP CALCULATIONS\\l}\n\n\\P{\\fVerdana|b1|i0|c0|p34;1. VOLTAGE DROP FORMULA:}\n   V_drop = (2 * K * I * L) / CMIL  (Single-Phase)\n   V_drop = (1.732 * K * I * L) / CMIL  (Three-Phase)\n   Where: K = 12.9 (Copper), I = Load Amperes, L = Length in Feet, CMIL = Conductor Circular Mils\n\n\\P{\\fVerdana|b1|i0|c0|p34;2. MAXIMUM VOLTAGE DROP LIMITS:}\n   Feeder circuit: Max 3% voltage drop allowed.\n   Branch circuit: Max 3% voltage drop allowed.\n   Total system (Feeder + Branch): Max 5% voltage drop per NEC 210.19(A) FPN No. 4.\n\n\\P{\\fVerdana|b1|i0|c0|p34;3. CONDUIT FILL SCHEDULE (40% MAX FILL PER NEC CHAPTER 9, TABLE 1):}\n   - Run 1 (EVSE-1): 3#8 AWG THHN + 1#10 AWG Ground in 3/4\" EMT Conduit (22% Fill - PASS)\n   - Run 2 (EVSE-2): 3#8 AWG THHN + 1#10 AWG Ground in 3/4\" EMT Conduit (22% Fill - PASS)\n\n\\P{\\fVerdana|b1|i0|c0|p34;4. GROUNDING & BONDING:}\n   All grounding conductors shall be sized per NEC Table 250.122 based on the rating of the overcurrent device.`
   },
   { 
     name: "E-03.1", 
@@ -175,17 +217,167 @@ export const DEFAULT_LAYOUTS_CONFIG: LayoutConfig[] = [
   }
 ];
 
-function generateInsertLayoutBlocks(layouts: LayoutConfig[]): string {
+function generateInsertLayoutBlocks(layouts: LayoutConfig[], projectInfo?: ProjectInfo): string {
+  const info: ProjectInfo = projectInfo || { projectName: "", address: "", city: "", state: "", zip: "" };
+  
+  const siteCoord = (info.siteCoordinates || "").toUpperCase().replace(/"/g, '\\"');
+  const addr = (info.address || "").toUpperCase().replace(/"/g, '\\"');
+  const city = (info.city || "").toUpperCase().replace(/"/g, '\\"');
+  const state = (info.state || "").toUpperCase().replace(/"/g, '\\"');
+  const zip = (info.zip || "").toUpperCase().replace(/"/g, '\\"');
+  const county = (info.county || "").toUpperCase().replace(/"/g, '\\"');
+  const auth = (info.permittingAuthority || "").toUpperCase().replace(/"/g, '\\"');
+  const util = (info.utility || "").toUpperCase().replace(/"/g, '\\"');
+  const chargerName = (info.evChargerName || "DUAL-PORT EVSE-240V").toUpperCase().replace(/"/g, '\\"');
+  const chargerModel = (info.evChargerModel || "CPF50-L18").toUpperCase().replace(/"/g, '\\"');
+  const manufacturer = (info.manufacturer || "CHARGEPOINT").toUpperCase().replace(/"/g, '\\"');
+  
+  const scopeItems = info.projectScope && info.projectScope.length > 0
+    ? info.projectScope
+    : DEFAULT_PROJECT_SCOPE;
+
+  const scopeRowsCount = 2 + scopeItems.length;
+
   let lisp = `;; ==========================================================================\n`;
   lisp += `;; FUNCTION: InsertLayoutBlocks\n`;
   lisp += `;; Description: Inserts layout-specific template blocks dynamically.\n`;
   lisp += `;; ==========================================================================\n`;
-  lisp += `(defun InsertLayoutBlocks (layoutName / name)\n`;
+  lisp += `(defun InsertLayoutBlocks (layoutName / name y1 y2 y3 y4 h1 h2 h3 y_map h_map y_notes h_notes tbRef scopeTable infoTable labels r label)\n`;
   lisp += `  (setq name (strcase layoutName))\n`;
   lisp += `  (cond\n`;
   
   layouts.forEach(l => {
-    if (l.blocks && l.blocks.length > 0) {
+    if (l.name === "G-01") {
+      lisp += `    ((= name "G-01")\n`;
+      lisp += `     (setq tbRef (InsertBlockAt layoutName "TITLE BLOCK" 5.8750 21.1250 1.0000))\n`;
+      lisp += `     (if tbRef\n`;
+      lisp += `       (vl-catch-all-apply 'vla-put-XScaleFactor (list tbRef 0.8264))\n`;
+      lisp += `     )\n`;
+      lisp += `     (InsertSheetCatalogTable layoutName)\n`;
+      lisp += `     (DrawPlaceholderRect layoutName 0.3750 0.3750 5.8750 21.1250)\n`;
+      lisp += `     (setq y_map 21.1250)\n`;
+      lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 5.8750 y_map))\n`;
+      lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;LOCATION MAP}" 5.8750 y_map 19.1875 11.0000 2 1 (list 19.1875) nil)\n`;
+      lisp += `     )\n`;
+      lisp += `     (setq h_map (GetTableHeightOrFallback layoutName 5.8750 y_map 11.0000))\n`;
+      lisp += `     \n`;
+      lisp += `     (setq y_notes (- y_map h_map))\n`;
+      lisp += `     (setq h_notes (- y_notes 0.3750))\n`;
+      lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 5.8750 y_notes))\n`;
+      lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;GENERAL NOTES}" 5.8750 y_notes 9.59375 h_notes 2 1 (list 9.59375) nil)\n`;
+      lisp += `     )\n`;
+      lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 15.46875 y_notes))\n`;
+      lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;ENGINEERING SCOPE OF WORK}" 15.46875 y_notes 9.59375 h_notes 2 1 (list 9.59375) nil)\n`;
+      lisp += `     )\n`;
+      lisp += `     (setq y1 21.1250)\n`;
+      lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 25.0625 y1))\n`;
+      lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;LOCATION INFORMATION}" 25.0625 y1 7.0625 4.5 12 2 (list 2.96875 4.09375) nil)\n`;
+      lisp += `     )\n`;
+      lisp += `     (setq h1 (GetTableHeightOrFallback layoutName 25.0625 y1 4.5))\n`;
+      lisp += `     \n`;
+      lisp += `     ;; Format LOCATION INFORMATION table (2 columns: Label, Details) with hidden inside gridlines\n`;
+      lisp += `     (setq infoTable (GetTableAtCoordinate layoutName 25.0625 y1))\n`;
+      lisp += `     (if infoTable\n`;
+      lisp += `       (progn\n`;
+      lisp += `         ;; Set row 1 type to Data row\n`;
+      lisp += `         (vl-catch-all-apply 'vla-SetRowType (list infoTable 1 4))\n`;
+      lisp += `         \n`;
+      lisp += `         (vla-SetText infoTable 1 0 "SITE COORDINATES")\n`;
+      lisp += `         (vla-SetText infoTable 1 1 "${siteCoord}")\n`;
+      lisp += `         (vla-SetText infoTable 2 0 "ADDRESS")\n`;
+      lisp += `         (vla-SetText infoTable 2 1 "${addr}")\n`;
+      lisp += `         (vla-SetText infoTable 3 0 "CITY")\n`;
+      lisp += `         (vla-SetText infoTable 3 1 "${city}")\n`;
+      lisp += `         (vla-SetText infoTable 4 0 "STATE")\n`;
+      lisp += `         (vla-SetText infoTable 4 1 "${state}")\n`;
+      lisp += `         (vla-SetText infoTable 5 0 "ZIP")\n`;
+      lisp += `         (vla-SetText infoTable 5 1 "${zip}")\n`;
+      lisp += `         (vla-SetText infoTable 6 0 "COUNTY")\n`;
+      lisp += `         (vla-SetText infoTable 6 1 "${county}")\n`;
+      lisp += `         (vla-SetText infoTable 7 0 "PERMITTING AUTHORITY")\n`;
+      lisp += `         (vla-SetText infoTable 7 1 "${auth}")\n`;
+      lisp += `         (vla-SetText infoTable 8 0 "UTILITY")\n`;
+      lisp += `         (vla-SetText infoTable 8 1 "${util}")\n`;
+      lisp += `         (vla-SetText infoTable 9 0 "EV CHARGER NAME")\n`;
+      lisp += `         (vla-SetText infoTable 9 1 "${chargerName}")\n`;
+      lisp += `         (vla-SetText infoTable 10 0 "EV CHARGER MODEL")\n`;
+      lisp += `         (vla-SetText infoTable 10 1 "${chargerModel}")\n`;
+      lisp += `         (vla-SetText infoTable 11 0 "MANUFACTURER")\n`;
+      lisp += `         (vla-SetText infoTable 11 1 "${manufacturer}")\n`;
+      lisp += `         \n`;
+      lisp += `         ;; Format cells and gridlines\n`;
+      lisp += `         (setq r 1)\n`;
+      lisp += `         (while (<= r 11)\n`;
+      lisp += `           (vl-catch-all-apply 'vla-SetCellAlignment (list infoTable r 0 4))\n`;
+      lisp += `           (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r 0 8 :vlax-false))\n`;
+      lisp += `           (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r 1 4 :vlax-false))\n`;
+      lisp += `           (if (< r 11)\n`;
+      lisp += `             (progn\n`;
+      lisp += `               (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r 0 2 :vlax-false))\n`;
+      lisp += `               (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r 1 2 :vlax-false))\n`;
+      lisp += `               (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable (1+ r) 0 1 :vlax-false))\n`;
+      lisp += `               (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable (1+ r) 1 1 :vlax-false))\n`;
+      lisp += `             )\n`;
+      lisp += `           )\n`;
+      lisp += `           (setq r (1+ r))\n`;
+      lisp += `         )\n`;
+      lisp += `         (vl-catch-all-apply 'vla-RecomputeTable (list infoTable))\n`;
+      lisp += `         (vl-catch-all-apply 'vla-Update (list infoTable))\n`;
+      lisp += `       )\n`;
+      lisp += `     )\n`;
+      lisp += `     \n`;
+      lisp += `     (setq y2 (- y1 h1))\n`;
+      lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 25.0625 y2))\n`;
+      lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;APPLICABLE CODES AND COMPLIANCE}" 25.0625 y2 7.0625 5.3750 2 1 (list 7.0625) nil)\n`;
+      lisp += `     )\n`;
+      lisp += `     (setq h2 (GetTableHeightOrFallback layoutName 25.0625 y2 5.3750))\n`;
+      lisp += `     \n`;
+      lisp += `     (setq y3 (- y2 h2))\n`;
+      lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 25.0625 y3))\n`;
+      lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;PROJECT SCOPE OF WORK}" 25.0625 y3 7.0625 5.6250 ${scopeRowsCount} 2 (list 2.96875 4.09375) (list "{\\\\fArial|b1;PROJECT SCOPE}" "{\\\\fArial|b1;DETAILS}"))\n`;
+      lisp += `     )\n`;
+      lisp += `     (setq h3 (GetTableHeightOrFallback layoutName 25.0625 y3 5.6250))\n`;
+      lisp += `     \n`;
+      lisp += `     ;; Populate PROJECT SCOPE OF WORK table dynamic rows\n`;
+      lisp += `     (setq scopeTable (GetTableAtCoordinate layoutName 25.0625 y3))\n`;
+      lisp += `     (if scopeTable\n`;
+      lisp += `       (progn\n`;
+      
+      scopeItems.forEach((item, index) => {
+        const rowIdx = 2 + index;
+        const escScope = item.scope.toUpperCase().replace(/"/g, '\\"');
+        const escDetail = item.details.toUpperCase().replace(/"/g, '\\"');
+        lisp += `         (vla-SetText scopeTable ${rowIdx} 0 "${escScope}")\n`;
+        lisp += `         (vla-SetText scopeTable ${rowIdx} 1 "${escDetail}")\n`;
+        lisp += `         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable ${rowIdx} 0 4))\n`;
+        lisp += `         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable ${rowIdx} 1 4))\n`;
+      });
+
+      lisp += `         ;; Enable table breaks for PROJECT SCOPE OF WORK table\n`;
+      lisp += `         (vl-catch-all-apply 'vla-put-EnableBreak (list scopeTable :vlax-true))\n`;
+      lisp += `         (vl-catch-all-apply 'vla-put-TableBreakHeight (list scopeTable 10.0625))\n`;
+      lisp += `         (vl-catch-all-apply 'vla-put-TableBreakFlowDirection (list scopeTable 2)) ; 2 = Left\n`;
+      lisp += `         (vl-catch-all-apply 'vla-put-BreakSpacing (list scopeTable 1.0))\n`;
+      lisp += `         (vl-catch-all-apply 'vla-put-RepeatTopLabels (list scopeTable :vlax-false))\n`;
+      lisp += `         (vl-catch-all-apply 'vla-put-RepeatBottomLabels (list scopeTable :vlax-false))\n`;
+      lisp += `         (vl-catch-all-apply 'vla-RecomputeTableBlock (list scopeTable :vlax-true))\n`;
+      lisp += `         (vl-catch-all-apply 'vla-RecomputeTable (list scopeTable))\n`;
+      lisp += `         (vl-catch-all-apply 'vla-Update (list scopeTable))\n`;
+      lisp += `       )\n`;
+      lisp += `     )\n`;
+      lisp += `     \n`;
+      lisp += `     (setq y4 (- y3 h3))\n`;
+      lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 25.0625 y4))\n`;
+      lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;VICINITY MAP}" 25.0625 y4 7.0625 (- y4 0.3750) 2 1 (list 7.0625) nil)\n`;
+      lisp += `     )\n`;
+      lisp += `     ;; -----------------------------------------------------------------------------------\n`;
+      lisp += `     ;; Insert Template Block\n`;
+      lisp += `     (InsertBlockAt layoutName "TEMPLATE BLOCK" 32.1250 23.6250 1.0000)\n`;
+      lisp += `     ;; -----------------------------------------------------------------------------------\n`;
+      lisp += `     ;; MLeader: EVCS Location label in Vicinity Map detail area\n`;
+      lisp += `     (InsertMLeaderAt layoutName 28.5625 3.3125 29.2000 3.9000 "PROPOSED EVCS LOCATION")\n`;
+      lisp += `    )\n`;
+    } else if (l.blocks && l.blocks.length > 0) {
       const isSS = l.name === "SS" || /^SS(-?\d+)?$/.test(l.name);
       if (isSS) {
         lisp += `    ((or (= name "${l.name.toUpperCase()}") (= name "SS-01") (= name "SS"))\n`;
@@ -220,18 +412,41 @@ function generateInsertLayoutBlocks(layouts: LayoutConfig[]): string {
 
         if (bName.toUpperCase() === "SHEET CATALOG") {
           lisp += `     (InsertSheetCatalogTable layoutName)\n`;
+        } else if (bName.toUpperCase() === "CONDUIT TABLE") {
+          const dataList = l.conduitTableData || [
+            ["C-01", "3/4\" EMT", "MSB-1", "EVSE-1", "3#8 THHN + 1#10 GND", "22% FILL"],
+            ["C-02", "3/4\" EMT", "MSB-1", "EVSE-2", "3#8 THHN + 1#10 GND", "22% FILL"],
+            ["-", "-", "-", "-", "-", "-"],
+            ["-", "-", "-", "-", "-", "-"],
+            ["-", "-", "-", "-", "-", "-"],
+            ["-", "-", "-", "-", "-", "-"]
+          ];
+          const lispDataListStr = "'(" + dataList.map(row => 
+            "(" + row.map(cell => `"${cell.replace(/"/g, '\\"')}"`).join(" ") + ")"
+          ).join("\n      ") + ")";
+          lisp += `     (InsertConduitTable layoutName (list ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)} 0.0) ${lispDataListStr})\n`;
+        } else if (bName.toUpperCase() === "WIRE CALCULATION") {
+          const calculationText = l.wireCalculationText || `{\\fVerdana|b1|i0|c0|p34;\\LWIRE BEND & VOLTAGE DROP CALCULATIONS\\l}\n\n\\P{\\fVerdana|b1|i0|c0|p34;1. VOLTAGE DROP FORMULA:}\n   V_drop = (2 * K * I * L) / CMIL  (Single-Phase)\n   V_drop = (1.732 * K * I * L) / CMIL  (Three-Phase)\n   Where: K = 12.9 (Copper), I = Load Amperes, L = Length in Feet, CMIL = Conductor Circular Mils\n\n\\P{\\fVerdana|b1|i0|c0|p34;2. MAXIMUM VOLTAGE DROP LIMITS:}\n   Feeder circuit: Max 3% voltage drop allowed.\n   Branch circuit: Max 3% voltage drop allowed.\n   Total system (Feeder + Branch): Max 5% voltage drop per NEC 210.19(A) FPN No. 4.\n\n\\P{\\fVerdana|b1|i0|c0|p34;3. CONDUIT FILL SCHEDULE (40% MAX FILL PER NEC CHAPTER 9, TABLE 1):}\n   - Run 1 (EVSE-1): 3#8 AWG THHN + 1#10 AWG Ground in 3/4" EMT Conduit (22% Fill - PASS)\n   - Run 2 (EVSE-2): 3#8 AWG THHN + 1#10 AWG Ground in 3/4" EMT Conduit (22% Fill - PASS)\n\n\\P{\\fVerdana|b1|i0|c0|p34;4. GROUNDING & BONDING:}\n   All grounding conductors shall be sized per NEC Table 250.122 based on the rating of the overcurrent device.`;
+          const escapedText = calculationText
+            .replace(/\\/g, "\\\\")
+            .replace(/"/g, '\\"')
+            .replace(/\r/g, "")
+            .split("\n")
+            .map(line => `"${line}"`)
+            .join(` "\\n"\n      `);
+          lisp += `     (InsertWireCalculation layoutName (list ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)} 0.0) (strcat ${escapedText}))\n`;
         } else if (l.name === "G-01" && bName.toUpperCase() !== "TITLE BLOCK") {
           const TABLE_METADATA_MAP: Record<string, { width: number; height: number; header: string }> = {
-            "LOCATION MAP": { width: 9.5, height: 0.7, header: "LOCATION MAP AREA" },
-            "GENERAL NOTES": { width: 9.5, height: 0.7, header: "GENERAL NOTES AND CODES" },
-            "ENGINEERING SCOPE OF WORK": { width: 9.5, height: 0.7, header: "ENGINEERING SCOPE DETAIL" },
-            "LOCATION INFORMATION": { width: 10.5625, height: 0.7, header: "LOCATION INFO" },
-            "APPLICABLE CODES AND COMPLIANCE": { width: 10.5625, height: 0.7, header: "APPLICABLE CODES" },
-            "PROJECT SCOPE OF WORK": { width: 10.5625, height: 0.7, header: "PROJECT SCOPE" },
-            "VICINITY MAP": { width: 10.5625, height: 0.7, header: "VICINITY MAP DETAILS" }
+            "LOCATION MAP": { width: 19.1875, height: 0.875, header: "LOCATION MAP AREA" },
+            "GENERAL NOTES": { width: 9.59375, height: 0.875, header: "GENERAL NOTES AND CODES" },
+            "ENGINEERING SCOPE OF WORK": { width: 9.59375, height: 0.875, header: "ENGINEERING SCOPE DETAIL" },
+            "LOCATION INFORMATION": { width: 7.0625, height: 0.875, header: "LOCATION INFO" },
+            "APPLICABLE CODES AND COMPLIANCE": { width: 7.0625, height: 0.875, header: "APPLICABLE CODES" },
+            "PROJECT SCOPE OF WORK": { width: 7.0625, height: 0.7, header: "PROJECT SCOPE" },
+            "VICINITY MAP": { width: 7.0625, height: 0.875, header: "VICINITY MAP DETAILS" }
           };
           const meta = TABLE_METADATA_MAP[bName.toUpperCase()] || { width: 9.5, height: 0.7, header: "DETAILS" };
-          const title = bName.toUpperCase();
+          const title = `{\\\\fArial|b1;${bName.toUpperCase()}}`;
           lisp += `     (if (not (CustomTableAtCoordinateExists layoutName ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)}))\n`;
           lisp += `       (InsertCustomTableAt layoutName "${title}" ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)} ${meta.width.toFixed(4)} ${meta.height.toFixed(4)} 2 1 (list ${meta.width.toFixed(4)}) (list "${meta.header}"))\n`;
           lisp += `     )\n`;
@@ -256,13 +471,19 @@ function generateTitleBlockText(projectInfo: ProjectInfo): string {
   const escaped = titleText.replace(/"/g, '\\"');
   return `(if (LayoutExists "G-01")\n  (AddTextToLayout "G-01" "${escaped}" 0.0 0.0 0.9)\n)`;
 }
-
 export function generateAutoLispCode(layoutsList: LayoutConfig[], projectInfo?: ProjectInfo): string {
   const info: ProjectInfo = projectInfo || { projectName: "", address: "", city: "", state: "", zip: "" };
   const layoutsLispList = layoutsList.map(l => `    "${l.name}"`).join("\n");
   const catalogListLisp = layoutsList
     .map(l => `         ("${l.name}" "${l.title.toUpperCase().replace(/"/g, '\\"')}")`)
     .join("\n");
+  
+  const escapedProjectName = info.projectName.toUpperCase().replace(/"/g, '\\"');
+  const escapedAddress = `${info.address}, ${info.city}, ${info.state} ${info.zip}`.toUpperCase().replace(/"/g, '\\"');
+  const escapedSiteCoord = (info.siteCoordinates || "").toUpperCase().replace(/"/g, '\\"');
+  const escapedChargerName = (info.evChargerName || "DUAL-PORT EVSE-240V").toUpperCase().replace(/"/g, '\\"');
+  const escapedChargerModel = (info.evChargerModel || "CPF50-L18").toUpperCase().replace(/"/g, '\\"');
+  const escapedManufacturer = (info.manufacturer || "CHARGEPOINT").toUpperCase().replace(/"/g, '\\"');
   
   const titlesLispLines = layoutsList
     .map(l => {
@@ -294,6 +515,47 @@ export function generateAutoLispCode(layoutsList: LayoutConfig[], projectInfo?: 
 
 ;; Load Visual LISP ActiveX Support
 (vl-load-com)
+
+;; ==========================================================================
+;; FUNCTION: SetCustomDwgProp
+;; Description: Sets or updates a custom property in the drawing summary info.
+;; Arguments:   key (STR) - Name of the custom property.
+;;              val (STR) - Value of the custom property.
+;; Returns:     None
+;; ==========================================================================
+(defun SetCustomDwgProp (key val / acadObj doc sumInfo result)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq sumInfo (vla-get-SummaryInfo doc))
+  ;; Attempt to set the property first (if it exists)
+  (setq result (vl-catch-all-apply 'vla-SetCustomProperty (list sumInfo key val)))
+  ;; If setting failed, add it as a new custom property
+  (if (vl-catch-all-error-p result)
+    (vl-catch-all-apply 'vla-AddCustomProperty (list sumInfo key val))
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: SetStandardDwgProp
+;; Description: Sets a standard drawing property (Title, Author, Subject, Keywords, Comments).
+;; Arguments:   propName (STR) - Property to set ("Title", "Author", "Subject", "Keywords", "Comments").
+;;              val (STR) - Value to set.
+;; Returns:     None
+;; ==========================================================================
+(defun SetStandardDwgProp (propName val / acadObj doc sumInfo)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq sumInfo (vla-get-SummaryInfo doc))
+  (cond
+    ((= (strcase propName) "TITLE") (vla-put-Title sumInfo val))
+    ((= (strcase propName) "AUTHOR") (vla-put-Author sumInfo val))
+    ((= (strcase propName) "SUBJECT") (vla-put-Subject sumInfo val))
+    ((= (strcase propName) "KEYWORDS") (vla-put-Keywords sumInfo val))
+    ((= (strcase propName) "COMMENTS") (vla-put-Comments sumInfo val))
+  )
+  (princ)
+)
 
 ;; ==========================================================================
 ;; FUNCTION: GetLayout
@@ -772,6 +1034,244 @@ ${catalogListLisp}
 )
 
 ;; ==========================================================================
+;; FUNCTION: InsertConduitTable
+;; Description: Inserts a conduit table at the specified coordinate.
+;; Arguments:   layoutName (STR) - Name of layout.
+;;              pt (LIST) - Insertion point '(X Y Z).
+;;              dataList (LIST) - List of lists of string cell values.
+;; Returns:     None
+;; ==========================================================================
+(defun InsertConduitTable (layoutName pt dataList / acadObj doc layouts lay block ptSafearray tableObj colWidths headers i r c rowData val)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layouts (vla-get-layouts doc))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  
+  (princ (strcat "\\nInserting conduit table on layout: " layoutName))
+  
+  (setq ptSafearray (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill ptSafearray pt)
+  
+  (vl-catch-all-apply
+    '(lambda ()
+       ;; Ensure Notes text style is created
+       (EnsureTextStyleNotes)
+       
+       ;; Create table: 8 rows, 6 columns, row height 0.25, column width 2.66
+       (setq tableObj (vla-AddTable block ptSafearray 8 6 0.25 2.66))
+       
+       ;; Set table style
+       (vl-catch-all-apply 'vlax-put-property (list tableObj 'StyleName "Catalog Tables"))
+       
+       ;; Set text style to Notes for all row types
+       (vl-catch-all-apply 'vla-SetTextStyle (list tableObj 1 "Notes")) ; 1 = acTitleRow
+       (vl-catch-all-apply 'vla-SetTextStyle (list tableObj 2 "Notes")) ; 2 = acHeaderRow
+       (vl-catch-all-apply 'vla-SetTextStyle (list tableObj 4 "Notes")) ; 4 = acDataRow
+       
+       ;; Set text height: 0.125 for all row types
+       (vl-catch-all-apply 'vla-SetTextHeight (list tableObj 1 0.125))
+       (vl-catch-all-apply 'vla-SetTextHeight (list tableObj 2 0.125))
+       (vl-catch-all-apply 'vla-SetTextHeight (list tableObj 4 0.125))
+       
+       ;; Set alignment: Middle Center (5) for all row types
+       (vl-catch-all-apply 'vla-SetAlignment (list tableObj 1 5))
+       (vl-catch-all-apply 'vla-SetAlignment (list tableObj 2 5))
+       (vl-catch-all-apply 'vla-SetAlignment (list tableObj 4 5))
+       
+       ;; Set column widths: total width should equal 16.0
+       (setq colWidths '(2.0 2.5 3.0 3.0 3.5 2.0))
+       (setq i 0)
+       (foreach w colWidths
+         (vla-SetColumnWidth tableObj i w)
+         (setq i (1+ i))
+       )
+       
+       ;; Set row heights: 0.25 for all rows
+       (setq i 0)
+       (while (< i 8)
+         (vla-SetRowHeight tableObj i 0.25)
+         (setq i (1+ i))
+       )
+       
+       ;; Set table headers
+       (vla-SetText tableObj 0 0 "{\\\\fVerdana|b1|i0|c0|p34;CONDUIT SCHEDULE}")
+       
+       (setq headers '("CONDUIT TAG" "SIZE & TYPE" "FROM" "TO" "CABLES / WIRES" "GROUND"))
+       (setq i 0)
+       (foreach h headers
+         (vla-SetText tableObj 1 i (strcat "{\\\\fVerdana|b1|i0|c0|p34;" h "}"))
+         (setq i (1+ i))
+       )
+       
+       ;; Populate data cells from dataList
+       (setq r 2)
+       (foreach rowData dataList
+         (setq c 0)
+         (foreach val rowData
+           (vla-SetText tableObj r c val)
+           (setq c (1+ c))
+         )
+         (setq r (1+ r))
+       )
+     )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: InsertWireCalculation
+;; Description: Inserts a formatted MText block for wire calculations.
+;; Arguments:   layoutName (STR) - Name of layout.
+;;              pt (LIST) - Insertion point '(X Y Z).
+;;              text (STR) - Custom MText content.
+;; Returns:     None
+;; ==========================================================================
+(defun InsertWireCalculation (layoutName pt text / acadObj doc layouts lay block ptSafearray mtextObj)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layouts (vla-get-layouts doc))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  
+  (princ (strcat "\\nInserting wire calculation notes on layout: " layoutName))
+  
+  (setq ptSafearray (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill ptSafearray pt)
+  
+  (vl-catch-all-apply
+    '(lambda ()
+       ;; Ensure Notes text style is created
+       (EnsureTextStyleNotes)
+       
+       ;; Create MText object: width = 10.0
+       (setq mtextObj (vla-addmtext block ptSafearray 10.0 text))
+       (vla-put-stylename mtextObj "Notes")
+       (vla-put-height mtextObj 0.125)
+       (vla-put-width mtextObj 10.0)
+     )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: DrawPlaceholderRect
+;; Description: Draws a placeholder boundary rectangle on a layout.
+;; Arguments:   layoutName (STR) - Name of layout.
+;;              x1, y1 (REAL) - Lower-left corner coordinates.
+;;              x2, y2 (REAL) - Upper-right corner coordinates.
+;; Returns:     None
+;; ==========================================================================
+(defun DrawPlaceholderRect (layoutName x1 y1 x2 y2 / acadObj doc layouts lay block pts ptArray pline)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layouts (vla-get-layouts doc))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  
+  (princ (strcat "\\nDrawing placeholder rectangle on layout: " layoutName))
+  
+  (setq pts (list x1 y1 x2 y1 x2 y2 x1 y2))
+  (setq ptArray (vlax-make-safearray vlax-vbDouble '(0 . 7)))
+  (vlax-safearray-fill ptArray pts)
+  
+  (vl-catch-all-apply
+    '(lambda ()
+       (setq pline (vla-addlightweightpolyline block ptArray))
+       (vla-put-closed pline :vlax-true)
+       (vla-put-layer pline "0")
+     )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: GetTableAtCoordinate
+;; Description: Finds a table object at the specified coordinate.
+;; Arguments:   layoutName (STR) - Name of layout.
+;;              x (REAL) - X-coordinate.
+;;              y (REAL) - Y-coordinate.
+;; Returns:     The table object if found, nil otherwise.
+;; ==========================================================================
+(defun GetTableAtCoordinate (layoutName x y / acadObj doc layouts lay block foundTable insPt)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layouts (vla-get-layouts doc))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  (setq foundTable nil)
+  (vlax-for ent block
+    (if (= (vla-get-objectname ent) "AcDbTable")
+      (progn
+        (setq insPt (vl-catch-all-apply '(lambda () (vlax-safearray->list (vlax-variant-value (vla-get-insertionpoint ent))))))
+        (if (and (not (vl-catch-all-error-p insPt))
+                 (equal (car insPt) x 0.01)
+                 (equal (cadr insPt) y 0.01))
+          (setq foundTable ent)
+        )
+      )
+    )
+  )
+  foundTable
+)
+
+;; ==========================================================================
+;; FUNCTION: GetTableHeightOrFallback
+;; Description: Gets height of table at coordinate, or returns fallback value.
+;; Arguments:   layoutName (STR) - Layout name.
+;;              x (REAL) - X coordinate.
+;;              y (REAL) - Y coordinate.
+;;              fallback (REAL) - Fallback height value.
+;; Returns:     Table height if found, fallback otherwise.
+;; ==========================================================================
+(defun GetTableHeightOrFallback (layoutName x y fallback / tableObj h)
+  (setq tableObj (GetTableAtCoordinate layoutName x y))
+  (if tableObj
+    (progn
+      (setq h (vl-catch-all-apply 'vla-get-height (list tableObj)))
+      (if (vl-catch-all-error-p h)
+        fallback
+        h
+      )
+    )
+    fallback
+  )
+)
+
+;; ==========================================================================
+;; FUNCTION: InsertMLeaderAt
+;; Description: Inserts an MLeader on layout with specified text.
+;; Arguments:   layoutName (STR) - Name of layout.
+;;              startX, startY (REAL) - Arrowhead coordinates.
+;;              endX, endY (REAL) - Text coordinate.
+;;              textString (STR) - MLeader text.
+;; Returns:     None
+;; ==========================================================================
+(defun InsertMLeaderAt (layoutName startX startY endX endY textString / acadObj doc layouts lay block pts ptArray mleaderObj)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layouts (vla-get-layouts doc))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  
+  (princ (strcat "\\nInserting MLeader on layout: " layoutName))
+  
+  (setq pts (list startX startY 0.0 endX endY 0.0))
+  (setq ptArray (vlax-make-safearray vlax-vbDouble '(0 . 5)))
+  (vlax-safearray-fill ptArray pts)
+  
+  (vl-catch-all-apply
+    '(lambda ()
+       (setq mleaderObj (vla-AddMLeader block ptArray 0))
+       (vla-put-TextString mleaderObj textString)
+       (vla-put-TextHeight mleaderObj 0.125)
+       (vla-put-TextStyleName mleaderObj "Notes")
+     )
+  )
+  (princ)
+)
+
+;; ==========================================================================
 ;; FUNCTION: CustomTableAtCoordinateExists
 ;; Description: Checks if a table already exists at the given coordinates.
 ;; Arguments:   layoutName (STR) - Name of layout.
@@ -816,7 +1316,7 @@ ${catalogListLisp}
 ;;              headers (LIST) - List of header strings (Row 1).
 ;; Returns:     None
 ;; ==========================================================================
-(defun InsertCustomTableAt (layoutName title x y width height numRows numCols colWidths headers / acadObj doc layouts lay block pt tableObj i)
+(defun InsertCustomTableAt (layoutName title x y width height numRows numCols colWidths headers / acadObj doc layouts lay block pt tableObj i r)
   (EnsureTextStyleNotes)
   (setq acadObj (vlax-get-acad-object))
   (setq doc (vla-get-activedocument acadObj))
@@ -831,6 +1331,25 @@ ${catalogListLisp}
     '(lambda ()
        ;; Create table object
        (setq tableObj (vla-AddTable block pt numRows numCols (/ height (float numRows)) (/ width (float numCols))))
+       
+       ;; Set row heights: Row 0 is Title (0.4375), other rows adjust dynamically based on count
+       (vl-catch-all-apply 'vla-SetRowHeight (list tableObj 0 0.4375))
+       (cond
+         ((= numRows 2)
+          (vl-catch-all-apply 'vla-SetRowHeight (list tableObj 1 (- height 0.4375)))
+         )
+         ((= numRows 3)
+          (vl-catch-all-apply 'vla-SetRowHeight (list tableObj 1 0.35))
+          (vl-catch-all-apply 'vla-SetRowHeight (list tableObj 2 (- height 0.7875)))
+         )
+         ((> numRows 3)
+          (setq r 1)
+          (while (< r numRows)
+            (vl-catch-all-apply 'vla-SetRowHeight (list tableObj r 0.35))
+            (setq r (1+ r))
+          )
+         )
+       )
        
        ;; Set table style
        (vl-catch-all-apply 'vlax-put-property (list tableObj 'StyleName "Catalog Tables"))
@@ -944,7 +1463,7 @@ ${catalogListLisp}
   (princ)
 )
 
-${generateInsertLayoutBlocks(layoutsList)}
+${generateInsertLayoutBlocks(layoutsList, info)}
 
 ;; ==========================================================================
 ;; FUNCTION: CreateCustomViewport
@@ -1132,6 +1651,16 @@ ${generateInsertLayoutBlocks(layoutsList)}
   
   ;; Configure units and measurement scale first
   (ConfigureDrawingUnits)
+  
+  ;; Set standard and custom Drawing Properties (DWGPROPS)
+  (SetStandardDwgProp "Title" "${escapedProjectName}")
+  (SetStandardDwgProp "Subject" "EVCS DESIGN & SIZING")
+  (SetStandardDwgProp "Author" "CAD AUTOMATION ENGINE")
+  (SetStandardDwgProp "Comments" "${escapedAddress}")
+  (SetCustomDwgProp "EV Charger Name" "${escapedChargerName}")
+  (SetCustomDwgProp "EV Charger Model" "${escapedChargerModel}")
+  (SetCustomDwgProp "Manufacturer" "${escapedManufacturer}")
+  (SetCustomDwgProp "Site Coordinates" "${escapedSiteCoord}")
   
   ;; Define target layouts in the exact order requested
   (setq targetLayouts '(
