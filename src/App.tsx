@@ -8,7 +8,7 @@ import {
   DEFAULT_PROJECT_SCOPE
 } from "./utils/lispGenerator";
 import CADSimulator from "./components/CADSimulator";
-import SheetLayoutMapper from "./components/SheetLayoutMapper";
+// import SheetLayoutMapper from "./components/SheetLayoutMapper";
 import WireSizer from "./components/WireSizer";
 import { 
   Copy, 
@@ -23,7 +23,13 @@ import {
   ArrowDown,
   ClipboardList,
   Lock,
-  Trash2
+  Trash2,
+  Eye,
+  Settings,
+  Shield,
+  UserPlus,
+  Key,
+  Users
 } from "lucide-react";
 
 export default function App() {
@@ -72,9 +78,51 @@ export default function App() {
   const [copied, setCopied] = useState<boolean>(false);
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [editingNames, setEditingNames] = useState<Record<number, string>>({});
-  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<"sequence" | "blocks" | "general" | "lisp">("sequence");
+  const [userMode, setUserMode] = useState<"user" | "template_manager">("user");
+  const [showPasscodeModal, setShowPasscodeModal] = useState(false);
+  const [passcodeInput, setPasscodeInput] = useState("");
+  const [passcodeError, setPasscodeError] = useState("");
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<"sequence" | "blocks" | "general" | "sld" | "lisp" | "settings">("sld");
+  const [activeSettingsSubTab, setActiveSettingsSubTab] = useState<"security" | "users" | "permissions">("security");
+  const [developerPasscode, setDeveloperPasscode] = useState<string>(() => {
+    return localStorage.getItem("bricscad_dev_passcode") || "berry//";
+  });
+  const [passcodeEnabled, setPasscodeEnabled] = useState<boolean>(() => {
+    const saved = localStorage.getItem("bricscad_passcode_enabled");
+    return saved !== null ? JSON.parse(saved) : true;
+  });
+  const [newPasscode, setNewPasscode] = useState<string>("");
+  const [confirmPasscode, setConfirmPasscode] = useState<string>("");
+  const [passcodeUpdateStatus, setPasscodeUpdateStatus] = useState<string>("");
+
+  // User Access Control List state
+  interface UserEntry {
+    id: string;
+    username: string;
+    role: "Admin" | "CAD Designer" | "Engineer" | "Viewer";
+    status: "Active" | "Inactive";
+    lastAccess: string;
+  }
+  const [userList, setUserList] = useState<UserEntry[]>(() => {
+    try {
+      const saved = localStorage.getItem("bricscad_user_entries");
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return [
+      { id: "1", username: "admin@illuminei.com", role: "Admin", status: "Active", lastAccess: "Today" },
+      { id: "2", username: "engineer@illuminei.com", role: "Engineer", status: "Active", lastAccess: "Yesterday" },
+      { id: "3", username: "cad_designer@illuminei.com", role: "CAD Designer", status: "Active", lastAccess: "3 days ago" }
+    ];
+  });
+  const [newUsername, setNewUsername] = useState<string>("");
+  const [newUserRole, setNewUserRole] = useState<"Admin" | "CAD Designer" | "Engineer" | "Viewer">("CAD Designer");
+  const [activeInputSubTab, setActiveInputSubTab] = useState<"general" | "electrical" | "specs">("general");
+  const [activeGeneralSection, setActiveGeneralSection] = useState<"scope" | "location" | "general_info">("scope");
   const [activeSheetSlide, setActiveSheetSlide] = useState<"inputs" | "tables">("inputs");
+  const [activeCoverTableSection, setActiveCoverTableSection] = useState<"scope" | "location" | "catalog">("location");
   const [showMapper, setShowMapper] = useState(false);
+  const [hiddenTabs, setHiddenTabs] = useState<string[]>([]);
+  const [showTabVisibilityDropdown, setShowTabVisibilityDropdown] = useState(false);
   const [projectInfo, setProjectInfo] = useState<ProjectInfo>(() => {
     try {
       const saved = localStorage.getItem("bricscad_project_info");
@@ -316,6 +364,44 @@ export default function App() {
             </div>
             <p className="text-[10px] text-slate-500 uppercase tracking-widest font-mono">Layout Preparation & Structure Controller</p>
           </div>
+
+          {/* DUAL INTERFACE MODE TOGGLE SWITCH */}
+          <div className="ml-4 flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800 font-mono text-xs">
+            <button
+              onClick={() => {
+                setUserMode("user");
+                if (activeWorkspaceTab === "blocks") setActiveWorkspaceTab("general");
+              }}
+              className={`px-3 py-1.5 rounded-lg font-bold transition-all flex items-center gap-1.5 ${
+                userMode === "user"
+                  ? "bg-emerald-600 text-white shadow-md shadow-emerald-600/30"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              User Interface
+            </button>
+            <button
+              onClick={() => {
+                if (userMode === "template_manager") return;
+                if (!passcodeEnabled) {
+                  setUserMode("template_manager");
+                  setActiveWorkspaceTab("blocks");
+                } else {
+                  setShowPasscodeModal(true);
+                  setPasscodeInput("");
+                  setPasscodeError("");
+                }
+              }}
+              className={`px-3 py-1.5 rounded-lg font-bold transition-all flex items-center gap-1.5 ${
+                userMode === "template_manager"
+                  ? "bg-sky-600 text-white shadow-md shadow-sky-600/30"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              {passcodeEnabled && <Lock className="w-3 h-3" />}
+              Template Manager
+            </button>
+          </div>
         </div>
         
         {/* Header Actions */}
@@ -348,9 +434,64 @@ export default function App() {
             </div>
           )}
 
+          {/* TOP SECTION SETTINGS TOOL BUTTON */}
+          <button
+            onClick={() => setActiveWorkspaceTab("settings")}
+            className={`flex items-center gap-1.5 px-3 py-2 border rounded-lg text-xs font-mono transition-all ${
+              activeWorkspaceTab === "settings"
+                ? "bg-purple-600 text-white border-purple-500 shadow-lg shadow-purple-600/30"
+                : "bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-850 hover:text-white"
+            }`}
+            title="Open Tool Settings & Access Management"
+          >
+            <Settings className="w-3.5 h-3.5 text-purple-400" />
+            <span>Settings</span>
+          </button>
+
+          {/* TAB VISIBILITY MANAGER BUTTON */}
+          <div className="relative">
+            <button
+              onClick={() => setShowTabVisibilityDropdown(!showTabVisibilityDropdown)}
+              className="flex items-center gap-1.5 px-3 py-2 bg-slate-900 border border-slate-800 hover:bg-slate-800 rounded-lg text-xs font-mono text-slate-300 transition-all"
+              title="Hide / Unhide Workspace Tabs"
+            >
+              <Eye className="w-3.5 h-3.5 text-sky-400" />
+              <span>Tabs</span>
+            </button>
+            {showTabVisibilityDropdown && (
+              <div className="absolute right-0 mt-2 w-48 bg-slate-950 border border-slate-800 rounded-lg shadow-xl z-50 p-2 font-mono text-xs">
+                <p className="text-[10px] text-slate-500 uppercase px-2 py-1 font-bold">Toggle Tab Visibility</p>
+                {["sequence", "general", "sld", "blocks", "lisp"].map((tabKey) => {
+                  const labelMap: Record<string, string> = {
+                    sequence: "LAYOUTS",
+                    general: "INPUT TAB",
+                    sld: "SLD AUTOMATION",
+                    blocks: "TEMPLATE MANAGER",
+                    lisp: "LISP CODE"
+                  };
+                  const isHidden = hiddenTabs.includes(tabKey);
+                  return (
+                    <label key={tabKey} className="flex items-center gap-2 px-2 py-1.5 hover:bg-slate-900 rounded cursor-pointer text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={!isHidden}
+                        onChange={() => {
+                          if (isHidden) setHiddenTabs(hiddenTabs.filter(t => t !== tabKey));
+                          else setHiddenTabs([...hiddenTabs, tabKey]);
+                        }}
+                        className="rounded border-slate-700 bg-slate-900 text-sky-500 focus:ring-0"
+                      />
+                      <span>{labelMap[tabKey]}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           {/* UPDATE LISP button */}
           <button
-            onClick={() => saveLispWithProject(layouts, projectInfo)}
+            onClick={() => saveLispToDisk(layouts)}
             className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 text-white rounded-lg text-xs font-bold font-mono tracking-wider shadow-lg shadow-sky-500/20 transition-all active:scale-95"
             title="Regenerate generate_sheets.lsp with all current layouts, blocks and project info"
           >
@@ -361,56 +502,77 @@ export default function App() {
       </header>
 
       {/* Main Content Workspace Layout */}
-      <main className="flex-1 p-4 md:p-6 grid grid-cols-1 xl:grid-cols-12 gap-6 overflow-hidden min-h-0">
-          {/* Column 1: Layout Configurator (6 cols) */}
-          <section className="col-span-1 xl:col-span-6 bg-[#111114] border border-slate-800/80 rounded-xl flex flex-col overflow-hidden shadow-xl min-h-0">
+      <main className="flex-1 p-4 md:p-6 flex flex-col overflow-hidden min-h-0">
+        {/* Full Width Primary Interface Column */}
+        <section className="flex-1 bg-[#111114] border border-slate-800/80 rounded-xl flex flex-col overflow-hidden shadow-xl min-h-0">
 
               {/* Tab Header Selector */}
               <div className="flex border-b border-slate-800 bg-slate-950/45 p-1.5 gap-1.5 shrink-0">
-                <button
-                  onClick={() => setActiveWorkspaceTab("sequence")}
-                  className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
-                    activeWorkspaceTab === "sequence"
-                      ? "bg-sky-950/40 text-sky-400 border border-sky-500/25 shadow-md shadow-sky-500/5"
-                      : "hover:bg-slate-900 text-slate-500 hover:text-slate-350"
-                  }`}
-                >
-                  <FileCode2 className="w-3.5 h-3.5" />
-                  LAYOUTS
-                </button>
-                <button
-                  onClick={() => setActiveWorkspaceTab("blocks")}
-                  className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
-                    activeWorkspaceTab === "blocks"
-                      ? "bg-sky-950/40 text-sky-400 border border-sky-500/25 shadow-md shadow-sky-500/5"
-                      : "hover:bg-slate-900 text-slate-500 hover:text-slate-350"
-                  }`}
-                >
-                  <Cpu className="w-3.5 h-3.5" />
-                  BLOCKS
-                </button>
-                <button
-                  onClick={() => setActiveWorkspaceTab("general")}
-                  className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
-                    activeWorkspaceTab === "general"
-                      ? "bg-emerald-950/40 text-emerald-400 border border-emerald-500/25 shadow-md shadow-emerald-500/5"
-                      : "hover:bg-slate-900 text-slate-500 hover:text-slate-350"
-                  }`}
-                >
-                  <ClipboardList className="w-3.5 h-3.5" />
-                  GENERAL INPUTS
-                </button>
-                <button
-                  onClick={() => setActiveWorkspaceTab("lisp")}
-                  className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
-                    activeWorkspaceTab === "lisp"
-                      ? "bg-indigo-950/40 text-indigo-400 border border-indigo-500/25 shadow-md shadow-indigo-500/5"
-                      : "hover:bg-slate-900 text-slate-500 hover:text-slate-350"
-                  }`}
-                >
-                  <FileCode2 className="w-3.5 h-3.5" />
-                  LISP CODE
-                </button>
+                {!hiddenTabs.includes("sequence") && (
+                  <button
+                    onClick={() => setActiveWorkspaceTab("sequence")}
+                    className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
+                      activeWorkspaceTab === "sequence"
+                        ? "bg-sky-950/40 text-sky-400 border border-sky-500/25 shadow-md shadow-sky-500/5"
+                        : "hover:bg-slate-900 text-slate-500 hover:text-slate-350"
+                    }`}
+                  >
+                    <FileCode2 className="w-3.5 h-3.5" />
+                    LAYOUTS
+                  </button>
+                )}
+                {!hiddenTabs.includes("general") && (
+                  <button
+                    onClick={() => setActiveWorkspaceTab("general")}
+                    className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
+                      activeWorkspaceTab === "general"
+                        ? "bg-emerald-950/40 text-emerald-400 border border-emerald-500/25 shadow-md shadow-emerald-500/5"
+                        : "hover:bg-slate-900 text-slate-500 hover:text-slate-350"
+                    }`}
+                  >
+                    <ClipboardList className="w-3.5 h-3.5" />
+                    INPUT TAB
+                  </button>
+                )}
+                {!hiddenTabs.includes("sld") && (
+                  <button
+                    onClick={() => setActiveWorkspaceTab("sld")}
+                    className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
+                      activeWorkspaceTab === "sld"
+                        ? "bg-amber-950/40 text-amber-400 border border-amber-500/25 shadow-md shadow-amber-500/5"
+                        : "hover:bg-slate-900 text-slate-500 hover:text-slate-350"
+                    }`}
+                  >
+                    <Cpu className="w-3.5 h-3.5" />
+                    SLD AUTOMATION
+                  </button>
+                )}
+                {userMode === "template_manager" && !hiddenTabs.includes("blocks") && (
+                  <button
+                    onClick={() => setActiveWorkspaceTab("blocks")}
+                    className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
+                      activeWorkspaceTab === "blocks"
+                        ? "bg-sky-950/40 text-sky-400 border border-sky-500/25 shadow-md shadow-sky-500/5"
+                        : "hover:bg-slate-900 text-slate-500 hover:text-slate-350"
+                    }`}
+                  >
+                    <Cpu className="w-3.5 h-3.5" />
+                    TEMPLATE MANAGER
+                  </button>
+                )}
+                {!hiddenTabs.includes("lisp") && (
+                  <button
+                    onClick={() => setActiveWorkspaceTab("lisp")}
+                    className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
+                      activeWorkspaceTab === "lisp"
+                        ? "bg-indigo-950/40 text-indigo-400 border border-indigo-500/25 shadow-md shadow-indigo-500/5"
+                        : "hover:bg-slate-900 text-slate-500 hover:text-slate-350"
+                    }`}
+                  >
+                    <FileCode2 className="w-3.5 h-3.5" />
+                    LISP CODE
+                  </button>
+                )}
               </div>
 
               {/* Conditional Panel Rendering */}
@@ -757,9 +919,7 @@ export default function App() {
                                       <input
                                         type="text"
                                         value={block.name}
-                                        readOnly={layout.name === "G-01"}
                                         onChange={(e) => {
-                                          if (layout.name === "G-01") return;
                                           const updatedBlocks = [...blocks];
                                           updatedBlocks[bIdx] = { ...block, name: e.target.value };
                                           const updatedLayouts = [...layouts];
@@ -767,34 +927,24 @@ export default function App() {
                                           updateLayouts(updatedLayouts, false);
                                         }}
                                         onBlur={() => {
-                                          if (layout.name !== "G-01") saveLispToDisk(layouts);
+                                          saveLispToDisk(layouts);
                                         }}
-                                        className={`w-full bg-slate-900/55 border px-2.5 py-1 rounded text-slate-200 focus:outline-none font-mono text-xs ${
-                                          layout.name === "G-01"
-                                            ? "border-slate-800/40 opacity-70 cursor-not-allowed select-none"
-                                            : "border-slate-850 focus:border-sky-500"
-                                        }`}
+                                        className="w-full bg-slate-900/55 border border-slate-850 focus:border-sky-500 px-2.5 py-1 rounded text-slate-200 focus:outline-none font-mono text-xs"
                                       />
                                     </td>
                                     <td className="py-1.5 px-3 text-center">
-                                      {layout.name === "G-01" ? (
-                                        <div className="flex items-center justify-center p-1" title="System Locked">
-                                          <Lock className="w-3.5 h-3.5 text-slate-650" />
-                                        </div>
-                                      ) : (
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            const updatedBlocks = blocks.filter((_, idx) => idx !== bIdx);
-                                            const updatedLayouts = [...layouts];
-                                            updatedLayouts[selectedLayoutIndex] = { ...layout, blocks: updatedBlocks };
-                                            updateLayouts(updatedLayouts);
-                                          }}
-                                          className="text-slate-500 hover:text-red-400 p-1 rounded hover:bg-slate-850/50 transition-all"
-                                        >
-                                          <X className="w-3.5 h-3.5" />
-                                        </button>
-                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const updatedBlocks = blocks.filter((_, idx) => idx !== bIdx);
+                                          const updatedLayouts = [...layouts];
+                                          updatedLayouts[selectedLayoutIndex] = { ...layout, blocks: updatedBlocks };
+                                          updateLayouts(updatedLayouts);
+                                        }}
+                                        className="text-slate-500 hover:text-red-400 p-1 rounded hover:bg-slate-850/50 transition-all"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
                                     </td>
                                   </tr>
                                 ))}
@@ -809,72 +959,116 @@ export default function App() {
                             </table>
                           </div>
 
-                          {/* Add Block Form (Hidden for G-01) */}
-                          {layout.name === "G-01" ? (
-                            <div className="bg-slate-950/20 p-3 rounded-lg border border-slate-850/45 shrink-0 flex items-center justify-center gap-2 select-none">
-                              <Lock className="w-3.5 h-3.5 text-slate-600" />
-                              <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider">
-                                Cover sheet blocks are managed by backend
-                              </span>
+                          {/* Add Block Form */}
+                          <div className="bg-slate-950/45 p-3 rounded-lg border border-slate-850/60 shrink-0">
+                            <h4 className="text-[9px] uppercase font-mono font-bold text-slate-500 mb-2 tracking-wider">Add Block Insertion</h4>
+                            <div className="flex gap-2 items-center">
+                              <input
+                                id="add-block-name"
+                                type="text"
+                                placeholder="e.g. Ref point, COVER SHEET BLOCK"
+                                className="flex-1 bg-slate-900 border border-slate-800 px-3 py-1.5 rounded text-slate-200 placeholder-slate-650 focus:outline-none text-xs font-mono"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nameEl = document.getElementById("add-block-name") as HTMLInputElement;
+                                  const blockName = nameEl.value.trim();
+                                  if (!blockName) return;
+                                  const newBlock = { name: blockName, x: 0.0, y: 0.0, scale: 1.0 };
+                                  const updatedLayouts = [...layouts];
+                                  updatedLayouts[selectedLayoutIndex] = { ...layout, blocks: [...blocks, newBlock] };
+                                  updateLayouts(updatedLayouts);
+                                  nameEl.value = "";
+                                }}
+                                className="px-4 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded text-xs font-semibold flex items-center gap-1.5 transition-all shrink-0"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                Add Block
+                              </button>
                             </div>
-                          ) : (
-                            <div className="bg-slate-950/45 p-3 rounded-lg border border-slate-850/60 shrink-0">
-                              <h4 className="text-[9px] uppercase font-mono font-bold text-slate-500 mb-2 tracking-wider">Add Block Insertion</h4>
-                              <div className="flex gap-2 items-center">
-                                <input
-                                  id="add-block-name"
-                                  type="text"
-                                  placeholder="e.g. Ref point, NA2"
-                                  className="flex-1 bg-slate-900 border border-slate-800 px-3 py-1.5 rounded text-slate-200 placeholder-slate-650 focus:outline-none text-xs font-mono"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const nameEl = document.getElementById("add-block-name") as HTMLInputElement;
-                                    const blockName = nameEl.value.trim();
-                                    if (!blockName) return;
-                                    const newBlock = { name: blockName, x: 0.0, y: 0.0, scale: 1.0 };
-                                    const updatedLayouts = [...layouts];
-                                    updatedLayouts[selectedLayoutIndex] = { ...layout, blocks: [...blocks, newBlock] };
-                                    updateLayouts(updatedLayouts);
-                                    nameEl.value = "";
-                                  }}
-                                  className="px-4 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded text-xs font-semibold flex items-center gap-1.5 transition-all shrink-0"
-                                >
-                                  <Plus className="w-3.5 h-3.5" />
-                                  Add Block
-                                </button>
-                              </div>
-                            </div>
-                          )}
+                          </div>
                         </div>
                       ) : (
                         <div className="flex-1 px-4 pb-4 flex flex-col gap-4 overflow-y-auto scrollbar-thin scrollbar-thumb-slate-850 min-h-0">
                           {/* 1. G-01 Cover Sheet Catalog Preview */}
                           {layout.name === "G-01" && (
                             <div className="flex flex-col gap-3">
-                              <div>
-                                <h4 className="text-xs font-mono font-bold text-sky-400 uppercase tracking-wider mb-1">Sheet Catalog (Cover Sheet)</h4>
-                                <p className="text-[10px] text-slate-500 mb-2">This table is automatically generated from your active drawing sheet list.</p>
+                              <div className="flex items-center justify-between">
+                                <h4 className="text-xs font-mono font-bold text-sky-400 uppercase tracking-wider">Cover Sheet Tables</h4>
+                                <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800">
+                                  <button
+                                    type="button"
+                                    onClick={() => setActiveCoverTableSection("scope")}
+                                    className={`px-2 py-0.5 text-[10px] font-mono font-bold rounded ${activeCoverTableSection === "scope" ? "bg-sky-600 text-white" : "text-slate-400 hover:text-slate-200"}`}
+                                  >
+                                    Scope
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setActiveCoverTableSection("location")}
+                                    className={`px-2 py-0.5 text-[10px] font-mono font-bold rounded ${activeCoverTableSection === "location" ? "bg-sky-600 text-white" : "text-slate-400 hover:text-slate-200"}`}
+                                  >
+                                    Location Info
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setActiveCoverTableSection("catalog")}
+                                    className={`px-2 py-0.5 text-[10px] font-mono font-bold rounded ${activeCoverTableSection === "catalog" ? "bg-sky-600 text-white" : "text-slate-400 hover:text-slate-200"}`}
+                                  >
+                                    Catalog
+                                  </button>
+                                </div>
                               </div>
-                              <div className="border border-slate-850 rounded-lg overflow-hidden bg-slate-950/20">
-                                <table className="w-full text-left font-sans text-xs">
-                                  <thead>
-                                    <tr className="bg-slate-950/50 border-b border-slate-850 text-[10px] uppercase font-mono font-bold text-slate-500 tracking-wider">
-                                      <th className="py-2 px-3 w-28">Sheet No.</th>
-                                      <th className="py-2 px-3">Title</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    {layouts.map((l, idx) => (
-                                      <tr key={idx} className="border-b border-slate-900/50">
-                                        <td className="py-1.5 px-3 font-mono font-semibold text-sky-400">{l.name}</td>
-                                        <td className="py-1.5 px-3 text-slate-300 font-mono uppercase">{l.title || "-"}</td>
+
+                              {activeCoverTableSection === "catalog" ? (
+                                <div className="border border-slate-850 rounded-lg overflow-hidden bg-slate-950/20">
+                                  <table className="w-full text-left font-sans text-xs">
+                                    <thead>
+                                      <tr className="bg-slate-950/50 border-b border-slate-850 text-[10px] uppercase font-mono font-bold text-slate-500 tracking-wider">
+                                        <th className="py-2 px-3 w-28">Sheet No.</th>
+                                        <th className="py-2 px-3">Title</th>
                                       </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
+                                    </thead>
+                                    <tbody>
+                                      {layouts.map((l, idx) => (
+                                        <tr key={idx} className="border-b border-slate-900/50">
+                                          <td className="py-1.5 px-3 font-mono font-semibold text-sky-400">{l.name}</td>
+                                          <td className="py-1.5 px-3 text-slate-300 font-mono uppercase">{l.title || "-"}</td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              ) : activeCoverTableSection === "location" ? (
+                                <div className="border border-slate-850 rounded-lg p-3 bg-slate-950/20 space-y-2">
+                                  <p className="text-[10px] text-slate-400 font-mono">LOCATION INFORMATION TABLE TEMPLATE ROWS</p>
+                                  {(projectInfo.locationInfoRows || [
+                                    { id: "1", label: "PROJECT NAME :" },
+                                    { id: "2", label: "SITE ADDRESS :" },
+                                    { id: "3", label: "CITY, STATE, ZIP :" },
+                                    { id: "4", label: "APN :" },
+                                    { id: "5", label: "COUNTY :" },
+                                    { id: "6", label: "JURISDICTION (AHJ) :" },
+                                    { id: "7", label: "UTILITY PROVIDER :" }
+                                  ]).map((r, i) => (
+                                    <div key={i} className="flex justify-between items-center bg-slate-900 px-2.5 py-1.5 rounded border border-slate-800 text-xs font-mono">
+                                      <span className="text-slate-300">{r.label}</span>
+                                      <span className="text-sky-400 text-[10px]">[INPUT TAB SYNCED]</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <div className="border border-slate-850 rounded-lg p-3 bg-slate-950/20 space-y-2">
+                                  <p className="text-[10px] text-slate-400 font-mono">PROJECT SCOPE OF WORK TEMPLATE ROWS</p>
+                                  {(projectInfo.projectScope || []).map((s, i) => (
+                                    <div key={i} className="flex justify-between items-center bg-slate-900 px-2.5 py-1.5 rounded border border-slate-800 text-xs font-mono">
+                                      <span className="text-slate-200 font-bold">{s.scope}</span>
+                                      <span className="text-slate-400">{s.details}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           )}
 
@@ -903,274 +1097,480 @@ export default function App() {
 
               ) : activeWorkspaceTab === "general" ? (
                 <div className="flex flex-col flex-1 min-h-0 overflow-y-auto">
-                  {/* General Inputs Header */}
-                  <div className="p-4 border-b border-slate-800/60 bg-slate-900/10 flex items-center justify-between shrink-0">
-                    <div>
-                      <h2 className="text-xs font-bold text-emerald-400 uppercase tracking-widest font-mono flex items-center gap-2">
-                        <ClipboardList className="w-4 h-4" />
-                        General Inputs
-                      </h2>
-                      <p className="text-[10px] text-slate-500 font-sans mt-0.5">
-                        These values populate the <span className="font-mono text-sky-400">LOCATION INFORMATION</span> and <span className="font-mono text-sky-400">TITLE BLOCK</span> on <span className="font-mono text-sky-400">G-01</span>
-                      </p>
-                    </div>
+                  {/* INPUT TAB SUB-NAVIGATION BAR */}
+                  <div className="flex items-center gap-2 p-2 bg-slate-950/90 border-b border-slate-800 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setActiveInputSubTab("general")}
+                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeInputSubTab === "general"
+                        ? "bg-emerald-600 text-white shadow-sm shadow-emerald-600/30"
+                        : "bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800"
+                      }`}
+                    >
+                      <ClipboardList className="w-3.5 h-3.5" />
+                      GENERAL INPUTS
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveInputSubTab("electrical")}
+                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeInputSubTab === "electrical"
+                        ? "bg-emerald-600 text-white shadow-sm shadow-emerald-600/30"
+                        : "bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800"
+                      }`}
+                    >
+                      <Cpu className="w-3.5 h-3.5" />
+                      ELECTRICAL INPUTS
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveInputSubTab("specs")}
+                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeInputSubTab === "specs"
+                        ? "bg-emerald-600 text-white shadow-sm shadow-emerald-600/30"
+                        : "bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800"
+                      }`}
+                    >
+                      <FileCode2 className="w-3.5 h-3.5" />
+                      SPEC SHEETS
+                    </button>
                   </div>
 
-                  {/* Input Fields */}
-                  <div className="flex-1 p-5 flex flex-col gap-5 overflow-y-auto scrollbar-thin scrollbar-thumb-slate-850">
-
-                    {/* Project Name */}
-                    <div>
-                      <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">Project Name</label>
-                      <input
-                        type="text"
-                        value={projectInfo.projectName}
-                        onChange={(e) => updateProjectInfo({ ...projectInfo, projectName: e.target.value })}
-                        placeholder="e.g. SUNSET PLAZA"
-                        className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-4 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
-                      />
-                    </div>
-
-                    {/* Address */}
-                    <div>
-                      <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">Address</label>
-                      <input
-                        type="text"
-                        value={projectInfo.address}
-                        onChange={(e) => updateProjectInfo({ ...projectInfo, address: e.target.value })}
-                        placeholder="e.g. 1234 MAIN STREET"
-                        className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-4 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
-                      />
-                    </div>
-
-                    {/* City, State, Zip — row */}
-                    <div className="grid grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">City</label>
-                        <input
-                          type="text"
-                          value={projectInfo.city}
-                          onChange={(e) => updateProjectInfo({ ...projectInfo, city: e.target.value })}
-                          placeholder="CITY"
-                          className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">State</label>
-                        <input
-                          type="text"
-                          value={projectInfo.state}
-                          onChange={(e) => updateProjectInfo({ ...projectInfo, state: e.target.value.toUpperCase() })}
-                          placeholder="CA"
-                          maxLength={2}
-                          className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono uppercase transition-all"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">Zip</label>
-                        <input
-                          type="text"
-                          value={projectInfo.zip}
-                          onChange={(e) => updateProjectInfo({ ...projectInfo, zip: e.target.value })}
-                          placeholder="90210"
-                          maxLength={10}
-                          className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Location Information standard fields */}
-                    <div className="border-t border-slate-800/80 pt-4 mt-4">
-                      <h4 className="text-xs font-mono font-bold text-slate-300 uppercase tracking-wider mb-3 text-emerald-400">Location Information (Standard Left Column)</h4>
-                      
-                      <div className="grid grid-cols-2 gap-3 mb-3">
-                        <div>
-                          <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">Site Coordinates</label>
-                          <input
-                            type="text"
-                            value={projectInfo.siteCoordinates || ""}
-                            onChange={(e) => updateProjectInfo({ ...projectInfo, siteCoordinates: e.target.value })}
-                            placeholder="e.g. 34.0522, -118.2437"
-                            className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">County</label>
-                          <input
-                            type="text"
-                            value={projectInfo.county || ""}
-                            onChange={(e) => updateProjectInfo({ ...projectInfo, county: e.target.value })}
-                            placeholder="e.g. LOS ANGELES"
-                            className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">Permitting Authority</label>
-                          <input
-                            type="text"
-                            value={projectInfo.permittingAuthority || ""}
-                            onChange={(e) => updateProjectInfo({ ...projectInfo, permittingAuthority: e.target.value })}
-                            placeholder="e.g. LADBS"
-                            className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">Utility</label>
-                          <input
-                            type="text"
-                            value={projectInfo.utility || ""}
-                            onChange={(e) => updateProjectInfo({ ...projectInfo, utility: e.target.value })}
-                            placeholder="e.g. LADWP"
-                            className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* EV Charger Specifications */}
-                    <div className="border-t border-slate-800/80 pt-4 mt-4">
-                      <h4 className="text-xs font-mono font-bold text-slate-300 uppercase tracking-wider mb-3 text-emerald-400">EV Charger Specifications</h4>
-                      
-                      <div className="grid grid-cols-2 gap-3 mb-3">
-                        <div>
-                          <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">EV Charger Name</label>
-                          <input
-                            type="text"
-                            value={projectInfo.evChargerName || ""}
-                            onChange={(e) => updateProjectInfo({ ...projectInfo, evChargerName: e.target.value })}
-                            placeholder="e.g. DUAL-PORT EVSE-240V"
-                            className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">EV Charger Model</label>
-                          <input
-                            type="text"
-                            value={projectInfo.evChargerModel || ""}
-                            onChange={(e) => updateProjectInfo({ ...projectInfo, evChargerModel: e.target.value })}
-                            placeholder="e.g. CPF50-L18"
-                            className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">Manufacturer</label>
-                        <input
-                          type="text"
-                          value={projectInfo.manufacturer || ""}
-                          onChange={(e) => updateProjectInfo({ ...projectInfo, manufacturer: e.target.value })}
-                          placeholder="e.g. CHARGEPOINT"
-                          className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Customizable Project Scope of Work */}
-                    <div className="border-t border-slate-800/80 pt-4 mt-4">
-                      <div className="flex items-center justify-between mb-3">
-                        <h4 className="text-xs font-mono font-bold text-slate-300 uppercase tracking-wider text-emerald-400">Project Scope of Work</h4>
+                  {activeInputSubTab === "general" ? (
+                    <div className="flex flex-col flex-1 min-h-0 overflow-y-auto">
+                      {/* GENERAL INPUTS THREE-SECTION SWITCHER */}
+                      <div className="flex items-center gap-1.5 px-4 py-2 bg-slate-900/40 border-b border-slate-800/60 shrink-0">
                         <button
                           type="button"
-                          onClick={() => {
-                            const currentScope = projectInfo.projectScope || [];
-                            updateProjectInfo({
-                              ...projectInfo,
-                              projectScope: [...currentScope, { scope: "", details: "" }]
-                            });
-                          }}
-                          className="flex items-center gap-1.5 px-2.5 py-1.5 bg-emerald-950 hover:bg-emerald-900/80 border border-emerald-800/40 text-emerald-400 hover:text-emerald-300 rounded-lg text-[10px] font-bold font-mono tracking-wider transition-all animate-pulse"
+                          onClick={() => setActiveGeneralSection("scope")}
+                          className={`px-2.5 py-1 text-[11px] font-mono font-bold rounded transition-all flex items-center gap-1 ${activeGeneralSection === "scope"
+                            ? "bg-sky-600 text-white shadow-sm shadow-sky-600/30"
+                            : "bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800"
+                          }`}
                         >
-                          <Plus className="w-3 h-3" /> Add Row
+                          1. PROJECT SCOPE OF WORK
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveGeneralSection("location")}
+                          className={`px-2.5 py-1 text-[11px] font-mono font-bold rounded transition-all flex items-center gap-1 ${activeGeneralSection === "location"
+                            ? "bg-sky-600 text-white shadow-sm shadow-sky-600/30"
+                            : "bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800"
+                          }`}
+                        >
+                          2. LOCATION INFORMATION
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveGeneralSection("general_info")}
+                          className={`px-2.5 py-1 text-[11px] font-mono font-bold rounded transition-all flex items-center gap-1 ${activeGeneralSection === "general_info"
+                            ? "bg-sky-600 text-white shadow-sm shadow-sky-600/30"
+                            : "bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800"
+                          }`}
+                        >
+                          3. GENERAL INFORMATION
                         </button>
                       </div>
 
-                      <div className="space-y-2.5 max-h-[180px] overflow-y-auto pr-1">
-                        {(projectInfo.projectScope || []).map((item, index) => (
-                          <div key={index} className="flex gap-2 items-center">
-                            <input
-                              type="text"
-                              value={item.scope}
-                              onChange={(e) => {
-                                const newScope = [...(projectInfo.projectScope || [])];
-                                newScope[index] = { ...newScope[index], scope: e.target.value };
-                                updateProjectInfo({ ...projectInfo, projectScope: newScope });
-                              }}
-                              placeholder="Scope Item"
-                              className="w-1/3 bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-2.5 py-2 rounded-lg text-slate-100 placeholder-slate-700 focus:outline-none text-xs font-mono transition-all"
-                            />
-                            <input
-                              type="text"
-                              value={item.details}
-                              onChange={(e) => {
-                                const newScope = [...(projectInfo.projectScope || [])];
-                                newScope[index] = { ...newScope[index], details: e.target.value };
-                                updateProjectInfo({ ...projectInfo, projectScope: newScope });
-                              }}
-                              placeholder="Details"
-                              className="flex-1 bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-2.5 py-2 rounded-lg text-slate-100 placeholder-slate-700 focus:outline-none text-xs font-mono transition-all"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const newScope = [...(projectInfo.projectScope || [])];
-                                newScope.splice(index, 1);
-                                updateProjectInfo({ ...projectInfo, projectScope: newScope });
-                              }}
-                              className="p-2 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-all"
-                              title="Delete Row"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                      {activeGeneralSection === "scope" ? (
+                        /* SECTION 1: PROJECT SCOPE OF WORK */
+                        <div className="flex-1 p-5 flex flex-col gap-4 overflow-y-auto">
+                          <h3 className="text-xs font-mono font-bold text-sky-400 uppercase tracking-wider">1. Project Scope of Work</h3>
+                          <div className="space-y-2.5">
+                            {(projectInfo.projectScope || []).map((item, index) => (
+                              <div key={index} className="flex gap-2 items-center">
+                                <input
+                                  type="text"
+                                  value={item.scope}
+                                  onChange={(e) => {
+                                    const newScope = [...(projectInfo.projectScope || [])];
+                                    newScope[index] = { ...newScope[index], scope: e.target.value };
+                                    updateProjectInfo({ ...projectInfo, projectScope: newScope });
+                                  }}
+                                  placeholder="Scope Item"
+                                  className="w-1/3 bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-2.5 py-2 rounded-lg text-slate-100 placeholder-slate-700 focus:outline-none text-xs font-mono transition-all"
+                                />
+                                <input
+                                  type="text"
+                                  value={item.details}
+                                  onChange={(e) => {
+                                    const newScope = [...(projectInfo.projectScope || [])];
+                                    newScope[index] = { ...newScope[index], details: e.target.value };
+                                    updateProjectInfo({ ...projectInfo, projectScope: newScope });
+                                  }}
+                                  placeholder="Details"
+                                  className="flex-1 bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-2.5 py-2 rounded-lg text-slate-100 placeholder-slate-700 focus:outline-none text-xs font-mono transition-all"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const newScope = [...(projectInfo.projectScope || [])];
+                                    newScope.splice(index, 1);
+                                    updateProjectInfo({ ...projectInfo, projectScope: newScope });
+                                  }}
+                                  className="p-2 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-all"
+                                  title="Delete Row"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
                           </div>
-                        ))}
-                        {(projectInfo.projectScope || []).length === 0 && (
-                          <p className="text-slate-600 text-xs font-mono py-2 text-center">No scope items added. Click 'Add Row' to begin.</p>
-                        )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const currentScope = projectInfo.projectScope || [];
+                              updateProjectInfo({
+                                ...projectInfo,
+                                projectScope: [...currentScope, { scope: "", details: "" }]
+                              });
+                            }}
+                            className="flex items-center gap-1.5 px-3 py-2 bg-emerald-950 border border-emerald-800/40 text-emerald-400 rounded-lg text-xs font-bold font-mono tracking-wider transition-all"
+                          >
+                            <Plus className="w-3.5 h-3.5" /> Add Scope Row
+                          </button>
+                        </div>
+                      ) : activeGeneralSection === "location" ? (
+                        /* SECTION 2: LOCATION INFORMATION */
+                        <div className="flex-1 p-5 flex flex-col gap-4 overflow-y-auto">
+                          <h3 className="text-xs font-mono font-bold text-sky-400 uppercase tracking-wider">2. Location Information Table Inputs</h3>
+                          <div className="space-y-3">
+                            {(projectInfo.locationInfoRows || [
+                              { id: "1", label: "PROJECT NAME :" },
+                              { id: "2", label: "SITE ADDRESS :" },
+                              { id: "3", label: "CITY, STATE, ZIP :" },
+                              { id: "4", label: "APN :" },
+                              { id: "5", label: "COUNTY :" },
+                              { id: "6", label: "JURISDICTION (AHJ) :" },
+                              { id: "7", label: "UTILITY PROVIDER :" }
+                            ]).map((row, idx) => (
+                              <div key={row.id || idx}>
+                                <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-1 tracking-wider">{row.label}</label>
+                                <input
+                                  type="text"
+                                  value={
+                                    row.label.includes("PROJECT NAME") ? projectInfo.projectName :
+                                    row.label.includes("SITE ADDRESS") ? projectInfo.address :
+                                    row.label.includes("CITY") ? `${projectInfo.city}, ${projectInfo.state} ${projectInfo.zip}` :
+                                    row.label.includes("COUNTY") ? (projectInfo.county || "") :
+                                    row.label.includes("AHJ") ? (projectInfo.permittingAuthority || "") :
+                                    row.label.includes("UTILITY") ? (projectInfo.utility || "") :
+                                    (projectInfo.customFieldResponses?.[row.id] || "")
+                                  }
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    if (row.label.includes("PROJECT NAME")) updateProjectInfo({ ...projectInfo, projectName: val });
+                                    else if (row.label.includes("SITE ADDRESS")) updateProjectInfo({ ...projectInfo, address: val });
+                                    else if (row.label.includes("COUNTY")) updateProjectInfo({ ...projectInfo, county: val });
+                                    else if (row.label.includes("AHJ")) updateProjectInfo({ ...projectInfo, permittingAuthority: val });
+                                    else if (row.label.includes("UTILITY")) updateProjectInfo({ ...projectInfo, utility: val });
+                                    else {
+                                      const custom = { ...(projectInfo.customFieldResponses || {}), [row.id]: val };
+                                      updateProjectInfo({ ...projectInfo, customFieldResponses: custom });
+                                    }
+                                  }}
+                                  className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2 rounded-lg text-slate-100 font-mono text-xs"
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                        /* SECTION 3: GENERAL INFORMATION */
+                        <div className="flex-1 p-5 flex flex-col gap-5 overflow-y-auto">
+                          <h3 className="text-xs font-mono font-bold text-sky-400 uppercase tracking-wider">3. General Information Fields</h3>
+                          {/* Project Name */}
+                          <div>
+                            <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">Project Name</label>
+                            <input
+                              type="text"
+                              value={projectInfo.projectName}
+                              onChange={(e) => updateProjectInfo({ ...projectInfo, projectName: e.target.value })}
+                              placeholder="e.g. SUNSET PLAZA"
+                              className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-4 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
+                            />
+                          </div>
+
+                          {/* Address */}
+                          <div>
+                            <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">Address</label>
+                            <input
+                              type="text"
+                              value={projectInfo.address}
+                              onChange={(e) => updateProjectInfo({ ...projectInfo, address: e.target.value })}
+                              placeholder="e.g. 1234 MAIN STREET"
+                              className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-4 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
+                            />
+                          </div>
+
+                          {/* City, State, Zip — row */}
+                          <div className="grid grid-cols-3 gap-3">
+                            <div>
+                              <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">City</label>
+                              <input
+                                type="text"
+                                value={projectInfo.city}
+                                onChange={(e) => updateProjectInfo({ ...projectInfo, city: e.target.value })}
+                                placeholder="CITY"
+                                className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">State</label>
+                              <input
+                                type="text"
+                                value={projectInfo.state}
+                                onChange={(e) => updateProjectInfo({ ...projectInfo, state: e.target.value.toUpperCase() })}
+                                placeholder="CA"
+                                maxLength={2}
+                                className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono uppercase transition-all"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-2 tracking-wider">Zip</label>
+                              <input
+                                type="text"
+                                value={projectInfo.zip}
+                                onChange={(e) => updateProjectInfo({ ...projectInfo, zip: e.target.value })}
+                                placeholder="90210"
+                                maxLength={10}
+                                className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500/50 px-3 py-2.5 rounded-lg text-slate-100 placeholder-slate-600 focus:outline-none text-sm font-mono transition-all"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : activeInputSubTab === "electrical" ? (
+                    <div className="flex-1 p-5 flex flex-col gap-4 overflow-y-auto">
+                      <h3 className="text-xs font-mono font-bold text-emerald-400 uppercase tracking-wider">Electrical System Parameters & Inputs</h3>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-1">Service Voltage / Phase</label>
+                          <input type="text" defaultValue="120/240V 1-PHASE, 3-WIRE" className="w-full bg-slate-900 border border-slate-800 px-3 py-2 rounded text-xs font-mono text-slate-200" />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-1">Main Panel Rating (Amps)</label>
+                          <input type="text" defaultValue="200A" className="w-full bg-slate-900 border border-slate-800 px-3 py-2 rounded text-xs font-mono text-slate-200" />
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex-1 p-5 flex flex-col gap-4 overflow-y-auto">
+                      <h3 className="text-xs font-mono font-bold text-emerald-400 uppercase tracking-wider">Specification Sheets & Documents</h3>
+                      <p className="text-xs text-slate-400 font-mono">Spec sheet cutsheets & EVSE technical documentation manager.</p>
+                    </div>
+                  )}
+                </div>
+              ) : activeWorkspaceTab === "sld" ? (
+                <div className="flex flex-1 min-h-0 bg-[#0d0d10] divide-x divide-slate-800/60 overflow-hidden">
+                  {/* LEFT COLUMN: SLD Configuration Controls */}
+                  <div className="w-1/2 flex flex-col min-h-0 p-5 overflow-y-auto">
+                    <div className="flex items-center justify-between mb-5 border-b border-slate-850 pb-3 shrink-0">
+                      <div>
+                        <h2 className="text-xs font-bold font-mono text-amber-500 uppercase tracking-wider flex items-center gap-2">
+                          <Cpu className="w-4 h-4" />
+                          Single Line Diagram Configuration
+                        </h2>
+                        <p className="text-[10px] text-slate-500 mt-1">
+                          Configure dynamic visibility states and types for each piece of equipment.
+                        </p>
                       </div>
                     </div>
 
-                    {/* Title Block Preview */}
-                    <div className="mt-2 p-4 bg-slate-950/60 rounded-lg border border-slate-800/60">
-                      <p className="text-[9px] uppercase font-mono text-slate-500 mb-2 tracking-wider">Title Block Preview</p>
-                      <div className="font-mono text-xs text-slate-300 leading-relaxed bg-black/40 rounded px-3 py-2.5 border border-slate-900">
-                        <span className="text-emerald-400">{projectInfo.projectName || "<project_name>"}</span>
-                        <span className="text-slate-400"> ELECTRIC VEHICLE CHARGING STATION </span>
-                        <span className="text-sky-400">{projectInfo.address || "<address>"}</span>
-                        <span className="text-slate-400">, </span>
-                        <span className="text-sky-400">{projectInfo.city || "<city>"}</span>
-                        <span className="text-slate-400">, </span>
-                        <span className="text-amber-400">{projectInfo.state || "<state>"}</span>
-                        <span className="text-slate-400">, </span>
-                        <span className="text-slate-300">{projectInfo.zip || "<zip>"}</span>
+                    <div className="space-y-4">
+                      {/* UTILITY TRANSFORMER */}
+                      <div>
+                        <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-1.5 tracking-wider">Utility Transformer Type</label>
+                        <select
+                          value={projectInfo.sldTransformerType || "STOP UP TRANSFORMER 120_208-480V"}
+                          onChange={(e) => updateProjectInfo({ ...projectInfo, sldTransformerType: e.target.value })}
+                          className="w-full bg-slate-950/50 border border-slate-850 focus:border-amber-500/50 px-3.5 py-2 rounded-lg text-slate-100 focus:outline-none text-xs font-mono transition-all"
+                        >
+                          <option value="STOP UP TRANSFORMER 120_208-480V">STOP UP TRANSFORMER 120_208-480V</option>
+                          <option value="120/240V Transformer">120/240V Transformer</option>
+                          <option value="120/208V Transformer">120/208V Transformer</option>
+                          <option value="277/480V Transformer">277/480V Transformer</option>
+                        </select>
+                      </div>
+
+                      {/* UTILITY METER */}
+                      <div>
+                        <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-1.5 tracking-wider">Utility Meter Type</label>
+                        <select
+                          value={projectInfo.sldMeterType || "3P METER"}
+                          onChange={(e) => updateProjectInfo({ ...projectInfo, sldMeterType: e.target.value })}
+                          className="w-full bg-slate-950/50 border border-slate-850 focus:border-amber-500/50 px-3.5 py-2 rounded-lg text-slate-100 focus:outline-none text-xs font-mono transition-all"
+                        >
+                          <option value="3P METER">3P METER (120/208V 3-Phase)</option>
+                          <option value="UTILITY METER 240V">UTILITY METER 240V (120/240V Single Phase)</option>
+                          <option value="3P 480V METER">3P 480V METER (277/480V 3-Phase)</option>
+                        </select>
+                      </div>
+
+                      {/* MAIN DISTRIBUTION PANEL */}
+                      <div>
+                        <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-1.5 tracking-wider">Main Distribution Panel Type</label>
+                        <select
+                          value={projectInfo.sldPanelType || "120/240V PANEL"}
+                          onChange={(e) => updateProjectInfo({ ...projectInfo, sldPanelType: e.target.value })}
+                          className="w-full bg-slate-950/50 border border-slate-850 focus:border-amber-500/50 px-3.5 py-2 rounded-lg text-slate-100 focus:outline-none text-xs font-mono transition-all"
+                        >
+                          <option value="120/208V PANEL">120/208V PANEL</option>
+                          <option value="120/240V PANEL">120/240V PANEL</option>
+                          <option value="277/480V PANEL">277/480V PANEL</option>
+                        </select>
+                      </div>
+
+                      {/* EV CHARGER */}
+                      <div>
+                        <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-1.5 tracking-wider">EV Charger Type</label>
+                        <select
+                          value={projectInfo.sldChargerType || "LEVEL 2 CHARGER"}
+                          onChange={(e) => updateProjectInfo({ ...projectInfo, sldChargerType: e.target.value })}
+                          className="w-full bg-slate-950/50 border border-slate-850 focus:border-amber-500/50 px-3.5 py-2 rounded-lg text-slate-100 focus:outline-none text-xs font-mono transition-all"
+                        >
+                          <option value="LEVEL 2 CHARGER">LEVEL 2 CHARGER</option>
+                          <option value="DC FAST CHARGER">DC FAST CHARGER</option>
+                          <option value="EV CHARGER 240V">EV CHARGER 240V</option>
+                        </select>
                       </div>
                     </div>
 
-                    {/* Action Button to update LISP */}
-                    <div className="shrink-0">
+                    <div className="shrink-0 mt-6 pt-3 border-t border-slate-800/60">
                       <button
-                        onClick={() => saveLispWithProject(layouts, projectInfo)}
-                        className="w-full flex items-center justify-center gap-2 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold font-mono tracking-wider shadow-lg shadow-emerald-500/20 transition-all active:scale-[0.98]"
+                        onClick={() => saveLispToDisk(layouts)}
+                        className="w-full flex items-center justify-center gap-2 py-3 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-xs font-bold font-mono tracking-wider shadow-lg shadow-amber-500/10 transition-all active:scale-[0.98] uppercase"
                       >
                         <Save className="w-3.5 h-3.5" />
-                        UPDATE LISP WITH PROJECT INFO
+                        Save & Compile LISP
                       </button>
                     </div>
+                  </div>
 
-                    {/* Template Block Placeholder */}
-                    <div className="p-4 bg-slate-950/40 rounded-lg border border-dashed border-slate-700/50 opacity-60">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <p className="text-[10px] font-mono font-semibold text-slate-500 uppercase tracking-wider">Template Block</p>
-                          <p className="text-[9px] text-slate-600 mt-0.5 italic">Confidential block — available in a future update</p>
-                        </div>
-                        <div className="text-[9px] uppercase font-mono px-2 py-1 rounded border border-slate-700/60 text-slate-600 bg-slate-950">
-                          PENDING
-                        </div>
+                  {/* RIGHT COLUMN: Live SVG Schematic Preview */}
+                  <div className="w-1/2 flex flex-col min-h-0 p-5 bg-[#0a0a0c] overflow-hidden">
+                    <div className="flex items-center justify-between mb-4 border-b border-slate-850 pb-3 shrink-0">
+                      <div>
+                        <h2 className="text-xs font-bold font-mono text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+                          <Cpu className="w-3.5 h-3.5 text-amber-500" />
+                          Live CAD Diagram Preview (Layout E-03 Viewport)
+                        </h2>
+                        <p className="text-[10px] text-slate-500 mt-1">
+                          Visual schematic rendering updates in real-time.
+                        </p>
                       </div>
+                    </div>
+
+                    {/* SVG Canvas Box */}
+                    <div className="flex-1 bg-black border border-slate-850 rounded-2xl p-4 flex items-center justify-center relative overflow-hidden select-none shadow-inner shadow-black/80">
+                      <div className="absolute inset-0 opacity-[0.03] pointer-events-none" style={{
+                        backgroundImage: "linear-gradient(to right, #38bdf8 1px, transparent 1px), linear-gradient(to bottom, #38bdf8 1px, transparent 1px)",
+                        backgroundSize: "20px 20px"
+                      }} />
+
+                      {(() => {
+                        const tX = 10.0;
+                        const tY = 10.0;
+                        const mX = 22.0;
+                        const mY = 10.0;
+                        const pX = 34.0;
+                        const pY = 10.0;
+                        const evX = 49.0;
+                        const evY = 10.0;
+
+                        const minX = tX;
+                        const maxX = evX;
+
+                        const rangeX = maxX - minX || 39.0;
+
+                        const getSvgX = (cadX: number) => 50 + ((cadX - minX) / rangeX) * (500 - 100);
+                        const getSvgY = (cadY: number) => 125;
+                        const wirePath = (x1: number, y1: number, x2: number, y2: number) => `M ${x1} ${y1} L ${x2} ${y2}`;
+
+                        const transR: [number, number] = [getSvgX(tX) + 16, getSvgY(tY)];
+                        const meterL: [number, number] = [getSvgX(mX) - 14, getSvgY(mY)];
+                        const meterR: [number, number] = [getSvgX(mX) + 14, getSvgY(mY)];
+                        const panelL: [number, number] = [getSvgX(pX) - 18, getSvgY(pY)];
+                        const panelR: [number, number] = [getSvgX(pX) + 18, getSvgY(pY)];
+                        const chargerL: [number, number] = [getSvgX(evX) - 15, getSvgY(evY)];
+
+                        const transTypeLabel = projectInfo.sldTransformerType || "STOP UP TRANSFORMER 120_208-480V";
+                        const meterTypeLabel = projectInfo.sldMeterType || "3P METER";
+                        const panelTypeLabel = projectInfo.sldPanelType || "120/240V PANEL";
+                        const chargerTypeLabel = projectInfo.sldChargerType || "LEVEL 2 CHARGER";
+
+                        return (
+                          <div className="w-full flex flex-col gap-3">
+                            <svg viewBox="0 0 500 250" className="w-full aspect-[2/1] bg-slate-950/60 border border-slate-800 rounded-xl z-10 font-mono">
+                              <defs>
+                                <filter id="glow-b" x="-30%" y="-30%" width="160%" height="160%">
+                                  <feGaussianBlur stdDeviation="3" result="blur" />
+                                  <feComposite in="SourceGraphic" in2="blur" operator="over" />
+                                </filter>
+                              </defs>
+
+                              <path d={wirePath(transR[0], transR[1], meterL[0], meterL[1])} stroke="#22d3ee" strokeWidth="2" fill="none" filter="url(#glow-b)" />
+                              <path d={wirePath(meterR[0], meterR[1], panelL[0], panelL[1])} stroke="#22d3ee" strokeWidth="2" fill="none" filter="url(#glow-b)" />
+                              <path d={wirePath(panelR[0], panelR[1], chargerL[0], chargerL[1])} stroke="#22d3ee" strokeWidth="2" fill="none" filter="url(#glow-b)" />
+
+                              {/* BLOCK 1: Utility Transformer */}
+                              <g>
+                                <circle cx={getSvgX(tX) - 7} cy={getSvgY(tY)} r="11" fill="#020617" stroke="#0ea5e9" strokeWidth="1.5" />
+                                <circle cx={getSvgX(tX) + 7} cy={getSvgY(tY)} r="11" fill="none" stroke="#0ea5e9" strokeWidth="1.5" />
+                                <text x={getSvgX(tX)} y={getSvgY(tY) - 18} fill="#7dd3fc" fontSize="6.5" fontWeight="bold" textAnchor="middle">TRANSFORMER</text>
+                                <text x={getSvgX(tX)} y={getSvgY(tY) + 24} fill="#64748b" fontSize="5.5" fontStyle="italic" textAnchor="middle">{transTypeLabel}</text>
+                                <circle cx={getSvgX(tX) - 16} cy={getSvgY(tY)} r="3.5" fill="#f97316" stroke="#fbbf24" strokeWidth="1" />
+                                <circle cx={getSvgX(tX) + 16} cy={getSvgY(tY)} r="3.5" fill="#f97316" stroke="#fbbf24" strokeWidth="1" />
+                              </g>
+
+                              {/* BLOCK 2: Utility Meter */}
+                              <g>
+                                <circle cx={getSvgX(mX)} cy={getSvgY(mY)} r="14" fill="#0f172a" stroke="#22d3ee" strokeWidth="1.5" filter="url(#glow-b)" />
+                                <text x={getSvgX(mX)} y={getSvgY(mY) + 4} fill="#e2e8f0" fontSize="11" fontWeight="bold" textAnchor="middle">M</text>
+                                <text x={getSvgX(mX)} y={getSvgY(mY) - 22} fill="#7dd3fc" fontSize="6.5" fontWeight="bold" textAnchor="middle">UTILITY METER</text>
+                                <text x={getSvgX(mX)} y={getSvgY(mY) + 24} fill="#64748b" fontSize="5.5" fontStyle="italic" textAnchor="middle">{meterTypeLabel}</text>
+                                <circle cx={getSvgX(mX) - 14} cy={getSvgY(mY)} r="3.5" fill="#f97316" stroke="#fbbf24" strokeWidth="1" />
+                                <circle cx={getSvgX(mX) + 14} cy={getSvgY(mY)} r="3.5" fill="#f97316" stroke="#fbbf24" strokeWidth="1" />
+                              </g>
+
+                              {/* BLOCK 3: Main Panel */}
+                              <g>
+                                <rect x={getSvgX(pX) - 18} y={getSvgY(pY) - 24} width="36" height="48" fill="#1e293b" stroke="#0ea5e9" strokeWidth="1.5" rx="3" />
+                                <line x1={getSvgX(pX)} y1={getSvgY(pY) - 16} x2={getSvgX(pX)} y2={getSvgY(pY) + 16} stroke="#38bdf8" strokeWidth="1.5" />
+                                <circle cx={getSvgX(pX)} cy={getSvgY(pY)} r="3" fill="#cbd5e1" />
+                                <text x={getSvgX(pX)} y={getSvgY(pY) - 30} fill="#7dd3fc" fontSize="6.5" fontWeight="bold" textAnchor="middle">MAIN PANEL</text>
+                                <text x={getSvgX(pX)} y={getSvgY(pY) + 36} fill="#64748b" fontSize="5.5" fontStyle="italic" textAnchor="middle">{panelTypeLabel}</text>
+                                <circle cx={getSvgX(pX) - 18} cy={getSvgY(pY)} r="3.5" fill="#f97316" stroke="#fbbf24" strokeWidth="1" />
+                                <circle cx={getSvgX(pX) + 18} cy={getSvgY(pY)} r="3.5" fill="#f97316" stroke="#fbbf24" strokeWidth="1" />
+                              </g>
+
+                              {/* BLOCK 4: EV Charger */}
+                              <g>
+                                <rect x={getSvgX(evX) - 15} y={getSvgY(evY) - 20} width="30" height="40" fill="#0f172a" stroke="#f43f5e" strokeWidth="1.5" rx="4" />
+                                <circle cx={getSvgX(evX)} cy={getSvgY(evY) - 4} r="7" fill="#1e1b4b" stroke="#6366f1" strokeWidth="1" />
+                                <text x={getSvgX(evX)} y={getSvgY(evY) - 1.5} fill="#818cf8" fontSize="7" fontWeight="bold" textAnchor="middle">EV</text>
+                                <text x={getSvgX(evX)} y={getSvgY(evY) - 26} fill="#7dd3fc" fontSize="6.5" fontWeight="bold" textAnchor="middle">EV CHARGER</text>
+                                <text x={getSvgX(evX)} y={getSvgY(evY) + 32} fill="#64748b" fontSize="5.5" fontStyle="italic" textAnchor="middle">{chargerTypeLabel}</text>
+                                <circle cx={getSvgX(evX) - 15} cy={getSvgY(evY)} r="3.5" fill="#f97316" stroke="#fbbf24" strokeWidth="1" />
+                              </g>
+                            </svg>
+
+                            <div className="flex items-center gap-6 px-3 py-2 bg-slate-950/80 border border-slate-800/60 rounded-lg text-[10px] font-mono">
+                              <div className="flex items-center gap-1.5">
+                                <span className="w-3 h-3 rounded border border-sky-500 bg-sky-950/40 block shrink-0"></span>
+                                <span className="text-slate-400">Layer: 0 — Symbols</span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <span className="w-3 h-3 rounded-full bg-orange-500 border border-amber-300 block shrink-0"></span>
+                                <span className="text-slate-400">Layer: CONNECTION_PORTS</span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <span className="w-6 h-0.5 bg-cyan-400 block shrink-0" style={{boxShadow:'0 0 4px #22d3ee'}}></span>
+                                <span className="text-slate-400">Layer: WIRES</span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
@@ -1247,6 +1647,264 @@ export default function App() {
                     </div>
                   </div>
                 </div>
+              ) : activeWorkspaceTab === "settings" ? (
+                <div className="flex flex-col flex-1 min-h-0 bg-[#0f0f12] overflow-y-auto">
+                  {/* SETTINGS SUB-NAVIGATION BAR */}
+                  <div className="flex items-center gap-2 p-3 bg-slate-950/90 border-b border-slate-800 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setActiveSettingsSubTab("security")}
+                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeSettingsSubTab === "security"
+                        ? "bg-purple-600 text-white shadow-sm shadow-purple-600/30"
+                        : "bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800"
+                      }`}
+                    >
+                      <Shield className="w-3.5 h-3.5" />
+                      Security & Passcode
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSettingsSubTab("users")}
+                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeSettingsSubTab === "users"
+                        ? "bg-purple-600 text-white shadow-sm shadow-purple-600/30"
+                        : "bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800"
+                      }`}
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      User Access Control List
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSettingsSubTab("permissions")}
+                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeSettingsSubTab === "permissions"
+                        ? "bg-purple-600 text-white shadow-sm shadow-purple-600/30"
+                        : "bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800"
+                      }`}
+                    >
+                      <Key className="w-3.5 h-3.5" />
+                      Role Permissions
+                    </button>
+                  </div>
+
+                  {/* SUB-SECTION 1: SECURITY & PASSCODE SETTINGS */}
+                  {activeSettingsSubTab === "security" ? (
+                    <div className="p-6 space-y-6 max-w-xl">
+                      <div className="bg-slate-900/60 p-4 rounded-xl border border-slate-800 space-y-4">
+                        {/* ENABLE / DISABLE PASSCODE TOGGLE */}
+                        <div className="flex items-center justify-between p-4 bg-slate-950/90 rounded-xl border border-slate-800/80 shadow-md">
+                          <div className="flex items-center gap-3">
+                            <div className={`p-2.5 rounded-lg border ${passcodeEnabled ? "bg-purple-500/10 border-purple-500/20 text-purple-400" : "bg-slate-900 border-slate-800 text-slate-500"}`}>
+                              <Lock className="w-4 h-4" />
+                            </div>
+                            <div>
+                              <span className="text-xs font-mono font-bold text-slate-100 block">Template Manager Passcode Protection</span>
+                              <p className="text-[10px] text-slate-400 font-sans mt-0.5">
+                                {passcodeEnabled 
+                                  ? "Passcode authentication is ACTIVE when switching to Template Manager mode." 
+                                  : "Passcode protection is DISABLED. All users can access Template Manager freely."}
+                              </p>
+                            </div>
+                          </div>
+                          
+                          <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                            <input
+                              type="checkbox"
+                              checked={passcodeEnabled}
+                              onChange={(e) => {
+                                const nextState = e.target.checked;
+                                setPasscodeEnabled(nextState);
+                                localStorage.setItem("bricscad_passcode_enabled", JSON.stringify(nextState));
+                              }}
+                              className="sr-only peer"
+                            />
+                            <div className="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
+                          </label>
+                        </div>
+
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (newPasscode.length < 4) {
+                              setPasscodeUpdateStatus("Passcode must be at least 4 characters long.");
+                              return;
+                            }
+                            if (newPasscode !== confirmPasscode) {
+                              setPasscodeUpdateStatus("New passcode and confirmation do not match.");
+                              return;
+                            }
+                            setDeveloperPasscode(newPasscode);
+                            localStorage.setItem("bricscad_dev_passcode", newPasscode);
+                            setNewPasscode("");
+                            setConfirmPasscode("");
+                            setPasscodeUpdateStatus("Passcode updated successfully!");
+                            setTimeout(() => setPasscodeUpdateStatus(""), 3000);
+                          }}
+                          className="space-y-3 pt-2"
+                        >
+                          <div>
+                            <label className="block text-[10px] font-mono text-slate-400 uppercase mb-1">New Developer Passcode</label>
+                            <input
+                              type="password"
+                              value={newPasscode}
+                              onChange={(e) => setNewPasscode(e.target.value)}
+                              placeholder="Enter new passcode..."
+                              className="w-full bg-slate-950 border border-slate-800 px-3 py-2 rounded-lg text-slate-100 font-mono text-xs focus:border-purple-500 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-mono text-slate-400 uppercase mb-1">Confirm New Passcode</label>
+                            <input
+                              type="password"
+                              value={confirmPasscode}
+                              onChange={(e) => setConfirmPasscode(e.target.value)}
+                              placeholder="Confirm new passcode..."
+                              className="w-full bg-slate-950 border border-slate-800 px-3 py-2 rounded-lg text-slate-100 font-mono text-xs focus:border-purple-500 focus:outline-none"
+                            />
+                          </div>
+
+                          {passcodeUpdateStatus && (
+                            <p className={`text-xs font-mono ${passcodeUpdateStatus.includes("successfully") ? "text-emerald-400" : "text-red-400"}`}>
+                              {passcodeUpdateStatus}
+                            </p>
+                          )}
+
+                          <button
+                            type="submit"
+                            className="w-full py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-lg text-xs font-mono font-bold transition-all shadow-md shadow-purple-600/20"
+                          >
+                            Update Developer Passcode
+                          </button>
+                        </form>
+                      </div>
+                    </div>
+                  ) : activeSettingsSubTab === "users" ? (
+                    /* SUB-SECTION 2: USER ACCESS CONTROL LIST */
+                    <div className="p-6 space-y-6">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <h3 className="text-sm font-mono font-bold text-slate-200 uppercase flex items-center gap-2">
+                            <UserPlus className="w-4 h-4 text-purple-400" />
+                            User Access Directory
+                          </h3>
+                          <p className="text-[11px] text-slate-500 font-sans">Configure authorized team members and user roles.</p>
+                        </div>
+                      </div>
+
+                      {/* Add User Form */}
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (!newUsername.trim()) return;
+                          const newUser: UserEntry = {
+                            id: String(Date.now()),
+                            username: newUsername.trim(),
+                            role: newUserRole,
+                            status: "Active",
+                            lastAccess: "Just created"
+                          };
+                          const updated = [...userList, newUser];
+                          setUserList(updated);
+                          localStorage.setItem("bricscad_user_entries", JSON.stringify(updated));
+                          setNewUsername("");
+                        }}
+                        className="bg-slate-900/60 p-4 rounded-xl border border-slate-800 flex gap-3 items-end"
+                      >
+                        <div className="flex-1">
+                          <label className="block text-[10px] font-mono text-slate-400 uppercase mb-1">User Email / Username</label>
+                          <input
+                            type="text"
+                            value={newUsername}
+                            onChange={(e) => setNewUsername(e.target.value)}
+                            placeholder="e.g. designer@company.com"
+                            className="w-full bg-slate-950 border border-slate-800 px-3 py-2 rounded-lg text-slate-100 font-mono text-xs focus:border-purple-500 focus:outline-none"
+                          />
+                        </div>
+                        <div className="w-40">
+                          <label className="block text-[10px] font-mono text-slate-400 uppercase mb-1">Assigned Role</label>
+                          <select
+                            value={newUserRole}
+                            onChange={(e) => setNewUserRole(e.target.value as any)}
+                            className="w-full bg-slate-950 border border-slate-800 px-3 py-2 rounded-lg text-slate-100 font-mono text-xs focus:border-purple-500 focus:outline-none"
+                          >
+                            <option value="CAD Designer">CAD Designer</option>
+                            <option value="Engineer">Engineer</option>
+                            <option value="Admin">Admin</option>
+                            <option value="Viewer">Viewer</option>
+                          </select>
+                        </div>
+                        <button
+                          type="submit"
+                          className="px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-lg text-xs font-mono font-bold flex items-center gap-1.5 shadow-md shadow-purple-600/20"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          Add User
+                        </button>
+                      </form>
+
+                      {/* User List Table */}
+                      <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950/40">
+                        <table className="w-full text-left font-mono text-xs">
+                          <thead>
+                            <tr className="bg-slate-900 border-b border-slate-800 text-[10px] text-slate-500 uppercase font-bold">
+                              <th className="py-2.5 px-4">User</th>
+                              <th className="py-2.5 px-4">Role</th>
+                              <th className="py-2.5 px-4">Status</th>
+                              <th className="py-2.5 px-4 text-right">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {userList.map((user) => (
+                              <tr key={user.id} className="border-b border-slate-900/60 hover:bg-slate-900/40">
+                                <td className="py-2.5 px-4 text-slate-200">{user.username}</td>
+                                <td className="py-2.5 px-4 text-purple-400 font-bold">{user.role}</td>
+                                <td className="py-2.5 px-4">
+                                  <span className="px-2 py-0.5 text-[9px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded">
+                                    {user.status}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-4 text-right">
+                                  <button
+                                    onClick={() => {
+                                      const updated = userList.filter(u => u.id !== user.id);
+                                      setUserList(updated);
+                                      localStorage.setItem("bricscad_user_entries", JSON.stringify(updated));
+                                    }}
+                                    className="p-1 text-slate-500 hover:text-red-400 rounded"
+                                    title="Remove User"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  ) : (
+                    /* SUB-SECTION 3: ROLE PERMISSIONS */
+                    <div className="p-6 space-y-4">
+                      <h3 className="text-sm font-mono font-bold text-slate-200 uppercase flex items-center gap-2">
+                        <Key className="w-4 h-4 text-purple-400" />
+                        Role-Based Access Matrix
+                      </h3>
+                      <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950/40 p-4 font-mono text-xs space-y-3">
+                        <div className="flex justify-between items-center py-2 border-b border-slate-900">
+                          <span className="text-slate-300">Admin Role</span>
+                          <span className="text-emerald-400">Full Template Manager & Settings Control</span>
+                        </div>
+                        <div className="flex justify-between items-center py-2 border-b border-slate-900">
+                          <span className="text-slate-300">CAD Designer Role</span>
+                          <span className="text-sky-400">Standard User Interface & Sheet Generator</span>
+                        </div>
+                        <div className="flex justify-between items-center py-2">
+                          <span className="text-slate-300">Viewer Role</span>
+                          <span className="text-slate-500">Read-Only Layout Preview</span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
               ) : (
                 null
               )}
@@ -1262,11 +1920,6 @@ export default function App() {
                   <span className="font-mono text-sky-400">{layouts.length} layouts</span>
                 </div>
               </div>
-            </section>
-
-            {/* Column 2: BricsCAD Simulator (6 cols) - Now extremely spacious! */}
-            <section className="col-span-1 xl:col-span-6 bg-slate-900 border border-slate-800 rounded-xl flex flex-col shadow-xl overflow-hidden min-h-0">
-              <CADSimulator targetLayouts={layouts} projectInfo={projectInfo} activeTab={activeTab} setActiveTab={setActiveTab} />
             </section>
       </main>
 
@@ -1286,6 +1939,69 @@ export default function App() {
           <span>V.1.1.0-STABLE</span>
         </div>
       </footer>
+      {/* Passcode Modal for Template Manager Mode Access */}
+      {showPasscodeModal && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 w-full max-w-sm shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-mono font-bold text-sky-400 uppercase tracking-wider flex items-center gap-2">
+                <Lock className="w-4 h-4" />
+                Developer Passcode
+              </h3>
+              <button
+                onClick={() => setShowPasscodeModal(false)}
+                className="text-slate-500 hover:text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-400">
+              Enter developer passkey to access <span className="font-mono text-sky-400">Template Manager Interface</span> mode.
+            </p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (passcodeInput.trim() === developerPasscode) {
+                  setUserMode("template_manager");
+                  setActiveWorkspaceTab("blocks");
+                  setShowPasscodeModal(false);
+                  setPasscodeError("");
+                } else {
+                  setPasscodeError("Invalid passcode. Access denied.");
+                }
+              }}
+              className="space-y-3"
+            >
+              <input
+                type="password"
+                value={passcodeInput}
+                onChange={(e) => setPasscodeInput(e.target.value)}
+                placeholder="Passcode..."
+                autoFocus
+                className="w-full bg-slate-950 border border-slate-800 focus:border-sky-500 px-3 py-2 rounded-lg text-slate-100 font-mono text-sm focus:outline-none"
+              />
+              {passcodeError && (
+                <p className="text-xs text-red-400 font-mono">{passcodeError}</p>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPasscodeModal(false)}
+                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-750 text-slate-300 text-xs font-mono rounded-lg"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 bg-sky-600 hover:bg-sky-500 text-white text-xs font-mono font-bold rounded-lg shadow-md shadow-sky-600/20"
+                >
+                  Unlock
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

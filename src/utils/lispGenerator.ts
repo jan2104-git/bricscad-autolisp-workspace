@@ -17,6 +17,10 @@ export interface ProjectInfo {
   evChargerName?: string;
   evChargerModel?: string;
   manufacturer?: string;
+  sldTransformerType?: string;
+  sldMeterType?: string;
+  sldPanelType?: string;
+  sldChargerType?: string;
 }
 
 export const DEFAULT_PROJECT_SCOPE: ProjectScopeItem[] = [
@@ -47,6 +51,7 @@ export interface LayoutConfig {
   blocks?: BlockConfig[];
   conduitTableData?: string[][];
   wireCalculationText?: string;
+  calculations?: any;
 }
 
 export const BLOCK_COORDINATE_MAPS: Record<string, Array<{ name: string; x: number; y: number; scale: number; w?: number; h?: number }>> = {
@@ -1458,6 +1463,98 @@ ${catalogListLisp}
           (setq blockRef (vla-InsertBlock block pt blockName scale scale scale 0.0))
         )
      )
+    )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: SetDynamicBlockPropertyAuto
+;; Description: Sets a dynamic/parametric property on a VLA-Object entity.
+;;              Tries vla-GetAllowedValues first, falling back to typical string properties.
+;; ==========================================================================
+(defun SetDynamicBlockPropertyAuto (ent propValue / vlaObj props prop allowed varVal allowedList matchFound pName)
+  (if (and ent propValue (/= propValue ""))
+    (progn
+      (setq vlaObj (vlax-ename->vla-object ent))
+      (setq props nil)
+      (vl-catch-all-apply
+        '(lambda ()
+          (setq props (vlax-safearray->list (vlax-variant-value (vla-GetDynamicBlockProperties vlaObj))))
+        )
+      )
+      (if props
+        (foreach prop props
+          (setq pName (vla-get-PropertyName prop))
+          (setq allowed (vl-catch-all-apply 'vla-GetAllowedValues (list prop)))
+          (setq allowedList nil)
+          (if (and allowed (not (vl-catch-all-error-p allowed)))
+            (foreach val (vlax-safearray->list (vlax-variant-value allowed))
+              (setq allowedList (cons (strcase (vl-prin1-to-string (vlax-variant-value val))) allowedList))
+            )
+          )
+          (if (or (member (strcase (strcat "\"" propValue "\"")) allowedList)
+                  (member (strcase propValue) allowedList)
+                  (wcardmatch (strcase pName) "*VISIBIL*")
+                  (wcardmatch (strcase pName) "*VOLT*")
+                  (wcardmatch (strcase pName) "*TYPE*")
+              )
+            (vl-catch-all-apply 'vla-put-Value (list prop (vlax-make-variant propValue vlax-vbString)))
+          )
+        )
+      )
+    )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; COMMAND: C:DUMPPROPS
+;; Description: Dumps all dynamic/parametric block properties of entities in Model Space to block_props.txt.
+;; ==========================================================================
+(defun C:DUMPPROPS (/ f doc ms ent bName effName props prop pName allowed allowedValList val)
+  (setq f (open "C:/Users/IL010599/OneDrive - Illumine Industries Private Limited/00/PROJECTS/bricscad-autolisp-workspace-main/bricscad-autolisp-workspace-main/block_props.txt" "w"))
+  (if f
+    (progn
+      (write-line "=== DYNAMIC BLOCK PROPERTIES DUMP ===" f)
+      (setq doc (vla-get-activedocument (vlax-get-acad-object)))
+      (setq ms (vla-get-modelspace doc))
+      (vlax-for ent ms
+        (if (= (vla-get-ObjectName ent) "AcDbBlockReference")
+          (progn
+            (setq bName (vla-get-Name ent))
+            (setq effName (vl-catch-all-apply 'vla-get-effectivename (list ent)))
+            (if (vl-catch-all-error-p effName) (setq effName bName))
+            (write-line (strcat "Block Insert: " bName " (Effective: " effName ")") f)
+            (setq props nil)
+            (vl-catch-all-apply
+              '(lambda ()
+                (setq props (vlax-safearray->list (vlax-variant-value (vla-GetDynamicBlockProperties ent))))
+              )
+            )
+            (if props
+              (foreach prop props
+                (setq pName (vla-get-PropertyName prop))
+                (setq allowedValList nil)
+                (vl-catch-all-apply
+                  '(lambda ()
+                    (setq allowed (vla-GetAllowedValues prop))
+                    (if (and allowed (not (vl-catch-all-error-p allowed)))
+                      (foreach val (vlax-safearray->list (vlax-variant-value allowed))
+                        (setq allowedValList (cons (vlax-variant-value val) allowedValList))
+                      )
+                    )
+                  )
+                )
+                (write-line (strcat "  Property: '" pName "' | Value: " (vl-prin1-to-string (vlax-variant-value (vla-get-Value prop))) " | Allowed: " (vl-prin1-to-string allowedValList)) f)
+              )
+              (write-line "  No dynamic properties." f)
+            )
+          )
+        )
+      )
+      (close f)
+      (princ "\nblock_props.txt successfully written using ActiveX!")
     )
   )
   (princ)

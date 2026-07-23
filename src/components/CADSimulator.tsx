@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { Play, RotateCcw, AlertCircle, CheckCircle, Terminal, Monitor, Server, FileCode2 } from "lucide-react";
 import { SimulationLog } from "../types";
 
-import { LayoutConfig, BLOCK_COORDINATE_MAPS } from "../utils/lispGenerator";
+import { LayoutConfig, BLOCK_COORDINATE_MAPS, ProjectInfo } from "../utils/lispGenerator";
 
 interface CADSimulatorProps {
   targetLayouts: LayoutConfig[];
