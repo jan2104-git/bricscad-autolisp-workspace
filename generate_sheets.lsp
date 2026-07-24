@@ -965,6 +965,99 @@
 )
 
 ;; ==========================================================================
+;; FUNCTION: SetDynamicBlockPropertyAuto
+;; Description: Sets a dynamic/parametric property on a VLA-Object entity.
+;;              Tries vla-GetAllowedValues first, falling back to typical string properties.
+;; ==========================================================================
+(defun SetDynamicBlockPropertyAuto (ent propValue / vlaObj props prop allowed varVal allowedList matchFound pName)
+  (if (and ent propValue (/= propValue ""))
+    (progn
+      (setq vlaObj (vlax-ename->vla-object ent))
+      (setq props nil)
+      (vl-catch-all-apply
+        '(lambda ()
+          (setq props (vlax-safearray->list (vlax-variant-value (vla-GetDynamicBlockProperties vlaObj))))
+        )
+      )
+      (if props
+        (foreach prop props
+          (setq pName (vla-get-PropertyName prop))
+          (setq allowed (vl-catch-all-apply 'vla-GetAllowedValues (list prop)))
+          (setq allowedList nil)
+          (if (and allowed (not (vl-catch-all-error-p allowed)))
+            (foreach val (vlax-safearray->list (vlax-variant-value allowed))
+              (setq allowedList (cons (strcase (vl-prin1-to-string (vlax-variant-value val))) allowedList))
+            )
+          )
+          (if (or (member (strcase (strcat """ propValue """)) allowedList)
+                  (member (strcase propValue) allowedList)
+                  (wcardmatch (strcase pName) "*VISIBIL*")
+                  (wcardmatch (strcase pName) "*VOLT*")
+                  (wcardmatch (strcase pName) "*TYPE*")
+              )
+            (vl-catch-all-apply 'vla-put-Value (list prop (vlax-make-variant propValue vlax-vbString)))
+          )
+        )
+      )
+    )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; COMMAND: C:DUMPPROPS
+;; Description: Dumps all dynamic/parametric block properties of entities in Model Space to block_props.txt.
+;; ==========================================================================
+(defun C:DUMPPROPS (/ f doc ms ent bName effName props prop pName allowed allowedValList val)
+  (setq f (open "C:/Users/IL010599/OneDrive - Illumine Industries Private Limited/00/PROJECTS/bricscad-autolisp-workspace-main/bricscad-autolisp-workspace-main/block_props.txt" "w"))
+  (if f
+    (progn
+      (write-line "=== DYNAMIC BLOCK PROPERTIES DUMP ===" f)
+      (setq doc (vla-get-activedocument (vlax-get-acad-object)))
+      (setq ms (vla-get-modelspace doc))
+      (vlax-for ent ms
+        (if (= (vla-get-ObjectName ent) "AcDbBlockReference")
+          (progn
+            (setq bName (vla-get-Name ent))
+            (setq effName (vl-catch-all-apply 'vla-get-effectivename (list ent)))
+            (if (vl-catch-all-error-p effName) (setq effName bName))
+            (write-line (strcat "Block Insert: " bName " (Effective: " effName ")") f)
+            (setq props nil)
+            (vl-catch-all-apply
+              '(lambda ()
+                (setq props (vlax-safearray->list (vlax-variant-value (vla-GetDynamicBlockProperties ent))))
+              )
+            )
+            (if props
+              (foreach prop props
+                (setq pName (vla-get-PropertyName prop))
+                (setq allowedValList nil)
+                (vl-catch-all-apply
+                  '(lambda ()
+                    (setq allowed (vla-GetAllowedValues prop))
+                    (if (and allowed (not (vl-catch-all-error-p allowed)))
+                      (foreach val (vlax-safearray->list (vlax-variant-value allowed))
+                        (setq allowedValList (cons (vlax-variant-value val) allowedValList))
+                      )
+                    )
+                  )
+                )
+                (write-line (strcat "  Property: '" pName "' | Value: " (vl-prin1-to-string (vlax-variant-value (vla-get-Value prop))) " | Allowed: " (vl-prin1-to-string allowedValList)) f)
+              )
+              (write-line "  No dynamic properties." f)
+            )
+          )
+        )
+      )
+      (close f)
+      (princ "
+block_props.txt successfully written using ActiveX!")
+    )
+  )
+  (princ)
+)
+
+;; ==========================================================================
 ;; FUNCTION: InsertLayoutBlocks
 ;; Description: Inserts layout-specific template blocks dynamically.
 ;; ==========================================================================
@@ -1006,7 +1099,7 @@
          (vl-catch-all-apply 'vla-SetRowType (list infoTable 1 4))
          
          (vla-SetText infoTable 1 0 "SITE COORDINATES")
-         (vla-SetText infoTable 1 1 "34.0522, -118.2437")
+         (vla-SetText infoTable 1 1 "")
          (vla-SetText infoTable 2 0 "ADDRESS")
          (vla-SetText infoTable 2 1 "")
          (vla-SetText infoTable 3 0 "CITY")
@@ -1016,17 +1109,17 @@
          (vla-SetText infoTable 5 0 "ZIP")
          (vla-SetText infoTable 5 1 "")
          (vla-SetText infoTable 6 0 "COUNTY")
-         (vla-SetText infoTable 6 1 "LOS ANGELES")
+         (vla-SetText infoTable 6 1 "")
          (vla-SetText infoTable 7 0 "PERMITTING AUTHORITY")
-         (vla-SetText infoTable 7 1 "LADBS")
+         (vla-SetText infoTable 7 1 "")
          (vla-SetText infoTable 8 0 "UTILITY")
-         (vla-SetText infoTable 8 1 "LADWP")
+         (vla-SetText infoTable 8 1 "")
          (vla-SetText infoTable 9 0 "EV CHARGER NAME")
-         (vla-SetText infoTable 9 1 "EVSE-SUPER")
+         (vla-SetText infoTable 9 1 "CPF50")
          (vla-SetText infoTable 10 0 "EV CHARGER MODEL")
          (vla-SetText infoTable 10 1 "EV-9000")
          (vla-SetText infoTable 11 0 "MANUFACTURER")
-         (vla-SetText infoTable 11 1 "TESLA")
+         (vla-SetText infoTable 11 1 "CHARGEPOINT")
          
          ;; Format cells and gridlines
          (setq r 1)
@@ -1057,7 +1150,7 @@
      
      (setq y3 (- y2 h2))
      (if (not (CustomTableAtCoordinateExists layoutName 25.0625 y3))
-       (InsertCustomTableAt layoutName "{\\fArial|b1;PROJECT SCOPE OF WORK}" 25.0625 y3 7.0625 5.6250 11 2 (list 2.96875 4.09375) (list "{\\fArial|b1;PROJECT SCOPE}" "{\\fArial|b1;DETAILS}"))
+       (InsertCustomTableAt layoutName "{\\fArial|b1;PROJECT SCOPE OF WORK}" 25.0625 y3 7.0625 5.6250 8 2 (list 2.96875 4.09375) (list "{\\fArial|b1;PROJECT SCOPE}" "{\\fArial|b1;DETAILS}"))
      )
      (setq h3 (GetTableHeightOrFallback layoutName 25.0625 y3 5.6250))
      
@@ -1065,42 +1158,30 @@
      (setq scopeTable (GetTableAtCoordinate layoutName 25.0625 y3))
      (if scopeTable
        (progn
-         (vla-SetText scopeTable 2 0 "INSTALLATION TYPE")
-         (vla-SetText scopeTable 2 1 "LEVEL 2 DUAL-PORT EVSE")
+         (vla-SetText scopeTable 2 0 "")
+         (vla-SetText scopeTable 2 1 "")
          (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 2 0 4))
          (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 2 1 4))
-         (vla-SetText scopeTable 3 0 "TOTAL PROPOSED ")
-         (vla-SetText scopeTable 3 1 "2 CHARGING PORTS TOTAL")
+         (vla-SetText scopeTable 3 0 "")
+         (vla-SetText scopeTable 3 1 "")
          (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 3 0 4))
          (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 3 1 4))
-         (vla-SetText scopeTable 4 0 "MOUNTING METHOD")
-         (vla-SetText scopeTable 4 1 "BOLLARD / PEDESTAL MOUNT")
+         (vla-SetText scopeTable 4 0 "")
+         (vla-SetText scopeTable 4 1 "")
          (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 4 0 4))
          (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 4 1 4))
-         (vla-SetText scopeTable 5 0 "TRENCH LENGTH")
-         (vla-SetText scopeTable 5 1 "APPROXIMATELY 45 FEET")
+         (vla-SetText scopeTable 5 0 "")
+         (vla-SetText scopeTable 5 1 "")
          (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 5 0 4))
          (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 5 1 4))
-         (vla-SetText scopeTable 6 0 "UTILITY CONNECTION")
-         (vla-SetText scopeTable 6 1 "RE-USE MAIN SWITCHBOARD MSB-1")
+         (vla-SetText scopeTable 6 0 "")
+         (vla-SetText scopeTable 6 1 "")
          (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 6 0 4))
          (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 6 1 4))
-         (vla-SetText scopeTable 7 0 "ADA ACCESSIBILITY")
-         (vla-SetText scopeTable 7 1 "1 DESIGNATED ACCESSIBLE VAN SPACE")
+         (vla-SetText scopeTable 7 0 "")
+         (vla-SetText scopeTable 7 1 "")
          (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 7 0 4))
          (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 7 1 4))
-         (vla-SetText scopeTable 8 0 "PROTECTION")
-         (vla-SetText scopeTable 8 1 "4-INCH CONCRETE-FILLED STEEL BOLLARDS")
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 8 0 4))
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 8 1 4))
-         (vla-SetText scopeTable 9 0 "STRIPING & SIGNAGE")
-         (vla-SetText scopeTable 9 1 "GREEN STALL PAINT & MUTCD R82S SIGN")
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 9 0 4))
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 9 1 4))
-         (vla-SetText scopeTable 10 0 "TESTING")
-         (vla-SetText scopeTable 10 1 "AUTOMATED LISP GENERATOR")
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 10 0 4))
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 10 1 4))
          ;; Enable table breaks for PROJECT SCOPE OF WORK table
          (vl-catch-all-apply 'vla-put-EnableBreak (list scopeTable :vlax-true))
          (vl-catch-all-apply 'vla-put-TableBreakHeight (list scopeTable 10.0625))
@@ -1385,10 +1466,10 @@
   (SetStandardDwgProp "Subject" "EVCS DESIGN & SIZING")
   (SetStandardDwgProp "Author" "CAD AUTOMATION ENGINE")
   (SetStandardDwgProp "Comments" ", ,  ")
-  (SetCustomDwgProp "EV Charger Name" "EVSE-SUPER")
+  (SetCustomDwgProp "EV Charger Name" "CPF50")
   (SetCustomDwgProp "EV Charger Model" "EV-9000")
-  (SetCustomDwgProp "Manufacturer" "TESLA")
-  (SetCustomDwgProp "Site Coordinates" "34.0522, -118.2437")
+  (SetCustomDwgProp "Manufacturer" "CHARGEPOINT")
+  (SetCustomDwgProp "Site Coordinates" "")
   
   ;; Define target layouts in the exact order requested
   (setq targetLayouts '(
@@ -1433,7 +1514,7 @@
   ;; (if (LayoutExists "E-01")
   ;;   (progn
   ;;     (AddTextToLayout "E-01" "ENLARGED SITE PLAN" 18.0 12.0 1.5)
-  ;;     (AddTextToLayout "E-01" "Scale: N.T.S." 18.0 10.0 0.8)
+  ;;     (AddTextToLayout "E-01" "Scale: 3/32\" = 1'-0\"" 18.0 10.0 0.8)
   ;;   )
   ;; )
 
