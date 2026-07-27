@@ -4,7 +4,6 @@
 ;; Description: Prepares drawing layout structure by removing existing paper 
 ;;              space layouts and creating a fresh, ordered list of layouts.
 ;; Compatibility: Fully compatible with BricsCAD V20+ and AutoCAD
-;; Written by: Google AI Studio CAD Specialist
 ;; ==========================================================================
 
 ;; Load Visual LISP ActiveX Support
@@ -47,6 +46,42 @@
     ((= (strcase propName) "SUBJECT") (vla-put-Subject sumInfo val))
     ((= (strcase propName) "KEYWORDS") (vla-put-Keywords sumInfo val))
     ((= (strcase propName) "COMMENTS") (vla-put-Comments sumInfo val))
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; VERIFICATION REPORT — collects status lines from the higher-risk/newer generation steps
+;; (block library imports, SLD placement, table row writes) as MAIN runs, then writes them to
+;; verification_report.txt next to the drawing. Lets you scan one file for what happened instead
+;; of eyeballing every sheet after each run.
+;; ==========================================================================
+(setq *RunLog* '())
+
+(defun LogMsg (msg / )
+  (setq *RunLog* (cons msg *RunLog*))
+  (princ msg)
+  (princ)
+)
+
+(defun WriteVerificationReport (/ f reportPath)
+  (setq reportPath (strcat (getvar "DWGPREFIX") "verification_report.txt"))
+  (setq f (open reportPath "w"))
+  (if f
+    (progn
+      (write-line "=== AUTOLISP GENERATION VERIFICATION REPORT ===" f)
+      (write-line (strcat "Drawing: " (getvar "DWGNAME")) f)
+      (write-line "" f)
+      (if *RunLog*
+        (foreach line (reverse *RunLog*)
+          (write-line line f)
+        )
+        (write-line "(No warnings or notable events logged this run.)" f)
+      )
+      (close f)
+      (princ (strcat "\n\nVerification report written to: " reportPath))
+    )
+    (princ (strcat "\nWarning: Could not write verification report to " reportPath))
   )
   (princ)
 )
@@ -196,30 +231,87 @@
 ;;              height (REAL) - Text height.
 ;; Returns:     None
 ;; ==========================================================================
-(defun AddTextToLayout (layoutName textString x y height / acadObj doc layouts lay block pt txt targetHeight)
+(defun AddTextToLayout (layoutName textString x y height width / acadObj doc layouts lay block pt txt targetHeight targetWidth clampedX clampedY)
   (setq acadObj (vlax-get-acad-object))
   (setq doc (vla-get-activedocument acadObj))
   (setq layouts (vla-get-layouts doc))
   (setq lay (GetLayout layoutName))
   (setq block (vla-get-block lay))
   
+  ;; Clamp X and Y coordinates to stay inside sheet border (0.625 to 31.500 for X, 0.625 to 23.000 for Y)
+  (setq clampedX (max 0.625 (min 31.500 x)))
+  (setq clampedY (max 0.625 (min 23.000 y)))
+
   (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
-  (vlax-safearray-fill pt (list x y 0.0))
+  (vlax-safearray-fill pt (list clampedX clampedY 0.0))
   
   (if (and height (> height 0.0))
     (setq targetHeight height)
-    (setq targetHeight 0.125)
+    (setq targetHeight 0.1875)
+  )
+  
+  (if (and width (> width 0.0))
+    (setq targetWidth width)
+    (setq targetWidth 9.5)
   )
   
   (vl-catch-all-apply
     '(lambda ()
-       (setq txt (vla-addmtext block pt 0.0 textString))
-       (vla-put-stylename txt "Notes")
+       (setq txt (vla-addmtext block pt targetWidth textString))
        (vla-put-height txt targetHeight)
-       ;; Center-align MText to coordinate point (justification middle center)
-       (vla-put-attachmentpoint txt 5) ; 5 = acAttachmentPointMiddleCenter
+       ;; Top-Left attachment point so text flows cleanly down and right inside the border
+       (vla-put-attachmentpoint txt 1) ; 1 = acAttachmentPointTopLeft
        (vla-put-insertionpoint txt pt)
      )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: InsertNotesMTextAt
+;; Description: Inserts structured notes MText block into layout with bold header and clean paragraph line breaks.
+;; Arguments:   layoutName (STR) - Target layout name.
+;;              headerText (STR) - "NOTE:" or "NOTES:".
+;;              notesList (LIST) - List of string note points.
+;;              x, y (REAL) - Top-left insertion coordinates.
+;;              boxWidth (REAL) - Width of text column for wrapping.
+;; Returns:     None
+;; ==========================================================================
+(defun InsertNotesMTextAt (layoutName headerText notesList x y boxWidth / acadObj doc lay block pt txt targetWidth textStr lineIdx clampedX clampedY)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq lay (GetLayout layoutName))
+  (if lay
+    (progn
+      (setq block (vla-get-block lay))
+      (setq clampedX (max 0.625 (min 31.500 x)))
+      (setq clampedY (max 0.625 (min 23.000 y)))
+      (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+      (vlax-safearray-fill pt (list clampedX clampedY 0.0))
+      
+      ;; Build structured text string with bold header in Verdana (matching drawing text style table) and newline separated points
+      (setq textStr (strcat "{\fVerdana|b1|i0|c0|p34;" headerText "}"))
+      (setq lineIdx 1)
+      (foreach noteItem notesList
+        (setq textStr (strcat textStr "
+" (itoa lineIdx) ". " noteItem))
+        (setq lineIdx (1+ lineIdx))
+      )
+      
+      (if (and boxWidth (> boxWidth 0.0))
+        (setq targetWidth boxWidth)
+        (setq targetWidth 9.5)
+      )
+      
+      (vl-catch-all-apply
+        '(lambda ()
+           (setq txt (vla-addmtext block pt targetWidth textStr))
+           (vla-put-height txt 0.1875)
+           (vla-put-attachmentpoint txt 1) ; 1 = acAttachmentPointTopLeft
+           (vla-put-insertionpoint txt pt)
+         )
+      )
+    )
   )
   (princ)
 )
@@ -243,6 +335,83 @@
      )
   )
   exists
+)
+
+;; ==========================================================================
+;; FUNCTION: EraseElementAtCoordinate
+;; Description: Erases any block, text, or table entity located near (x, y) 
+;;              in the specified layout when hidden from the web interface.
+;; Arguments:   layoutName (STR) - Target layout name.
+;;              x, y (REAL) - Coordinates in inches.
+;; Returns:     None
+;; ==========================================================================
+(defun EraseElementAtCoordinate (layoutName x y / acadObj doc lay blockObj item pt px py)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq lay (GetLayout layoutName))
+  (if lay
+    (progn
+      (setq blockObj (vla-get-block lay))
+      (vlax-for item blockObj
+        (if (vlax-property-available-p item 'InsertionPoint)
+          (progn
+            (setq pt (vlax-safearray->list (vlax-variant-value (vla-get-insertionpoint item))))
+            (setq px (car pt))
+            (setq py (cadr pt))
+            (if (and (< (abs (- px x)) 1.2) (< (abs (- py y)) 1.2))
+              (vl-catch-all-apply 'vla-delete (list item))
+            )
+          )
+        )
+      )
+    )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: DrawVerticalLineAt
+;; Description: Draws a vertical divider line in Paper Space at x from y1 to y2.
+;; ==========================================================================
+(defun DrawVerticalLineAt (layoutName x y1 y2 / acadObj doc layouts lay block pt1 pt2)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layouts (vla-get-layouts doc))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  (setq pt1 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill pt1 (list x y1 0.0))
+  (setq pt2 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill pt2 (list x y2 0.0))
+  (vl-catch-all-apply '(lambda () (vla-AddLine block pt1 pt2)))
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: InsertRightSideTitleBlockAt
+;; Description: Inserts standard Right-Hand Title Block Table for plan details at (x, y).
+;; ==========================================================================
+(defun InsertRightSideTitleBlockAt (layoutName x y contentRows / acadObj doc lay block pt titleTable r val)
+  (if (not (CustomTableAtCoordinateExists layoutName x y))
+    (InsertCustomTableAt layoutName "{\fArial|b1;PROJECT & PLAN DETAILS}" x y 3.5000 23.2500 9 1 (list 3.5000) (list "SHEET TITLE & INFO") nil)
+  )
+  ;; Populate rows 2-8 with real sheet/project/revision/company info (contentRows), same table
+  ;; every layout shares — computed per-sheet in lispGenerator.ts, not hardcoded here.
+  (if contentRows
+    (progn
+      (setq titleTable (GetTableAtCoordinate layoutName x y))
+      (if titleTable
+        (progn
+          (setq r 2)
+          (foreach val contentRows
+            (if (< r 9) (vl-catch-all-apply 'vla-SetText (list titleTable r 0 val)))
+            (setq r (1+ r))
+          )
+        )
+      )
+    )
+  )
+  (princ)
 )
 
 ;; ==========================================================================
@@ -517,8 +686,8 @@
          ("A-01" "SITE PLAN")
          ("E-01" "ENLARGED SITE PLAN")
          ("E-02" "MOUNTING DETAILS")
-         ("E-03" "ELECTRICAL DAIGRAM AND CALCULATIONS")
-         ("E-03.1" "VOLTAGE DROP AND CALCULATIONS")
+         ("E-03" "ELECTRICAL DIAGRAM AND CALCULATIONS")
+         ("E-03.1" "LOAD SCHEDULE AND VOLTAGE DROP CALCULATIONS")
          ("SS" "SPEC SHEETS")
           )
             (setq layoutNameStr (car item))
@@ -644,33 +813,65 @@
     '(lambda ()
        ;; Ensure Notes text style is created
        (EnsureTextStyleNotes)
-       
-       ;; Create MText object: width = 10.0
-       (setq mtextObj (vla-addmtext block ptSafearray 10.0 text))
+         ;; Create MText object: width = 9.5
+       (setq mtextObj (vla-addmtext block ptSafearray 9.5 text))
        (vla-put-stylename mtextObj "Notes")
-       (vla-put-height mtextObj 0.125)
-       (vla-put-width mtextObj 10.0)
+       (vla-put-height mtextObj 0.1875)
+       (vla-put-width mtextObj 9.5)
      )
   )
   (princ)
 )
 
 ;; ==========================================================================
-;; FUNCTION: DrawPlaceholderRect
-;; Description: Draws a placeholder boundary rectangle on a layout.
+;; FUNCTION: InsertOcpdCalculation
+;; Description: Inserts a formatted MText block for OCPD calculations.
 ;; Arguments:   layoutName (STR) - Name of layout.
-;;              x1, y1 (REAL) - Lower-left corner coordinates.
-;;              x2, y2 (REAL) - Upper-right corner coordinates.
+;;              pt (LIST) - Insertion point '(X Y Z).
+;;              text (STR) - Custom MText content.
 ;; Returns:     None
 ;; ==========================================================================
-(defun DrawPlaceholderRect (layoutName x1 y1 x2 y2 / acadObj doc layouts lay block pts ptArray pline)
+(defun InsertOcpdCalculation (layoutName pt text / acadObj doc layouts lay block ptSafearray mtextObj)
   (setq acadObj (vlax-get-acad-object))
   (setq doc (vla-get-activedocument acadObj))
   (setq layouts (vla-get-layouts doc))
   (setq lay (GetLayout layoutName))
   (setq block (vla-get-block lay))
   
-  (princ (strcat "\nDrawing placeholder rectangle on layout: " layoutName))
+  (princ (strcat "
+Inserting OCPD calculation notes on layout: " layoutName))
+  
+  (setq ptSafearray (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill ptSafearray pt)
+  
+  (vl-catch-all-apply
+    '(lambda ()
+       (EnsureTextStyleNotes)
+       (setq mtextObj (vla-addmtext block ptSafearray 9.5 text))
+       (vla-put-stylename mtextObj "Notes")
+       (vla-put-height mtextObj 0.1875)
+       (vla-put-width mtextObj 9.5)
+     )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: DrawSheetBorderRect
+;; Description: Draws a sheet boundary rectangle on a layout.
+;; Arguments:   layoutName (STR) - Name of layout.
+;;              x1, y1 (REAL) - Lower-left corner coordinates.
+;;              x2, y2 (REAL) - Upper-right corner coordinates.
+;; Returns:     None
+;; ==========================================================================
+(defun DrawSheetBorderRect (layoutName x1 y1 x2 y2 / acadObj doc layouts lay block pts ptArray pline)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layouts (vla-get-layouts doc))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  
+  (princ (strcat "\nDrawing sheet border rectangle on layout: " layoutName))
   
   (setq pts (list x1 y1 x2 y1 x2 y2 x1 y2))
   (setq ptArray (vlax-make-safearray vlax-vbDouble '(0 . 7)))
@@ -681,6 +882,35 @@
        (setq pline (vla-addlightweightpolyline block ptArray))
        (vla-put-closed pline :vlax-true)
        (vla-put-layer pline "0")
+     )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: DrawLine
+;; Description: Draws a line entity from (x1, y1, z1) to (x2, y2, z2).
+;; Arguments:   layoutName (STR) - Name of layout.
+;;              x1, y1, z1 (REAL) - Start point coordinates.
+;;              x2, y2, z2 (REAL) - End point coordinates.
+;; Returns:     None
+;; ==========================================================================
+(defun DrawLine (layoutName x1 y1 z1 x2 y2 z2 / acadObj doc layouts lay block pt1 pt2 lineObj)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layouts (vla-get-layouts doc))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  
+  (setq pt1 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill pt1 (list x1 y1 z1))
+  (setq pt2 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill pt2 (list x2 y2 z2))
+  
+  (vl-catch-all-apply
+    '(lambda ()
+       (setq lineObj (vla-addline block pt1 pt2))
+       (vla-put-layer lineObj "0")
      )
   )
   (princ)
@@ -815,9 +1045,10 @@
 ;;              numCols (INT) - Number of columns.
 ;;              colWidths (LIST) - List of column width reals.
 ;;              headers (LIST) - List of header strings (Row 1).
+;;              rowsData (LIST) - List of row-lists of cell strings (Row 2+), or nil for none.
 ;; Returns:     None
 ;; ==========================================================================
-(defun InsertCustomTableAt (layoutName title x y width height numRows numCols colWidths headers / acadObj doc layouts lay block pt tableObj i r)
+(defun InsertCustomTableAt (layoutName title x y width height numRows numCols colWidths headers rowsData / acadObj doc layouts lay block pt tableObj i r c rowData val)
   (EnsureTextStyleNotes)
   (setq acadObj (vlax-get-acad-object))
   (setq doc (vla-get-activedocument acadObj))
@@ -894,6 +1125,26 @@
            )
          )
        )
+
+       ;; Populate data rows (Row 2+) if provided — this is what makes the table show real
+       ;; project data instead of just a title + empty headers.
+       (if rowsData
+         (progn
+           (setq r 2)
+           (foreach rowData rowsData
+             (if (< r numRows)
+               (progn
+                 (setq c 0)
+                 (foreach val rowData
+                   (if (< c numCols) (vl-catch-all-apply 'vla-SetText (list tableObj r c val)))
+                   (setq c (1+ c))
+                 )
+                 (setq r (1+ r))
+               )
+             )
+           )
+         )
+       )
      )
   )
   (princ)
@@ -965,19 +1216,119 @@
 )
 
 ;; ==========================================================================
+;; FUNCTION: SetDynamicBlockPropertyAuto
+;; Description: Sets a dynamic/parametric property on a VLA-Object entity.
+;;              Tries vla-GetAllowedValues first, falling back to typical string properties.
+;; ==========================================================================
+(defun SetDynamicBlockPropertyAuto (ent propValue / vlaObj props prop allowed varVal allowedList matchFound pName)
+  (if (and ent propValue (/= propValue ""))
+    (progn
+      (setq vlaObj (vlax-ename->vla-object ent))
+      (setq props nil)
+      (vl-catch-all-apply
+        '(lambda ()
+          (setq props (vlax-safearray->list (vlax-variant-value (vla-GetDynamicBlockProperties vlaObj))))
+        )
+      )
+      (if props
+        (foreach prop props
+          (setq pName (vla-get-PropertyName prop))
+          (setq allowed (vl-catch-all-apply 'vla-GetAllowedValues (list prop)))
+          (setq allowedList nil)
+          (if (and allowed (not (vl-catch-all-error-p allowed)))
+            (foreach val (vlax-safearray->list (vlax-variant-value allowed))
+              (setq allowedList (cons (strcase (vl-prin1-to-string (vlax-variant-value val))) allowedList))
+            )
+          )
+          (if (or (member (strcase (strcat """ propValue """)) allowedList)
+                  (member (strcase propValue) allowedList)
+                  (wcardmatch (strcase pName) "*VISIBIL*")
+                  (wcardmatch (strcase pName) "*VOLT*")
+                  (wcardmatch (strcase pName) "*TYPE*")
+              )
+            (vl-catch-all-apply 'vla-put-Value (list prop (vlax-make-variant propValue vlax-vbString)))
+          )
+        )
+      )
+    )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; COMMAND: C:DUMPPROPS
+;; Description: Dumps all dynamic/parametric block properties of entities in Model Space to block_props.txt.
+;; ==========================================================================
+(defun C:DUMPPROPS (/ f doc ms ent bName effName props prop pName allowed allowedValList val)
+  ;; Writes next to the current drawing file — no machine-specific path, works for any user
+  (setq f (open (strcat (getvar "DWGPREFIX") "block_props.txt") "w"))
+  (if f
+    (progn
+      (write-line "=== DYNAMIC BLOCK PROPERTIES DUMP ===" f)
+      (setq doc (vla-get-activedocument (vlax-get-acad-object)))
+      (setq ms (vla-get-modelspace doc))
+      (vlax-for ent ms
+        (if (= (vla-get-ObjectName ent) "AcDbBlockReference")
+          (progn
+            (setq bName (vla-get-Name ent))
+            (setq effName (vl-catch-all-apply 'vla-get-effectivename (list ent)))
+            (if (vl-catch-all-error-p effName) (setq effName bName))
+            (write-line (strcat "Block Insert: " bName " (Effective: " effName ")") f)
+            (setq props nil)
+            (vl-catch-all-apply
+              '(lambda ()
+                (setq props (vlax-safearray->list (vlax-variant-value (vla-GetDynamicBlockProperties ent))))
+              )
+            )
+            (if props
+              (foreach prop props
+                (setq pName (vla-get-PropertyName prop))
+                (setq allowedValList nil)
+                (vl-catch-all-apply
+                  '(lambda ()
+                    (setq allowed (vla-GetAllowedValues prop))
+                    (if (and allowed (not (vl-catch-all-error-p allowed)))
+                      (foreach val (vlax-safearray->list (vlax-variant-value allowed))
+                        (setq allowedValList (cons (vlax-variant-value val) allowedValList))
+                      )
+                    )
+                  )
+                )
+                (write-line (strcat "  Property: '" pName "' | Value: " (vl-prin1-to-string (vlax-variant-value (vla-get-Value prop))) " | Allowed: " (vl-prin1-to-string allowedValList)) f)
+              )
+              (write-line "  No dynamic properties." f)
+            )
+          )
+        )
+      )
+      (close f)
+      (princ "
+block_props.txt successfully written using ActiveX!")
+    )
+  )
+  (princ)
+)
+
+;; ==========================================================================
 ;; FUNCTION: InsertLayoutBlocks
 ;; Description: Inserts layout-specific template blocks dynamically.
 ;; ==========================================================================
 (defun InsertLayoutBlocks (layoutName / name y1 y2 y3 y4 h1 h2 h3 y_map h_map y_notes h_notes tbRef scopeTable infoTable labels r label)
   (setq name (strcase layoutName))
+  ;; Universal Sheet Border & Right Title Block Divider Line on ALL Sheets
+  (DrawSheetBorderRect layoutName 0.3750 0.3750 35.6250 23.6250)
+  (DrawVerticalLineAt layoutName 32.1250 0.3750 23.6250)
+  (EraseElementAtCoordinate layoutName 0.3750 23.6250)
+
   (cond
     ((= name "G-01")
-     (setq tbRef (InsertBlockAt layoutName "TITLE BLOCK" 5.8750 21.1250 1.0000))
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: G-01 - COVER SHEET" "PROJECT: -" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "-"))
+     (setq tbRef (InsertBlockAt layoutName "TITLE BLOCK" 5.8750 23.6250 1.0000))
      (if tbRef
        (vl-catch-all-apply 'vla-put-XScaleFactor (list tbRef 0.8264))
      )
      (InsertSheetCatalogTable layoutName)
-     (DrawPlaceholderRect layoutName 0.3750 0.3750 5.8750 21.1250)
+     (EraseElementAtCoordinate layoutName 0.3750 0.3750)
      (setq y_map 21.1250)
      (if (not (CustomTableAtCoordinateExists layoutName 5.8750 y_map))
        (InsertCustomTableAt layoutName "{\\fArial|b1;LOCATION MAP}" 5.8750 y_map 19.1875 11.0000 2 1 (list 19.1875) nil)
@@ -1006,7 +1357,7 @@
          (vl-catch-all-apply 'vla-SetRowType (list infoTable 1 4))
          
          (vla-SetText infoTable 1 0 "SITE COORDINATES")
-         (vla-SetText infoTable 1 1 "34.0522, -118.2437")
+         (vla-SetText infoTable 1 1 "")
          (vla-SetText infoTable 2 0 "ADDRESS")
          (vla-SetText infoTable 2 1 "")
          (vla-SetText infoTable 3 0 "CITY")
@@ -1016,17 +1367,17 @@
          (vla-SetText infoTable 5 0 "ZIP")
          (vla-SetText infoTable 5 1 "")
          (vla-SetText infoTable 6 0 "COUNTY")
-         (vla-SetText infoTable 6 1 "LOS ANGELES")
+         (vla-SetText infoTable 6 1 "")
          (vla-SetText infoTable 7 0 "PERMITTING AUTHORITY")
-         (vla-SetText infoTable 7 1 "LADBS")
+         (vla-SetText infoTable 7 1 "")
          (vla-SetText infoTable 8 0 "UTILITY")
-         (vla-SetText infoTable 8 1 "LADWP")
+         (vla-SetText infoTable 8 1 "")
          (vla-SetText infoTable 9 0 "EV CHARGER NAME")
-         (vla-SetText infoTable 9 1 "EVSE-SUPER")
+         (vla-SetText infoTable 9 1 "DUAL-PORT EVSE-240V")
          (vla-SetText infoTable 10 0 "EV CHARGER MODEL")
-         (vla-SetText infoTable 10 1 "EV-9000")
+         (vla-SetText infoTable 10 1 "CPF50-L18")
          (vla-SetText infoTable 11 0 "MANUFACTURER")
-         (vla-SetText infoTable 11 1 "TESLA")
+         (vla-SetText infoTable 11 1 "CHARGEPOINT")
          
          ;; Format cells and gridlines
          (setq r 1)
@@ -1053,11 +1404,13 @@
      (if (not (CustomTableAtCoordinateExists layoutName 25.0625 y2))
        (InsertCustomTableAt layoutName "{\\fArial|b1;APPLICABLE CODES AND COMPLIANCE}" 25.0625 y2 7.0625 5.3750 2 1 (list 7.0625) nil)
      )
+     (setq infoTable (GetTableAtCoordinate layoutName 25.0625 y2))
+     (if infoTable (vl-catch-all-apply 'vla-SetText (list infoTable 1 0 "NFPA 70E - STANDARD FOR ELECTRICAL SAFETY IN THE WORKFORCE\\P2023 NATIONAL ELECTRICAL CODE (NEC)\\P2021 INTERNATIONAL BUILDING CODE (IBC)\\P2021 INTERNATIONAL FIRE CODE (IFC)\\PADDITIONALLY, CONFORM TO ALL LOCAL ORDINANCES AND REQUIREMENTS")))
      (setq h2 (GetTableHeightOrFallback layoutName 25.0625 y2 5.3750))
      
      (setq y3 (- y2 h2))
      (if (not (CustomTableAtCoordinateExists layoutName 25.0625 y3))
-       (InsertCustomTableAt layoutName "{\\fArial|b1;PROJECT SCOPE OF WORK}" 25.0625 y3 7.0625 5.6250 11 2 (list 2.96875 4.09375) (list "{\\fArial|b1;PROJECT SCOPE}" "{\\fArial|b1;DETAILS}"))
+       (InsertCustomTableAt layoutName "{\\fArial|b1;PROJECT SCOPE OF WORK}" 25.0625 y3 7.0625 5.6250 2 2 (list 2.96875 4.09375) (list "{\\fArial|b1;PROJECT SCOPE}" "{\\fArial|b1;DETAILS}"))
      )
      (setq h3 (GetTableHeightOrFallback layoutName 25.0625 y3 5.6250))
      
@@ -1065,42 +1418,6 @@
      (setq scopeTable (GetTableAtCoordinate layoutName 25.0625 y3))
      (if scopeTable
        (progn
-         (vla-SetText scopeTable 2 0 "INSTALLATION TYPE")
-         (vla-SetText scopeTable 2 1 "LEVEL 2 DUAL-PORT EVSE")
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 2 0 4))
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 2 1 4))
-         (vla-SetText scopeTable 3 0 "TOTAL PROPOSED ")
-         (vla-SetText scopeTable 3 1 "2 CHARGING PORTS TOTAL")
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 3 0 4))
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 3 1 4))
-         (vla-SetText scopeTable 4 0 "MOUNTING METHOD")
-         (vla-SetText scopeTable 4 1 "BOLLARD / PEDESTAL MOUNT")
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 4 0 4))
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 4 1 4))
-         (vla-SetText scopeTable 5 0 "TRENCH LENGTH")
-         (vla-SetText scopeTable 5 1 "APPROXIMATELY 45 FEET")
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 5 0 4))
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 5 1 4))
-         (vla-SetText scopeTable 6 0 "UTILITY CONNECTION")
-         (vla-SetText scopeTable 6 1 "RE-USE MAIN SWITCHBOARD MSB-1")
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 6 0 4))
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 6 1 4))
-         (vla-SetText scopeTable 7 0 "ADA ACCESSIBILITY")
-         (vla-SetText scopeTable 7 1 "1 DESIGNATED ACCESSIBLE VAN SPACE")
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 7 0 4))
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 7 1 4))
-         (vla-SetText scopeTable 8 0 "PROTECTION")
-         (vla-SetText scopeTable 8 1 "4-INCH CONCRETE-FILLED STEEL BOLLARDS")
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 8 0 4))
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 8 1 4))
-         (vla-SetText scopeTable 9 0 "STRIPING & SIGNAGE")
-         (vla-SetText scopeTable 9 1 "GREEN STALL PAINT & MUTCD R82S SIGN")
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 9 0 4))
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 9 1 4))
-         (vla-SetText scopeTable 10 0 "TESTING")
-         (vla-SetText scopeTable 10 1 "AUTOMATED LISP GENERATOR")
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 10 0 4))
-         (vl-catch-all-apply 'vla-SetCellAlignment (list scopeTable 10 1 4))
          ;; Enable table breaks for PROJECT SCOPE OF WORK table
          (vl-catch-all-apply 'vla-put-EnableBreak (list scopeTable :vlax-true))
          (vl-catch-all-apply 'vla-put-TableBreakHeight (list scopeTable 10.0625))
@@ -1119,13 +1436,19 @@
        (InsertCustomTableAt layoutName "{\\fArial|b1;VICINITY MAP}" 25.0625 y4 7.0625 (- y4 0.3750) 2 1 (list 7.0625) nil)
      )
      ;; -----------------------------------------------------------------------------------
-     ;; Insert Template Block
-     (InsertBlockAt layoutName "TEMPLATE BLOCK" 32.1250 23.6250 1.0000)
-     ;; -----------------------------------------------------------------------------------
      ;; MLeader: EVCS Location label in Vicinity Map detail area
      (InsertMLeaderAt layoutName 28.5625 3.3125 29.2000 3.9000 "PROPOSED EVCS LOCATION")
     )
+    ((= name "G-02")
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: G-02 - GENERAL NOTES" "PROJECT: -" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "-"))
+     (EraseElementAtCoordinate layoutName 21.6250 23.0000)
+    )
+    ((= name "A-01")
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: A-01 - SITE PLAN" "PROJECT: -" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "-"))
+    )
     ((= name "E-01")
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: E-01 - ENLARGED SITE PLAN" "PROJECT: -" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "-"))
+     (InsertNotesMTextAt layoutName "NOTE:" (list "NOTES") 5.6500 11.9600 9.5)
      (InsertBlockAt layoutName "Ref point" 5.6500 0.2847 1.0000)
      (InsertBlockAt layoutName "Ref point" 0.3541 23.6525 1.0000)
      (InsertBlockAt layoutName "NA2" 31.4319 0.8653 0.5200)
@@ -1138,6 +1461,7 @@
      (InsertBlockAt layoutName "A$C69E32D9E" 1.2496 18.2311 1.0000)
     )
     ((= name "E-02")
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: E-02 - MOUNTING DETAILS" "PROJECT: -" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "-"))
      (InsertBlockAt layoutName "bollard elevation" 2.4797 15.0390 1.0000)
      (InsertBlockAt layoutName "reach range and bollard" 0.0000 0.0000 1.0000)
      (InsertBlockAt layoutName "pick point" 18.6352 16.7159 1.0000)
@@ -1148,48 +1472,336 @@
      (InsertBlockAt layoutName "pick point" 15.4534 18.4003 0.6800)
     )
     ((= name "E-03")
-     (InsertBlockAt layoutName "Calculation_2023" 0.0000 0.0000 1.0000)
-     (InsertBlockAt layoutName "Calculation_2020" 0.0000 0.0000 1.0000)
-     (InsertBlockAt layoutName "calculation_2017" 0.0000 0.0000 1.0000)
-     (InsertConduitTable layoutName (list 10.2200 7.7138 0.0) '(("C-10" "1 1/2\" EMT" "MSB-1" "EVSE-3" "1#3 AWG CU" "NONE")
-      ("-" "-" "-" "-" "-" "-")
-      ("-" "-" "-" "-" "-" "-")
-      ("-" "-" "-" "-" "-" "-")
-      ("-" "-" "-" "-" "-" "-")
-      ("-" "-" "-" "-" "-" "-")))
-     (InsertWireCalculation layoutName (list 0.5000 7.7000 0.0) (strcat "WIRE SIZING (TAG C-10):" "\n"
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: E-03 - ELECTRICAL DIAGRAM AND CALCULATIONS" "PROJECT: -" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "-"))
+     (AddTextToLayout layoutName "{\\b1;ELECTRICAL DIAGRAM AND CALCULATIONS}" 0.6250 23.1875 0.25 9.5)
+     (InsertNotesMTextAt layoutName "NOTES:" (list "SCOPE OF WORK SHALL COMPLY WITH THE 2025 CEC ART. 625 – ELECTRIC VEHICLE POWER TRANSFER SYSTEM." "ALL EQUIPMENT AND TERMINALS MUST BE MINIMUM 75°C RATED." "THE INSTALLATION OF TWO 600-AMPERE EV DISTRIBUTION PANEL BREAKERS MEETS THE COMPLIANCE REQUIREMENTS SPECIFIED IN CEC SECTION 625.43." "LOAD MANAGEMENT (SOFTWARE BASED) FOR EV CHARGER WILL LIMIT TOTAL CURRENT ON EACH PHASE TO NOT EXCEED 960A CONTINUOUS (1200A PANEL/OCPD RATING) ON THE EVCS DISTRIBUTION PANEL.") 0.6250 22.5000 9.5)
+     (InsertWireCalculation layoutName (list 0.6250 7.5000 0.0) (strcat "ELECTRICAL CALCULATIONS:" "\n"
       "" "\n"
-      "NO. OF PARALLEL FEEDERS: 1" "\n"
-      "MAX AC OUTPUT CURRENT = 100 / 1 = 100 A" "\n"
+      "WIRE SIZING (TAG 1) (Al):" "\n"
+      "NO OF PARALLEL FEEDER: 4" "\n"
+      "MAX AC OUTPUT CURRENT = MAX AC INPUT CURRENT/PARALLEL FEEDER = 1200A/4 = 300A" "\n"
+      "ADJUSTED CONDUCTOR AMPACITY = (HIGH TEMP) [PER TABLE 310.15(B)(1)(1)] X (CONDUIT FILL)" "\n"
+      "[PER TABLE 310.15(C)(1)] X (CONDUCTOR AMPACITY) [PER TABLE 310.16] = 0.91 X 1 X 350A = 318.5A" "\n"
+      "TERMINAL RATING, [PER CEC 110.14(C)] - 500 KCMIL, 75°C RATED = 310A" "\n"
+      "310A > 300A, SO THE TERMINAL RATING GOVERNS THE CONDUCTOR SIZING" "\n"
+      "ALSO, 318.5A > 300A, AND 500 KCMIL IS SUFFICIENT" "\n"
       "" "\n"
-      "ADJUSTED CONDUCTOR AMPACITY =" "\n"
-      "(HIGH TEMP) [PER TABLE 310.15(B)(1)(1)]" "\n"
-      "× (CONDUIT FILL) [PER TABLE 310.15(C)(1)]" "\n"
-      "× (CONDUCTOR AMPACITY) [PER TABLE 310.16]" "\n"
-      "= 0.91 × 1.00 × 115 A = 104.65 A" "\n"
+      "WIRE SIZING (TAG 2) (Cu):" "\n"
+      "NO OF PARALLEL FEEDERS: 2" "\n"
+      "MAX AC OUTPUT CURRENT = MAX AC INPUT CURRENT/PARALLEL FEEDERS = 599.92A/2 = 299.96A" "\n"
+      "ADJUSTED CONDUCTOR AMPACITY = (HIGH TEMP) [PER TABLE 310.15(B)(1)(1)] X (CONDUIT FILL)" "\n"
+      "[PER TABLE 310.15(C)(1)] X (CONDUCTOR AMPACITY) [PER TABLE 310.16] = 0.91 X 1 X 350A = 318.5A" "\n"
+      "TERMINAL RATING, [PER CEC 110.14(C)] - 350 KCMIL, 75°C RATED = 310A" "\n"
+      "310A > 299.96A, SO THE TERMINAL RATING GOVERNS THE CONDUCTOR SIZING" "\n"
+      "ALSO, 318.5A > 299.96A, AND 350 KCMIL IS SUFFICIENT"))
+     (if (not (CustomTableAtCoordinateExists layoutName 10.6250 7.0000))
+       (InsertCustomTableAt layoutName "{\\fArial|b1;CONDUIT SCHEDULE (TABLE)}" 10.6250 7.0000 11.2000 2.2500 5 6 (list 1.5000 1.8000 1.8000 2.2000 2.2000 1.7000) (list "TAG ID" "PARALLEL RUNS" "CONDUIT SIZE" "CONDUCTOR" "NEUTRAL" "GROUND") nil)
+     )
+     (InsertOcpdCalculation layoutName (list 22.0000 7.5000 0.0) (strcat "{\\fVerdana|b1|i0|c0|p34;\\LOCPD SIZING & LOAD CALCULATIONS (EVCS-DIST-PANEL)\\l}" "\n"
       "" "\n"
-      "TERMINAL RATING," "\n"
-      "[PER 110.14(C)] – 3 AWG , 75°C RATED = 100 A" "\n"
+      "\\P{\\fVerdana|b1|i0|c0|p34;1. DESIGN LOAD PARAMETERS:}" "\n"
+      "   - Equipment / Panel Tag: EVCS-DIST-PANEL" "\n"
+      "   - Max Charger Power: 19,200 VA" "\n"
+      "   - Number of Chargers: 2 EA" "\n"
+      "   - Total System Apparent Power: 38,400 VA" "\n"
+      "   - Supply Voltage & Phase: 480V 3-Phase (Denominator = 480 x 1.732 = 831.36)" "\n"
       "" "\n"
-      "100 A ≥ 100 A," "\n"
-      "SO THE TERMINAL RATING GOVERNS" "\n"
+      "\\P{\\fVerdana|b1|i0|c0|p34;2. LOAD CURRENT & OCPD FORMULA CALCULATION:}" "\n"
+      "   Formula: I_ocpd = [(MAX CHARGER POWER x NO. OF CHARGERS) / (480 x 1.732)] x 1.25" "\n"
+      "   - Continuous Load Current (I_load) = (38,400 VA) / 831.36 = 46.19 A" "\n"
+      "   - Safety Multiplier (Continuous Duty 125% per CEC 625.43 & NEC 210.20) = 1.25" "\n"
+      "   - Minimum Required OCPD Ampacity = 46.19 A x 1.25 = 57.74 A" "\n"
       "" "\n"
-      "ALSO, 104.65 A ≥ 100 A," "\n"
-      "AND 3 AWG IS SUFFICIENT"))
+      "\\P{\\fVerdana|b1|i0|c0|p34;3. OVERCURRENT PROTECTION DEVICE (OCPD) SELECTION:}" "\n"
+      "   - Protection Device Type: Circuit Breaker" "\n"
+      "   - Minimum Standard Rating [NEC 240.6(A)]: 60 A" "\n"
+      "   - Installed OCPD Rating: 60 A Breaker" "\n"
+      "   - Status: SUFFICIENT (PASS) (60 A Breaker >= 57.74 A Required)" "\n"
+      "" "\n"
+      "\\P{\\fVerdana|b1|i0|c0|p34;4. COMPLIANCE & TERMINAL RATING NOTES:}" "\n"
+      "   - All equipment, terminals, and circuit protection shall be minimum 75°C rated per NEC 110.14(C)." "\n"
+      "   - Installation complies with CEC Section 625.43 for continuous load overcurrent protection."))
     )
     ((= name "E-03.1")
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: E-03.1 - LOAD SCHEDULE AND VOLTAGE DROP CALCULATIONS" "PROJECT: -" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "-"))
+     (if (not (CustomTableAtCoordinateExists layoutName 0.6250 19.5000))
+       (InsertCustomTableAt layoutName "{\\fArial|b1;LOAD CALCULATIONS SCHEDULE (TABLE)}" 0.6250 19.5000 10.4000 1.5500 3 6 (list 1.8000 1.8000 1.6000 1.8000 1.8000 1.6000) (list "LOAD TAG / DESC" "CONNECTED (kVA)" "DEMAND FACTOR" "DEMAND LOAD (kVA)" "VOLTAGE / PHASE" "OCPD RATING") (list (list "EV CHARGER 01" "0.00" "1.25" "0.00" "208/120V / A" "-")))
+     )
+     (if (not (CustomTableAtCoordinateExists layoutName 14.5000 19.5000))
+       (InsertCustomTableAt layoutName "{\\fArial|b1;VOLTAGE DROP CALCULATIONS SCHEDULE (TABLE)}" 14.5000 19.5000 10.4000 2.2500 5 6 (list 1.6000 1.8000 1.6000 2.2000 1.6000 1.6000) (list "CIRCUIT TAG" "CIRCUIT LENGTH" "LOAD CURRENT" "CONDUCTOR SIZE & MAT" "VOLTAGE DROP (V)" "VOLTAGE DROP (%)") nil)
+     )
      (InsertBlockAt layoutName "Ref point" 0.3541 0.2847 1.0000)
      (InsertBlockAt layoutName "Ref point" 0.3541 -0.0480 1.0000)
      (InsertBlockAt layoutName "Ref point" 0.3541 23.6525 1.0000)
      (InsertBlockAt layoutName "Ref point" 0.3541 15.8619 1.0000)
     )
     ((or (= name "SS") (= name "SS-01") (= name "SS"))
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: SS - SPEC SHEETS" "PROJECT: -" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "-"))
      (InsertBlockAt layoutName "Ref point" 0.3541 0.2847 1.0000)
      (InsertBlockAt layoutName "Ref point" 0.3541 23.6525 1.0000)
      (InsertBlockAt layoutName "Ref point" 0.3541 0.2847 1.0000)
      (InsertBlockAt layoutName "Ref point" 0.3541 10.3538 1.0000)
     )
   )
+  (princ)
+)
+
+;; ==========================================================================
+;; SINGLE LINE DIAGRAM (SLD) — helper functions
+;; Draws directly onto each E-03.x sheet's own paper space (no model-space viewport).
+;; ==========================================================================
+
+;; Creates a layer if it doesn't already exist — SLD symbols/wires/labels are kept on their
+;; own layers so a re-run can cleanly erase and rebuild just the diagram (see PurgeLayerEntities).
+(defun EnsureLayerExists (layerName colorIndex / acadObj doc layers existing)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layers (vla-get-layers doc))
+  (setq existing (vl-catch-all-apply 'vla-item (list layers layerName)))
+  (if (vl-catch-all-error-p existing)
+    (vl-catch-all-apply
+      '(lambda ()
+         (setq existing (vla-add layers layerName))
+         (vla-put-color existing colorIndex)
+       )
+    )
+  )
+  (princ)
+)
+
+;; Erases every entity on the given layer, across every layout — run before redrawing the SLD
+;; so project-data changes (a new charger, a reflowed tree) never leave stale symbols/wires
+;; behind at old coordinates.
+(defun PurgeLayerEntities (layerName / acadObj doc lay ent entLayer toDelete e)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (vlax-for lay (vla-get-layouts doc)
+    (setq toDelete '())
+    (vl-catch-all-apply
+      '(lambda ()
+         (vlax-for ent (vla-get-block lay)
+           (setq entLayer (vl-catch-all-apply 'vla-get-layer (list ent)))
+           (if (and entLayer (not (vl-catch-all-error-p entLayer)) (= (strcase entLayer) (strcase layerName)))
+             (setq toDelete (cons ent toDelete))
+           )
+         )
+       )
+    )
+    (foreach e toDelete (vl-catch-all-apply 'vla-delete (list e)))
+  )
+  (princ)
+)
+
+;; Imports a block DEFINITION from a shared library .dwg (local or network/UNC path) into the
+;; active drawing, if it isn't already present — copies the definition only, doesn't insert an
+;; instance. Lets every project pull SLD symbols from one maintained library file instead of
+;; requiring each project to start from a hand-kept master template.
+(defun EnsureBlockAvailable (blockName libraryPath / acadObj doc docs srcDoc srcBlocks defn objArr)
+  (cond
+    ((or (not blockName) (= blockName ""))
+     (princ)
+    )
+    ((BlockExists blockName)
+     (princ)
+    )
+    ((or (not libraryPath) (= libraryPath "") (not (findfile libraryPath)))
+     (LogMsg (strcat "\n[SLD] MISSING: Block '" blockName "' not in drawing, and library path is missing/invalid: '" libraryPath "'."))
+    )
+    (t
+     (setq acadObj (vlax-get-acad-object))
+     (setq doc (vla-get-activedocument acadObj))
+     (setq docs (vla-get-documents acadObj))
+     (setq srcDoc nil)
+     (vl-catch-all-apply '(lambda () (setq srcDoc (vla-open docs libraryPath :vlax-true))))
+     (if srcDoc
+       (progn
+         (setq srcBlocks (vla-get-blocks srcDoc))
+         (setq defn nil)
+         (vl-catch-all-apply '(lambda () (setq defn (vla-item srcBlocks blockName))))
+         (if defn
+           (progn
+             (setq objArr (vlax-make-safearray vlax-vbObject (cons 0 0)))
+             (vlax-safearray-put-element objArr 0 defn)
+             (vl-catch-all-apply '(lambda () (vla-copyobjects srcDoc (vlax-make-variant objArr) (vla-get-blocks doc))))
+             (LogMsg (strcat "\n[SLD] OK: Imported block '" blockName "' from library."))
+           )
+           (LogMsg (strcat "\n[SLD] MISSING: Block '" blockName "' not found inside library file '" libraryPath "'."))
+         )
+         (vl-catch-all-apply 'vla-close (list srcDoc :vlax-false))
+       )
+       (LogMsg (strcat "\n[SLD] ERROR: Could not open block library at '" libraryPath "'."))
+     )
+    )
+  )
+  (princ)
+)
+
+;; Inserts one SLD symbol instance directly onto layoutName's own paper space and applies the
+;; dynamic Type/Visibility property — mirrors InsertBlockAt but (a) targets an E-SLD-SYMBOLS
+;; layer and (b) correctly captures the inserted block reference so SetDynamicBlockPropertyAuto
+;; actually runs (InsertBlockAt has a known return-value bug elsewhere in this file — left as-is
+;; there since other code already depends on its current behavior; this is a fresh function).
+(defun InsertSldSymbol (layoutName blockName x y scale propValue / acadObj doc lay block pt blockRef)
+  (cond
+    ((or (not blockName) (= blockName "")) (princ))
+    ((not (BlockExists blockName))
+     (LogMsg (strcat "\n[SLD] SKIPPED: Block '" blockName "' still not available — insert skipped."))
+    )
+    (t
+     (setq acadObj (vlax-get-acad-object))
+     (setq doc (vla-get-activedocument acadObj))
+     (setq lay (GetLayout layoutName))
+     (setq block (vla-get-block lay))
+     (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+     (vlax-safearray-fill pt (list x y 0.0))
+     (setq blockRef nil)
+     (vl-catch-all-apply '(lambda () (setq blockRef (vla-InsertBlock block pt blockName scale scale scale 0.0))))
+     (if blockRef
+       (progn
+         (vl-catch-all-apply 'vla-put-layer (list blockRef "E-SLD-SYMBOLS"))
+         (if (and propValue (/= propValue ""))
+           (vl-catch-all-apply '(lambda () (SetDynamicBlockPropertyAuto (vlax-vla-object->ename blockRef) propValue)))
+         )
+       )
+     )
+    )
+  )
+  (princ)
+)
+
+;; Draws one SLD symbol's GEOMETRY directly — no block library/template dependency at all.
+;; Replicates the standard one-line-diagram symbol set with plain primitives (circles,
+;; rectangles, text), the same way DrawSheetBorderRect/DrawLine already draw everything else
+;; in this file: transformer = two overlapping circles, meter = circled "M", EV charger =
+;; circled "EV", panel = rectangle with a center bus line, generic load = small rectangle,
+;; upstream reference = a wide flat rectangle. Used whenever no real block name is configured
+;; for that symbol kind (see InsertSldSymbol for the alternative real-block path).
+(defun DrawSldSymbolByKind (layoutName kind x y scale / acadObj doc lay block r pt pt2 c1 c2 pline ptArray mtextObj)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  (setq r (* 0.15 scale))
+  (vl-catch-all-apply
+    '(lambda ()
+       (cond
+         ((= kind "transformer")
+          (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+          (vlax-safearray-fill pt (list (- x (* r 0.6)) y 0.0))
+          (setq c1 (vla-addcircle block pt (* r 0.75)))
+          (vla-put-layer c1 "E-SLD-SYMBOLS")
+          (setq pt2 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+          (vlax-safearray-fill pt2 (list (+ x (* r 0.6)) y 0.0))
+          (setq c2 (vla-addcircle block pt2 (* r 0.75)))
+          (vla-put-layer c2 "E-SLD-SYMBOLS")
+         )
+         ((or (= kind "meter") (= kind "evseCharger"))
+          (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+          (vlax-safearray-fill pt (list x y 0.0))
+          (setq c1 (vla-addcircle block pt r))
+          (vla-put-layer c1 "E-SLD-SYMBOLS")
+          (setq pt2 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+          (vlax-safearray-fill pt2 (list (- x (* r 0.55)) (- y (* r 0.3)) 0.0))
+          (setq mtextObj (vla-addmtext block pt2 (* r 1.5) (if (= kind "meter") "M" "EV")))
+          (vla-put-height mtextObj (* r 0.7))
+          (vla-put-layer mtextObj "E-SLD-SYMBOLS")
+         )
+         ((= kind "panel")
+          (setq ptArray (vlax-make-safearray vlax-vbDouble '(0 . 7)))
+          (vlax-safearray-fill ptArray (list (- x r) (- y r) (+ x r) (- y r) (+ x r) (+ y r) (- x r) (+ y r)))
+          (setq pline (vla-addlightweightpolyline block ptArray))
+          (vla-put-closed pline :vlax-true)
+          (vla-put-layer pline "E-SLD-SYMBOLS")
+          (DrawSldWire layoutName x (- y (* r 0.7)) x (+ y (* r 0.7)))
+         )
+         ((= kind "upstreamRef")
+          (setq ptArray (vlax-make-safearray vlax-vbDouble '(0 . 7)))
+          (vlax-safearray-fill ptArray (list (- x (* r 2.2)) (- y (* r 0.8)) (+ x (* r 2.2)) (- y (* r 0.8)) (+ x (* r 2.2)) (+ y (* r 0.8)) (- x (* r 2.2)) (+ y (* r 0.8))))
+          (setq pline (vla-addlightweightpolyline block ptArray))
+          (vla-put-closed pline :vlax-true)
+          (vla-put-layer pline "E-SLD-SYMBOLS")
+         )
+         (t ;; genericLoad and any unrecognized kind — small rectangle
+          (setq ptArray (vlax-make-safearray vlax-vbDouble '(0 . 7)))
+          (vlax-safearray-fill ptArray (list (- x (* r 0.7)) (- y (* r 0.45)) (+ x (* r 0.7)) (- y (* r 0.45)) (+ x (* r 0.7)) (+ y (* r 0.45)) (- x (* r 0.7)) (+ y (* r 0.45))))
+          (setq pline (vla-addlightweightpolyline block ptArray))
+          (vla-put-closed pline :vlax-true)
+          (vla-put-layer pline "E-SLD-SYMBOLS")
+         )
+       )
+     )
+  )
+  (princ)
+)
+
+;; Draws one straight SLD wire segment on the E-SLD-WIRES layer.
+(defun DrawSldWire (layoutName x1 y1 x2 y2 / acadObj doc lay block pt1 pt2 lineObj)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  (setq pt1 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill pt1 (list x1 y1 0.0))
+  (setq pt2 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill pt2 (list x2 y2 0.0))
+  (vl-catch-all-apply
+    '(lambda ()
+       (setq lineObj (vla-addline block pt1 pt2))
+       (vla-put-layer lineObj "E-SLD-WIRES")
+     )
+  )
+  (princ)
+)
+
+;; Small MTEXT label placed above/near an SLD symbol (equipment name, or the non-root "FED
+;; FROM ... — SEE SHEET ..." stub) — kept on the same layer as the symbols it annotates.
+(defun InsertSldLabel (layoutName x y text / acadObj doc lay block pt mtextObj)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill pt (list x y 0.0))
+  (vl-catch-all-apply
+    '(lambda ()
+       (setq mtextObj (vla-addmtext block pt 3.0 text))
+       (vla-put-height mtextObj 0.09)
+       (vla-put-layer mtextObj "E-SLD-SYMBOLS")
+     )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: InsertAllSldDiagrams
+;; Description: Auto-generated from each E-03.x sheet's Load Schedule panel/circuits — same
+;;              tree the Single Line Diagram preview renders. Erases and rebuilds the E-SLD-*
+;;              layers every run so the diagram always matches current project data.
+;; ==========================================================================
+(defun InsertAllSldDiagrams ()
+  ;; --- E-03.1 ---
+  (EnsureLayerExists "E-SLD-SYMBOLS" 5)
+  (EnsureLayerExists "E-SLD-WIRES" 4)
+  (PurgeLayerEntities "E-SLD-SYMBOLS")
+  (PurgeLayerEntities "E-SLD-WIRES")
+  (LogMsg "\n[SLD] Sheet E-03.1: placing 4 node(s)...")
+  (DrawSldSymbolByKind "E-03.1" "transformer" 1.2500 21.5000 1)
+  (InsertSldLabel "E-03.1" 1.2500 21.8500 "UTILITY TRANSFORMER")
+  (DrawSldWire "E-03.1" 1.2500 21.5000 4.5000 21.5000)
+  (DrawSldWire "E-03.1" 4.5000 21.5000 4.5000 21.5000)
+  (DrawSldWire "E-03.1" 4.5000 21.5000 7.7500 21.5000)
+  (DrawSldSymbolByKind "E-03.1" "meter" 7.7500 21.5000 1)
+  (InsertSldLabel "E-03.1" 7.7500 21.8500 "UTILITY METER")
+  (DrawSldWire "E-03.1" 7.7500 21.5000 11.0000 21.5000)
+  (DrawSldWire "E-03.1" 11.0000 21.5000 11.0000 21.5000)
+  (DrawSldWire "E-03.1" 11.0000 21.5000 14.2500 21.5000)
+  (DrawSldSymbolByKind "E-03.1" "panel" 14.2500 21.5000 1)
+  (InsertSldLabel "E-03.1" 14.2500 21.8500 "MSEV1 MAIN PANEL")
+  (DrawSldWire "E-03.1" 14.2500 21.5000 17.5000 21.5000)
+  (DrawSldWire "E-03.1" 17.5000 21.5000 17.5000 21.5000)
+  (DrawSldWire "E-03.1" 17.5000 21.5000 20.7500 21.5000)
+  (DrawSldSymbolByKind "E-03.1" "evseCharger" 20.7500 21.5000 1)
+  (InsertSldLabel "E-03.1" 20.7500 21.8500 "EV CHARGER 01")
   (princ)
 )
 
@@ -1362,6 +1974,9 @@
 ;; Returns:     None
 ;; ==========================================================================
 (defun Main (/ targetLayouts oldError tempLay)
+  ;; Reset the verification log so each run's report reflects only that run
+  (setq *RunLog* '())
+
   ;; Save previous global error handler
   (setq oldError *error*)
   
@@ -1385,10 +2000,10 @@
   (SetStandardDwgProp "Subject" "EVCS DESIGN & SIZING")
   (SetStandardDwgProp "Author" "CAD AUTOMATION ENGINE")
   (SetStandardDwgProp "Comments" ", ,  ")
-  (SetCustomDwgProp "EV Charger Name" "EVSE-SUPER")
-  (SetCustomDwgProp "EV Charger Model" "EV-9000")
-  (SetCustomDwgProp "Manufacturer" "TESLA")
-  (SetCustomDwgProp "Site Coordinates" "34.0522, -118.2437")
+  (SetCustomDwgProp "EV Charger Name" "DUAL-PORT EVSE-240V")
+  (SetCustomDwgProp "EV Charger Model" "CPF50-L18")
+  (SetCustomDwgProp "Manufacturer" "CHARGEPOINT")
+  (SetCustomDwgProp "Site Coordinates" "")
   
   ;; Define target layouts in the exact order requested
   (setq targetLayouts '(
@@ -1446,14 +2061,14 @@
 
   ;; (if (LayoutExists "E-03")
   ;;   (progn
-  ;;     (AddTextToLayout "E-03" "ELECTRICAL DAIGRAM AND CALCULATIONS" 18.0 12.0 1.5)
+  ;;     (AddTextToLayout "E-03" "ELECTRICAL DIAGRAM AND CALCULATIONS" 18.0 12.0 1.5)
   ;;     (AddTextToLayout "E-03" "Scale: N.T.S." 18.0 10.0 0.8)
   ;;   )
   ;; )
 
   ;; (if (LayoutExists "E-03.1")
   ;;   (progn
-  ;;     (AddTextToLayout "E-03.1" "VOLTAGE DROP AND CALCULATIONS" 18.0 12.0 1.5)
+  ;;     (AddTextToLayout "E-03.1" "LOAD SCHEDULE AND VOLTAGE DROP CALCULATIONS" 18.0 12.0 1.5)
   ;;     (AddTextToLayout "E-03.1" "Scale: N.T.S." 18.0 10.0 0.8)
   ;;   )
   ;; )
@@ -1466,8 +2081,11 @@
   ;; )
 
   ;; 4a. Title Block project information (G-01)
-  ; (Title Block text: fill in Project Info tab)
   
+
+  ;; 3b. Insert Single Line Diagrams (E-03.x sheets) — direct paper-space, real project data
+  (InsertAllSldDiagrams)
+
   ;; 4. Zoom to fit sheets to screen (Zoom Extents)
   (ZoomExtentsAllLayouts targetLayouts)
   
@@ -1476,6 +2094,9 @@
     (vl-catch-all-apply 'vla-delete (list tempLay))
   )
   
+  ;; 6. Write the verification report (block imports, SLD placement, warnings from this run)
+  (WriteVerificationReport)
+
   (princ "\n==================================================")
   (princ "\nAutomation complete.")
   (princ "\nType 'LAYOUTSSETUP' or 'MAIN' at any time to rerun.")
@@ -1501,7 +2122,7 @@
 )
 
 (defun c:RL ()
-  (load "C:/Users/IL010599/OneDrive - Illumine Industries Private Limited/00/PROJECTS/bricscad-autolisp-workspace-main/bricscad-autolisp-workspace-main/generate_sheets.lsp")
+  (load "C:/Users/janan/OneDrive/Desktop/00/25-07-2026/bricscad-autolisp-workspace-main/bricscad-autolisp-workspace-main/generate_sheets.lsp")
   (princ "\n[SUCCESS] LISP code reloaded from disk.")
   (princ)
 )

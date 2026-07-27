@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BricsCAD AutoLISP Workspace - Local Preview</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    body { background-color: #0a0a0c; color: #cbd5e1; font-family: ui-sans-serif, system-ui, sans-serif; }
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0a0a0c; }
+    ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #334155; }
+  </style>
+</head>
+<body class="h-screen overflow-hidden">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect } = React;
+
+    const DEFAULT_LAYOUTS = [
+      { name: "G-01", title: "COVER SHEET & GENERAL NOTES", scale: "1:1" },
+      { name: "G-02", title: "SITE PLAN & LOCATION MAP", scale: "1\" = 20'" },
+      { name: "A-01", title: "EQUIPMENT LAYOUT PLAN", scale: "1/4\" = 1'-0\"" },
+      { name: "E-01", title: "SINGLE LINE DIAGRAM (SLD)", scale: "N.T.S." },
+      { name: "E-02", title: "THREE LINE DIAGRAM", scale: "N.T.S." },
+      { name: "E-03", title: "CONDUIT & CABLE SCHEDULE", scale: "N.T.S." },
+      { name: "SS", title: "STRUCTURAL PLAN & DETAILS", scale: "1/4\" = 1'-0\"" }
+    ];
+
+    function App() {
+      const [layouts, setLayouts] = useState(DEFAULT_LAYOUTS);
+      const [activeTab, setActiveTab] = useState("G-01");
+      const [activeWorkspaceTab, setActiveWorkspaceTab] = useState("sequence");
+      const [userMode, setUserMode] = useState("user");
+      const [newLayoutName, setNewLayoutName] = useState("");
+      const [copied, setCopied] = useState(false);
+
+      const generatedLisp = `;========================================================================\n; BricsCAD AutoLISP Workspace - Generated Code\n;========================================================================\n(defun c:GENERATE_SHEETS ()\n  (princ "\\nStarting Automated Layout Setup...")\n  (foreach layout '(${layouts.map(l => `"${l.name}"`).join(" ")})\n    (command "._LAYOUT" "_Set" layout)\n  )\n  (princ "\\nLayout Sequence Completed Successfully!")\n  (princ)\n)`;
+
+      const handleAddLayout = (e) => {
+        e.preventDefault();
+        if (!newLayoutName.trim()) return;
+        const name = newLayoutName.trim().toUpperCase();
+        setLayouts([...layouts, { name, title: `${name} PLAN`, scale: "1:1" }]);
+        setNewLayoutName("");
+      };
+
+      const handleRemoveLayout = (idx) => {
+        const updated = [...layouts];
+        updated.splice(idx, 1);
+        setLayouts(updated);
+      };
+
+      const handleCopyCode = () => {
+        navigator.clipboard.writeText(generatedLisp);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      };
+
+      return (
+        <div className="h-screen flex flex-col bg-[#0a0a0c]">
+          {/* Header */}
+          <header className="flex items-center justify-between border-b border-slate-800 p-4 px-6 bg-[#0a0a0c]">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 bg-gradient-to-tr from-sky-600 to-indigo-600 rounded flex items-center justify-center font-bold text-white text-xl shadow-lg shadow-sky-500/15">
+                B
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h1 className="text-lg font-semibold text-white tracking-tight">BricsCAD Automation Engine</h1>
+                  <span className="text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2 py-0.5 rounded font-mono font-medium">Python Server Mode</span>
+                </div>
+                <p className="text-[10px] text-slate-500 uppercase tracking-widest font-mono">Layout Preparation & AutoLISP Controller</p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <div className="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800 font-mono text-xs">
+                <button
+                  onClick={() => setUserMode("user")}
+                  className={`px-3 py-1.5 rounded-lg font-bold transition-all ${userMode === "user" ? "bg-emerald-600 text-white" : "text-slate-400"}`}
+                >
+                  User Interface
+                </button>
+                <button
+                  onClick={() => setUserMode("template_manager")}
+                  className={`px-3 py-1.5 rounded-lg font-bold transition-all ${userMode === "template_manager" ? "bg-sky-600 text-white" : "text-slate-400"}`}
+                >
+                  Template Manager
+                </button>
+              </div>
+            </div>
+          </header>
+
+          {/* Main Layout */}
+          <main className="flex-1 p-6 flex gap-6 overflow-hidden">
+            {/* Left Panel */}
+            <div className="flex-1 bg-[#111114] border border-slate-800/80 rounded-xl flex flex-col overflow-hidden shadow-xl">
+              {/* Tab Selector */}
+              <div className="flex border-b border-slate-800 bg-slate-950/45 p-1.5 gap-1.5">
+                <button
+                  onClick={() => setActiveWorkspaceTab("sequence")}
+                  className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono transition-all ${activeWorkspaceTab === "sequence" ? "bg-sky-950/40 text-sky-400 border border-sky-500/25" : "text-slate-500 hover:text-slate-350"}`}
+                >
+                  LAYOUT STACK
+                </button>
+                <button
+                  onClick={() => setActiveWorkspaceTab("lisp")}
+                  className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono transition-all ${activeWorkspaceTab === "lisp" ? "bg-indigo-950/40 text-indigo-400 border border-indigo-500/25" : "text-slate-500 hover:text-slate-350"}`}
+                >
+                  AUTOLISP CODE
+                </button>
+              </div>
+
+              {activeWorkspaceTab === "sequence" ? (
+                <div className="flex flex-col flex-1 p-4 overflow-hidden">
+                  <form onSubmit={handleAddLayout} className="flex gap-2 mb-4">
+                    <input
+                      type="text"
+                      placeholder="Add layout (e.g. A-02, E-04)"
+                      value={newLayoutName}
+                      onChange={(e) => setNewLayoutName(e.target.value)}
+                      className="flex-1 bg-slate-900 border border-slate-800 rounded px-3 py-2 text-xs text-white uppercase font-mono focus:outline-none focus:border-sky-500"
+                    />
+                    <button type="submit" className="bg-sky-600 hover:bg-sky-500 text-white font-bold px-4 py-2 rounded text-xs">
+                      + Add
+                    </button>
+                  </form>
+
+                  <div className="flex-1 overflow-auto">
+                    <table className="w-full text-left text-xs font-mono">
+                      <thead>
+                        <tr className="border-b border-slate-800 text-slate-500">
+                          <th className="py-2 px-3">Order</th>
+                          <th className="py-2 px-3">Layout Name</th>
+                          <th className="py-2 px-3">Title</th>
+                          <th className="py-2 px-3">Scale</th>
+                          <th className="py-2 px-3 text-center">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {layouts.map((l, i) => (
+                          <tr key={i} className="border-b border-slate-900 hover:bg-slate-900/50">
+                            <td className="py-2.5 px-3 text-slate-500">TAB {String(i + 1).padStart(2, '0')}</td>
+                            <td className="py-2.5 px-3 font-bold text-sky-400">{l.name}</td>
+                            <td className="py-2.5 px-3 text-slate-300">{l.title}</td>
+                            <td className="py-2.5 px-3 text-slate-400">{l.scale}</td>
+                            <td className="py-2.5 px-3 text-center">
+                              <button onClick={() => handleRemoveLayout(i)} className="text-red-400 hover:text-red-300 font-bold">✕</button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex-1 flex flex-col p-4 bg-[#0d0d10] font-mono text-xs overflow-hidden">
+                  <div className="flex justify-between items-center mb-3">
+                    <span className="text-slate-400">generate_sheets.lsp</span>
+                    <button onClick={handleCopyCode} className="bg-slate-800 hover:bg-slate-700 text-sky-400 px-3 py-1.5 rounded border border-slate-700 text-xs">
+                      {copied ? "✓ Copied!" : "Copy Code"}
+                    </button>
+                  </div>
+                  <pre className="flex-1 bg-[#050507] p-4 rounded border border-slate-800/80 text-emerald-400 overflow-auto whitespace-pre">
+                    {generatedLisp}
+                  </pre>
+                </div>
+              )}
+            </div>
+          </main>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
