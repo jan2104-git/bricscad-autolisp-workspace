@@ -6,3 +6,13 @@ coverage/
 *.log
 .env*
 !.env.example
+.claude/
+
+# BricsCAD / AutoCAD drawing files (may contain project/client data)
+*.dwg
+*.dwl
+*.dwl2
+*.bak
+*.tmp
+*.dwg.bak
+plan.*
