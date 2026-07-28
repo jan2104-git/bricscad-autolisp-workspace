@@ -1,6 +1,29 @@
+import { getActiveNotesLines } from "../components/NotesEditor";
+import { SavedCalculation, SavedOcpdCalculation, SavedVoltageDropRow, SavedPanel } from "../types/nec";
+import { buildSldTree, layoutSldTree, SldPositionedNode } from "./sldTopology";
+import { resolveCircuitVA } from "./necCalculator";
+
 export interface ProjectScopeItem {
   scope: string;
   details: string;
+}
+
+// Real block name + insertion scale factor as saved in the firm's BricsCAD template — used
+// when generating LISP that inserts SLD symbols by name. A block inserted directly into paper
+// space has no viewport to "zoom" it into place, so scale is a plain multiplier tuned once per
+// symbol until it reads correctly on the sheet — same lever InsertBlockAt already uses for the
+// title block. sld*Type fields (below, on ProjectInfo) remain the dynamic Visibility/Type
+// property VALUE applied to whichever block is inserted for that kind.
+export interface SldBlockMappingEntry {
+  blockName?: string;
+  scale?: number;
+}
+export interface SldBlockMapping {
+  transformer?: SldBlockMappingEntry;
+  meter?: SldBlockMappingEntry;
+  panel?: SldBlockMappingEntry;
+  evseCharger?: SldBlockMappingEntry;
+  genericLoad?: SldBlockMappingEntry;
 }
 
 export interface ProjectInfo {
@@ -19,28 +42,92 @@ export interface ProjectInfo {
   manufacturer?: string;
   sldTransformerType?: string;
   sldMeterType?: string;
+  transformerStatus?: "New" | "Existing";
+  transformerRating?: string; // e.g. "1000 KVA"
+  transformerPhase?: "1PH" | "3PH";
+  transformerVoltage?: string; // e.g. "480/277V"
+  meterStatus?: "New" | "Existing";
+  meterRating?: string; // e.g. "800A"
+  meterPhase?: "1PH" | "3PH";
+  meterVoltage?: string;
   sldPanelType?: string;
   sldChargerType?: string;
+  sldBlockMapping?: SldBlockMapping; // Real template block names + scale per SLD symbol kind — see SldBlockMapping
+  sldBlockLibraryPath?: string; // Shared block-library .dwg file path — blocks missing from the active drawing are auto-imported from here (local or network/UNC path), so projects don't need to start from a hand-maintained master template
+  codeStandard?: string;
+  necYear?: 2014 | 2017 | 2020 | 2023; // Only relevant when codeStandard === "NEC"
+  maxAmbientTemp?: number; // Design ambient temperature (°C) — sourced by wire sizing instead of a per-tag field
+  cecYear?: 2016 | 2019 | 2022 | 2025; // California Electrical Code year — G-01 Applicable Codes block, when codeStandard === "CEC"
+  cbcYear?: 2016 | 2019 | 2022 | 2025; // California Building Code year — G-01 Applicable Codes block, when codeStandard === "CEC"
+  cfcYear?: 2016 | 2019 | 2022 | 2025; // California Fire Code year — G-01 Applicable Codes block, when codeStandard === "CEC"
+  ibcYear?: 2015 | 2018 | 2021 | 2024; // International Building Code year — G-01 Applicable Codes block, when codeStandard === "NEC"
+  ifcYear?: 2015 | 2018 | 2021 | 2024; // International Fire Code year — G-01 Applicable Codes block, when codeStandard === "NEC"
+  adaRequired?: "Yes" | "No"; // Whether the project must meet ADA accessibility requirements — set in Template Details
+  numEvcs?: string;
+  evcsMfgModel?: string;
+  evcsMounting?: string;
+  pedestalQty?: string;
+  bollardQty?: string;
+  signageQty?: string;
+  numAccessibleEvcs?: string;
+  asce?: string;
+  windSpeed?: string;
+  snowLoad?: string;
+  windExposureCat?: string;
+  riskCategory?: string;
+  projectScopeHidden?: string[]; // Field keys hidden from the Project Scope of Work block/preview
+  notesLibrary?: string[]; // Predefined note points, managed centrally in Template Manager > Notes Library
+
+  // E-03 OCPD Load Calculations — authoritative source is the Input Tab's General Inputs;
+  // the E-03 sheet's OCPD tab reads/writes these same fields rather than keeping local state.
+  ocpdDistPanelInputMode?: 'Power' | 'Current';
+  ocpdDistPanelPowerVa?: number;
+  ocpdDistPanelCurrentA?: number;
+  ocpdDistPanelNumChargers?: number;
+  ocpdDistPanelVoltage?: number;
+  ocpdChargerInputMode?: 'Power' | 'Current';
+  ocpdChargerPowerVa?: number;
+  ocpdChargerCurrentA?: number;
+  ocpdChargerVoltage?: number;
+
+  // Template Block (Template Manager) — Client Logo / Revision History / Company Information are
+  // edited directly in Template Manager (not per-field Input Tab data); the rest are edited in
+  // Input Tab > General Inputs and merely previewed in Template Manager.
+  minAmbientTemp?: number; // Site design minimum ambient temperature (°C) — pairs with maxAmbientTemp
+  projectNum?: string;
+  apn?: string; // Assessor's Parcel Number
+  designerName?: string;
+  reviewerName?: string;
+  revType?: string; // e.g. "Issued for Permit", "Revision 1"
+  clientLogoImage?: string; // Data URI
+  companyInfoText?: string;
+  revisionHistory?: { id: string; rev: string; date: string; description: string; by: string }[];
+  templateBlockOrder?: string[]; // Display order of the Template Block sub-nav categories (right-click a category to reorder)
+  templateBlockCoords?: Record<string, { x: number; y: number }>; // Per-category sheet placement coordinates
 }
 
-export const DEFAULT_PROJECT_SCOPE: ProjectScopeItem[] = [
-  { scope: "INSTALLATION TYPE", details: "LEVEL 2 DUAL-PORT EVSE" },
-  { scope: "TOTAL PROPOSED STATIONS", details: "2 CHARGING PORTS TOTAL" },
-  { scope: "MOUNTING METHOD", details: "BOLLARD / PEDESTAL MOUNT" },
-  { scope: "POWER DISTRIBUTION", details: "NEW 40A DEDICATED BRANCH CIRCUITS" },
-  { scope: "CONDUIT RUN", details: "1 INCH SCH 40 PVC UNDERGROUND" },
-  { scope: "TRENCH LENGTH", details: "APPROXIMATELY 45 FEET" },
-  { scope: "UTILITY CONNECTION", details: "RE-USE MAIN SWITCHBOARD MSB-1" },
-  { scope: "ADA ACCESSIBILITY", details: "1 DESIGNATED ACCESSIBLE VAN SPACE" },
-  { scope: "PROTECTION", details: "4-INCH CONCRETE-FILLED STEEL BOLLARDS" },
-  { scope: "STRIPING & SIGNAGE", details: "GREEN STALL PAINT & MUTCD R82S SIGN" }
-];
+export const DEFAULT_PROJECT_SCOPE: ProjectScopeItem[] = [];
+
+export interface CustomTableProps {
+  numRows: number;
+  numCols: number;
+  colWidths: number[];
+  headers: string[];
+  rowsData?: string[][];
+}
 
 export interface BlockConfig {
   name: string;
   x: number;
   y: number;
   scale: number;
+  textContent?: string;
+  visible?: boolean;
+  locked?: boolean;
+  isCustomTable?: boolean;
+  customTableProps?: CustomTableProps;
+  imageData?: string; // Data URI — G-01 Location Map / Vicinity Map reference image
+  leaderText?: string; // MLeader + MText label content, e.g. "SITE LOCATION"
 }
 
 export interface LayoutConfig {
@@ -51,8 +138,53 @@ export interface LayoutConfig {
   blocks?: BlockConfig[];
   conduitTableData?: string[][];
   wireCalculationText?: string;
-  calculations?: any;
+  ocpdCalculationText?: string;
+  ocpdCalculations?: SavedOcpdCalculation[]; // Tag-based, like Wire Sizing — one per EV Charger / Panel Breaker
+  calculations?: SavedCalculation[];
+  voltageDropRows?: SavedVoltageDropRow[]; // E-03.x — one row per SLD branch (source -> termination equipment)
+  loadSchedulePanel?: SavedPanel; // E-03.x — one panel schedule per sheet; circuits may feed other sheets' panels
+  generalNotesColumns?: GeneralNotesColumn[]; // G-02 — 3-column general notes/tables layout
 }
+
+export interface GeneralNotesSection {
+  id: string;
+  title: string;
+  textContentCec?: string; // Plain MTEXT shown/edited when Template Details' Code Reference = CEC
+  textContentNec?: string; // Plain MTEXT shown/edited when Code Reference = NEC (default)
+  condition?: "ada"; // Only rendered/populated when this condition is met (currently just ADA required)
+}
+
+export interface GeneralNotesColumn {
+  id: string;
+  sections: GeneralNotesSection[];
+}
+
+export const DEFAULT_G02_COLUMNS: GeneralNotesColumn[] = [
+  {
+    id: "col-1",
+    sections: [
+      { id: "sec-general-notes", title: "GENERAL NOTES", textContentCec: "", textContentNec: "" },
+      { id: "sec-equipment", title: "EQUIPMENT", textContentCec: "", textContentNec: "" },
+      { id: "sec-wiring", title: "WIRING AND WIRING METHODS", textContentCec: "", textContentNec: "" },
+      { id: "sec-grounding", title: "GROUNDING", textContentCec: "", textContentNec: "" },
+      { id: "sec-contractor", title: "CONTRACTOR PROCEDURAL NOTES", textContentCec: "", textContentNec: "" },
+    ]
+  },
+  {
+    id: "col-2",
+    sections: [
+      { id: "sec-abbrev", title: "ELECTRICAL ABBREVIATIONS", textContentCec: "", textContentNec: "" },
+      { id: "sec-conductor-table", title: "GENERAL CONDUCTOR TABLE", textContentCec: "", textContentNec: "" },
+      { id: "sec-legends", title: "LEGENDS", textContentCec: "", textContentNec: "" },
+    ]
+  },
+  {
+    id: "col-3",
+    sections: [
+      { id: "sec-evc-notes", title: "ELECTRICAL VEHICLE CHARGING NOTES", textContentCec: "", textContentNec: "", condition: "ada" },
+    ]
+  }
+];
 
 export const BLOCK_COORDINATE_MAPS: Record<string, Array<{ name: string; x: number; y: number; scale: number; w?: number; h?: number }>> = {
   "G-01": [
@@ -97,6 +229,8 @@ export const BLOCK_COORDINATE_MAPS: Record<string, Array<{ name: string; x: numb
     { name: "WIRE CALCULATION", x: 0.5, y: 7.7, scale: 1.0 }
   ],
   "E-03.1": [
+    { name: "LOAD CALCULATIONS SCHEDULE (Table)", x: 0.625, y: 19.5, scale: 1.0 },
+    { name: "VOLTAGE DROP CALCULATIONS SCHEDULE (Table)", x: 14.5, y: 19.5, scale: 1.0 },
     { name: "Ref point", x: 0.3541, y: 0.2847, scale: 1.0 },
     { name: "Ref point", x: 0.3541, y: -0.048, scale: 1.0 },
     { name: "Ref point", x: 0.3541, y: 23.6525, scale: 1.0 },
@@ -122,7 +256,8 @@ export const DEFAULT_LAYOUTS_CONFIG: LayoutConfig[] = [
     title: "COVER SHEET", 
     scale: "1:1",
     blocks: [
-      { name: "TITLE BLOCK", x: 5.875, y: 23.625, scale: 1.0 },
+      { name: "RIGHT SIDE TITLE BLOCK (Table)", x: 32.125, y: 23.625, scale: 1.0, visible: true, locked: true },
+      { name: "TITLE BLOCK (Table)", x: 5.875, y: 23.625, scale: 1.0, visible: true },
       { name: "SHEET CATALOG", x: 0.375, y: 21.125, scale: 1.0 },
       { name: "LOCATION MAP", x: 5.875, y: 21.125, scale: 1.0 },
       { name: "GENERAL NOTES", x: 5.875, y: 10.125, scale: 1.0 },
@@ -133,23 +268,45 @@ export const DEFAULT_LAYOUTS_CONFIG: LayoutConfig[] = [
       { name: "VICINITY MAP", x: 25.0625, y: 6.6875, scale: 1.0 }
     ]
   },
-  { 
-    name: "G-02", 
-    title: "GENERAL NOTES", 
+  {
+    name: "G-02",
+    title: "GENERAL NOTES",
     scale: "1:1",
-    blocks: []
+    blocks: [
+      { name: "RIGHT SIDE TITLE BLOCK (Table)", x: 32.125, y: 23.625, scale: 1.0, visible: true, locked: true },
+      { name: "GENERAL NOTES (MText)", x: 0.625, y: 23.0, scale: 1.0, visible: true },
+      { name: "EQUIPMENT (MText)", x: 0.625, y: 18.4, scale: 1.0, visible: true },
+      { name: "WIRING AND WIRING METHODS (MText)", x: 0.625, y: 13.8, scale: 1.0, visible: true },
+      { name: "GROUNDING (MText)", x: 0.625, y: 9.2, scale: 1.0, visible: true },
+      { name: "CONTRACTOR PROCEDURAL NOTES (MText)", x: 0.625, y: 4.6, scale: 1.0, visible: true },
+      { name: "ELECTRICAL ABBREVIATIONS (MText)", x: 11.125, y: 23.0, scale: 1.0, visible: true },
+      { name: "GENERAL CONDUCTOR TABLE (Table)", x: 11.125, y: 15.33, scale: 1.0, visible: true },
+      { name: "LEGENDS (MText)", x: 11.125, y: 7.67, scale: 1.0, visible: true },
+      { name: "ELECTRICAL VEHICLE CHARGING NOTES (MText)", x: 21.625, y: 23.0, scale: 1.0, visible: true }
+    ]
   },
   { 
     name: "A-01", 
     title: "SITE PLAN", 
     scale: "1/4\" = 1'-0\"",
-    blocks: []
+    blocks: [
+      { name: "RIGHT SIDE TITLE BLOCK (Table)", x: 32.125, y: 23.625, scale: 1.0, visible: true, locked: true }
+    ]
   },
   { 
     name: "E-01", 
     title: "ENLARGED SITE PLAN", 
     scale: "N.T.S.",
     blocks: [
+      { name: "RIGHT SIDE TITLE BLOCK (Table)", x: 32.125, y: 23.625, scale: 1.0, visible: true, locked: true },
+      { 
+        name: "NOTES (MText)", 
+        textContent: "", 
+        x: 5.65, 
+        y: 11.96, 
+        scale: 1.0, 
+        visible: true 
+      },
       { name: "Ref point", x: 5.65, y: 0.2847, scale: 1.0 },
       { name: "Ref point", x: 0.3541, y: 23.6525, scale: 1.0 },
       { name: "NA2", x: 31.4319, y: 0.8653, scale: 0.52 },
@@ -167,6 +324,7 @@ export const DEFAULT_LAYOUTS_CONFIG: LayoutConfig[] = [
     title: "MOUNTING DETAILS", 
     scale: "1/2\" = 1'-0\"",
     blocks: [
+      { name: "RIGHT SIDE TITLE BLOCK (Table)", x: 32.125, y: 23.625, scale: 1.0, visible: true, locked: true },
       { name: "bollard elevation", x: 2.4797, y: 15.039, scale: 1.0 },
       { name: "reach range and bollard", x: 0.0, y: 0.0, scale: 1.0 },
       { name: "pick point", x: 18.6352, y: 16.7159, scale: 1.0 },
@@ -179,30 +337,84 @@ export const DEFAULT_LAYOUTS_CONFIG: LayoutConfig[] = [
   },
   { 
     name: "E-03", 
-    title: "ELECTRICAL DAIGRAM AND CALCULATIONS", 
+    title: "ELECTRICAL DIAGRAM AND CALCULATIONS", 
     scale: "N.T.S.",
     blocks: [
-      { name: "Calculation_2023", x: 0.0, y: 0.0, scale: 1.0 },
-      { name: "Calculation_2020", x: 0.0, y: 0.0, scale: 1.0 },
-      { name: "calculation_2017", x: 0.0, y: 0.0, scale: 1.0 },
-      { name: "CONDUIT TABLE", x: 10.22, y: 7.7138, scale: 1.0 },
-      { name: "WIRE CALCULATION", x: 0.5, y: 7.7, scale: 1.0 }
-    ],
-    conduitTableData: [
-      ["C-01", "3/4\" EMT", "MSB-1", "EVSE-1", "3#8 THHN + 1#10 GND", "22% FILL"],
-      ["C-02", "3/4\" EMT", "MSB-1", "EVSE-2", "3#8 THHN + 1#10 GND", "22% FILL"],
-      ["-", "-", "-", "-", "-", "-"],
-      ["-", "-", "-", "-", "-", "-"],
-      ["-", "-", "-", "-", "-", "-"],
-      ["-", "-", "-", "-", "-", "-"]
-    ],
-    wireCalculationText: `{\\fVerdana|b1|i0|c0|p34;\\LWIRE BEND & VOLTAGE DROP CALCULATIONS\\l}\n\n\\P{\\fVerdana|b1|i0|c0|p34;1. VOLTAGE DROP FORMULA:}\n   V_drop = (2 * K * I * L) / CMIL  (Single-Phase)\n   V_drop = (1.732 * K * I * L) / CMIL  (Three-Phase)\n   Where: K = 12.9 (Copper), I = Load Amperes, L = Length in Feet, CMIL = Conductor Circular Mils\n\n\\P{\\fVerdana|b1|i0|c0|p34;2. MAXIMUM VOLTAGE DROP LIMITS:}\n   Feeder circuit: Max 3% voltage drop allowed.\n   Branch circuit: Max 3% voltage drop allowed.\n   Total system (Feeder + Branch): Max 5% voltage drop per NEC 210.19(A) FPN No. 4.\n\n\\P{\\fVerdana|b1|i0|c0|p34;3. CONDUIT FILL SCHEDULE (40% MAX FILL PER NEC CHAPTER 9, TABLE 1):}\n   - Run 1 (EVSE-1): 3#8 AWG THHN + 1#10 AWG Ground in 3/4\" EMT Conduit (22% Fill - PASS)\n   - Run 2 (EVSE-2): 3#8 AWG THHN + 1#10 AWG Ground in 3/4\" EMT Conduit (22% Fill - PASS)\n\n\\P{\\fVerdana|b1|i0|c0|p34;4. GROUNDING & BONDING:}\n   All grounding conductors shall be sized per NEC Table 250.122 based on the rating of the overcurrent device.`
+      { name: "RIGHT SIDE TITLE BLOCK (Table)", x: 32.125, y: 23.625, scale: 1.0, visible: true, locked: true },
+      { name: "Sheet Title (MText)", textContent: "ELECTRICAL DIAGRAM AND CALCULATIONS", x: 0.625, y: 23.1875, scale: 1.0, visible: true },
+      { 
+        name: "NOTES (MText)", 
+        textContent: "1. SCOPE OF WORK SHALL COMPLY WITH THE 2025 CEC ART. 625 – ELECTRIC VEHICLE POWER TRANSFER SYSTEM.\n2. ALL EQUIPMENT AND TERMINALS MUST BE MINIMUM 75°C RATED.\n3. THE INSTALLATION OF TWO 600-AMPERE EV DISTRIBUTION PANEL BREAKERS MEETS THE COMPLIANCE REQUIREMENTS SPECIFIED IN CEC SECTION 625.43.\n4. LOAD MANAGEMENT (SOFTWARE BASED) FOR EV CHARGER WILL LIMIT TOTAL CURRENT ON EACH PHASE TO NOT EXCEED 960A CONTINUOUS (1200A PANEL/OCPD RATING) ON THE EVCS DISTRIBUTION PANEL.", 
+        x: 0.625, 
+        y: 22.500, 
+        scale: 1.0, 
+        visible: true 
+      },
+      {
+        name: "ELECTRICAL WIRE CALCULATIONS (MText)",
+        textContent: "ELECTRICAL CALCULATIONS:\n\nWIRE SIZING (TAG 1) (Al):\nNO OF PARALLEL FEEDER: 4\nMAX AC OUTPUT CURRENT = MAX AC INPUT CURRENT/PARALLEL FEEDER = 1200A/4 = 300A\nADJUSTED CONDUCTOR AMPACITY = (HIGH TEMP) [PER TABLE 310.15(B)(1)(1)] X (CONDUIT FILL)\n[PER TABLE 310.15(C)(1)] X (CONDUCTOR AMPACITY) [PER TABLE 310.16] = 0.91 X 1 X 350A = 318.5A\nTERMINAL RATING, [PER CEC 110.14(C)] - 500 KCMIL, 75°C RATED = 310A\n310A > 300A, SO THE TERMINAL RATING GOVERNS THE CONDUCTOR SIZING\nALSO, 318.5A > 300A, AND 500 KCMIL IS SUFFICIENT\n\nWIRE SIZING (TAG 2) (Cu):\nNO OF PARALLEL FEEDERS: 2\nMAX AC OUTPUT CURRENT = MAX AC INPUT CURRENT/PARALLEL FEEDERS = 599.92A/2 = 299.96A\nADJUSTED CONDUCTOR AMPACITY = (HIGH TEMP) [PER TABLE 310.15(B)(1)(1)] X (CONDUIT FILL)\n[PER TABLE 310.15(C)(1)] X (CONDUCTOR AMPACITY) [PER TABLE 310.16] = 0.91 X 1 X 350A = 318.5A\nTERMINAL RATING, [PER CEC 110.14(C)] - 350 KCMIL, 75°C RATED = 310A\n310A > 299.96A, SO THE TERMINAL RATING GOVERNS THE CONDUCTOR SIZING\nALSO, 318.5A > 299.96A, AND 350 KCMIL IS SUFFICIENT",
+        x: 0.625,
+        y: 7.500,
+        scale: 1.0,
+        visible: true
+      },
+      {
+        name: "CONDUIT SCHEDULE (Table)",
+        x: 10.625,
+        y: 7.0,
+        scale: 1.0,
+        visible: true,
+        isCustomTable: true,
+        customTableProps: {
+          numRows: 5,
+          numCols: 6,
+          colWidths: [1.5, 1.8, 1.8, 2.2, 2.2, 1.7],
+          headers: ["TAG ID", "PARALLEL RUNS", "CONDUIT SIZE", "CONDUCTOR", "NEUTRAL", "GROUND"]
+        }
+      },
+      {
+        name: "OCPD CALCULATION (MText)",
+        x: 22.0,
+        y: 7.5,
+        scale: 1.0,
+        visible: true
+      }
+    ]
   },
-  { 
-    name: "E-03.1", 
-    title: "VOLTAGE DROP AND CALCULATIONS", 
+  {
+    name: "E-03.1",
+    title: "LOAD SCHEDULE AND VOLTAGE DROP CALCULATIONS",
     scale: "N.T.S.",
     blocks: [
+      { name: "RIGHT SIDE TITLE BLOCK (Table)", x: 32.125, y: 23.625, scale: 1.0, visible: true, locked: true },
+      { 
+        name: "LOAD CALCULATIONS SCHEDULE (Table)", 
+        x: 0.625, 
+        y: 19.5, 
+        scale: 1.0, 
+        visible: true, 
+        isCustomTable: true, 
+        customTableProps: { 
+          numRows: 5, 
+          numCols: 6, 
+          colWidths: [1.8, 1.8, 1.6, 1.8, 1.8, 1.6], 
+          headers: ["LOAD TAG / DESC", "CONNECTED (kVA)", "DEMAND FACTOR", "DEMAND LOAD (kVA)", "VOLTAGE / PHASE", "OCPD RATING"] 
+        } 
+      },
+      { 
+        name: "VOLTAGE DROP CALCULATIONS SCHEDULE (Table)", 
+        x: 14.5, 
+        y: 19.5, 
+        scale: 1.0, 
+        visible: true, 
+        isCustomTable: true, 
+        customTableProps: { 
+          numRows: 5, 
+          numCols: 6, 
+          colWidths: [1.6, 1.8, 1.6, 2.2, 1.6, 1.6], 
+          headers: ["CIRCUIT TAG", "CIRCUIT LENGTH", "LOAD CURRENT", "CONDUCTOR SIZE & MAT", "VOLTAGE DROP (V)", "VOLTAGE DROP (%)"] 
+        } 
+      },
       { name: "Ref point", x: 0.3541, y: 0.2847, scale: 1.0 },
       { name: "Ref point", x: 0.3541, y: -0.048, scale: 1.0 },
       { name: "Ref point", x: 0.3541, y: 23.6525, scale: 1.0 },
@@ -214,6 +426,7 @@ export const DEFAULT_LAYOUTS_CONFIG: LayoutConfig[] = [
     title: "SPEC SHEETS", 
     scale: "1/4\" = 1'-0\"",
     blocks: [
+      { name: "RIGHT SIDE TITLE BLOCK (Table)", x: 32.125, y: 23.625, scale: 1.0, visible: true, locked: true },
       { name: "Ref point", x: 0.3541, y: 0.2847, scale: 1.0 },
       { name: "Ref point", x: 0.3541, y: 23.6525, scale: 1.0 },
       { name: "Ref point", x: 0.3541, y: 0.2847, scale: 1.0 },
@@ -221,6 +434,75 @@ export const DEFAULT_LAYOUTS_CONFIG: LayoutConfig[] = [
     ]
   }
 ];
+
+// Builds the real row data for the LOAD CALCULATIONS SCHEDULE table (E-03.x) from the same
+// panel/circuit data the Load Schedule tab and SLD diagram already use — one row per circuit,
+// matching that table's headers: LOAD TAG/DESC, CONNECTED (kVA), DEMAND FACTOR, DEMAND LOAD
+// (kVA), VOLTAGE/PHASE, OCPD RATING.
+export function buildLoadScheduleRows(panel: SavedPanel, allPanels: SavedPanel[]): string[][] {
+  const voltageLabel = `${panel.header.voltageLL || "-"}/${panel.header.voltageLN || "-"}V`;
+  const factor = panel.header.continuousFactor ?? 1.25;
+  return panel.circuits.map(c => {
+    if (c.isSpace) {
+      return [c.name || "SPACE", "-", "-", "-", `${voltageLabel} / ${c.phase}`, "-"];
+    }
+    const connectedVA = resolveCircuitVA(c, allPanels, new Set([panel.id]));
+    const demandVA = connectedVA * factor;
+    return [
+      c.name || "-",
+      (connectedVA / 1000).toFixed(2),
+      factor.toFixed(2),
+      (demandVA / 1000).toFixed(2),
+      `${voltageLabel} / ${c.phase}`,
+      c.ocpdRatingAmps ? `${c.ocpdRatingAmps}A/${c.poles || 1}P` : "-"
+    ];
+  });
+}
+
+// Builds the real row data for the VOLTAGE DROP CALCULATIONS SCHEDULE table (E-03.x) from
+// layout.voltageDropRows, matching that table's headers: CIRCUIT TAG, CIRCUIT LENGTH, LOAD
+// CURRENT, CONDUCTOR SIZE & MAT, VOLTAGE DROP (V), VOLTAGE DROP (%).
+export function buildVoltageDropTableRows(rows: SavedVoltageDropRow[]): string[][] {
+  return rows.map(r => {
+    const i = r.inputs;
+    const vDropVolts = i.voltage !== undefined && i.percentVDrop !== undefined
+      ? ((i.voltage * i.percentVDrop) / 100).toFixed(2)
+      : "-";
+    return [
+      i.tagId || "-",
+      i.maxConductorLengthFt !== undefined ? `${i.maxConductorLengthFt} FT` : "-",
+      i.current !== undefined ? `${i.current} A` : "-",
+      i.conductorSize ? `${i.conductorSize} ${i.material || ""}`.trim() : "-",
+      vDropVolts,
+      i.percentVDrop !== undefined ? `${i.percentVDrop}%` : "-"
+    ];
+  });
+}
+
+// Right Side Title Block sidebar content — shared table shape on every sheet, but each row
+// mixes sheet-specific (name/title) and project-wide (name/address/designer/reviewer/revision)
+// data, so it's composed once per sheet here rather than hardcoded in the AutoLISP function.
+export function buildRightTitleBlockRows(l: LayoutConfig, info: ProjectInfo): string[] {
+  const latestRev = info.revisionHistory && info.revisionHistory.length > 0
+    ? info.revisionHistory[info.revisionHistory.length - 1]
+    : undefined;
+  const revLine = info.revType || latestRev?.rev
+    ? `REV: ${info.revType || latestRev?.rev}${latestRev?.date ? ` (${latestRev.date})` : ""}`
+    : "REV: -";
+  return [
+    `SHEET: ${l.name} - ${l.title}`,
+    `PROJECT: ${info.projectName || "-"}`,
+    `${info.address || "-"}, ${info.city || "-"}, ${info.state || "-"} ${info.zip || "-"}`,
+    `DESIGNED BY: ${info.designerName || "-"}`,
+    `REVIEWED BY: ${info.reviewerName || "-"}`,
+    revLine,
+    info.companyInfoText || "-"
+  ].map(s => s.toUpperCase());
+}
+
+function lispStringList(items: string[]): string {
+  return "(list " + items.map(s => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`).join(" ") + ")";
+}
 
 function generateInsertLayoutBlocks(layouts: LayoutConfig[], projectInfo?: ProjectInfo): string {
   const info: ProjectInfo = projectInfo || { projectName: "", address: "", city: "", state: "", zip: "" };
@@ -247,37 +529,94 @@ function generateInsertLayoutBlocks(layouts: LayoutConfig[], projectInfo?: Proje
   lisp += `;; FUNCTION: InsertLayoutBlocks\n`;
   lisp += `;; Description: Inserts layout-specific template blocks dynamically.\n`;
   lisp += `;; ==========================================================================\n`;
-  lisp += `(defun InsertLayoutBlocks (layoutName / name y1 y2 y3 y4 h1 h2 h3 y_map h_map y_notes h_notes tbRef scopeTable infoTable labels r label)\n`;
-  lisp += `  (setq name (strcase layoutName))\n`;
-  lisp += `  (cond\n`;
+  lisp += `(defun InsertLayoutBlocks (layoutName / name y1 y2 y3 y4 h1 h2 h3 y_map h_map y_notes h_notes tbRef scopeTable infoTable labels r label)
+  (setq name (strcase layoutName))
+  ;; Universal Sheet Border & Right Title Block Divider Line on ALL Sheets
+  (DrawSheetBorderRect layoutName 0.3750 0.3750 35.6250 23.6250)
+  (DrawVerticalLineAt layoutName 32.1250 0.3750 23.6250)
+  (EraseElementAtCoordinate layoutName 0.3750 23.6250)
+
+  (cond\n`;
   
   layouts.forEach(l => {
     if (l.name === "G-01") {
+      const isBlockVisible = (bName: string) => {
+        const blk = l.blocks?.find(b => b.name.toUpperCase() === bName.toUpperCase());
+        return !blk || blk.visible !== false;
+      };
+
       lisp += `    ((= name "G-01")\n`;
-      lisp += `     (setq tbRef (InsertBlockAt layoutName "TITLE BLOCK" 5.8750 21.1250 1.0000))\n`;
-      lisp += `     (if tbRef\n`;
-      lisp += `       (vl-catch-all-apply 'vla-put-XScaleFactor (list tbRef 0.8264))\n`;
-      lisp += `     )\n`;
-      lisp += `     (InsertSheetCatalogTable layoutName)\n`;
-      lisp += `     (DrawPlaceholderRect layoutName 0.3750 0.3750 5.8750 21.1250)\n`;
+      if (isBlockVisible("RIGHT SIDE TITLE BLOCK (Table)") || isBlockVisible("RIGHT SIDE TITLE BLOCK") || isBlockVisible("RIGHT TITLE BLOCK")) {
+        lisp += `     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 ${lispStringList(buildRightTitleBlockRows(l, info))})\n`;
+      } else {
+        lisp += `     (EraseElementAtCoordinate layoutName 32.1250 23.6250)\n`;
+      }
+
+      const mainTitleBlk = l.blocks?.find(b => b.name.toUpperCase().includes("TITLE BLOCK") && !b.name.toUpperCase().includes("RIGHT"));
+      if (!mainTitleBlk || mainTitleBlk.visible !== false) {
+        const tx = mainTitleBlk ? mainTitleBlk.x : 5.8750;
+        const ty = mainTitleBlk ? mainTitleBlk.y : 23.6250;
+        lisp += `     (setq tbRef (InsertBlockAt layoutName "TITLE BLOCK" ${tx.toFixed(4)} ${ty.toFixed(4)} 1.0000))\n`;
+        lisp += `     (if tbRef\n`;
+        lisp += `       (vl-catch-all-apply 'vla-put-XScaleFactor (list tbRef 0.8264))\n`;
+        lisp += `     )\n`;
+      } else {
+        lisp += `     (EraseElementAtCoordinate layoutName 5.8750 23.6250)\n`;
+        lisp += `     (EraseElementAtCoordinate layoutName 5.8750 21.1250)\n`;
+      }
+      
+      if (isBlockVisible("SHEET CATALOG")) {
+        lisp += `     (InsertSheetCatalogTable layoutName)\n`;
+      } else {
+        lisp += `     (EraseElementAtCoordinate layoutName 0.3750 21.1250)\n`;
+      }
+      lisp += `     (EraseElementAtCoordinate layoutName 0.3750 0.3750)\n`;
       lisp += `     (setq y_map 21.1250)\n`;
-      lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 5.8750 y_map))\n`;
-      lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;LOCATION MAP}" 5.8750 y_map 19.1875 11.0000 2 1 (list 19.1875) nil)\n`;
-      lisp += `     )\n`;
+      if (isBlockVisible("LOCATION MAP")) {
+        lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 5.8750 y_map))\n`;
+        lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;LOCATION MAP}" 5.8750 y_map 19.1875 11.0000 2 1 (list 19.1875) nil)\n`;
+        lisp += `     )\n`;
+      } else {
+        lisp += `     (EraseElementAtCoordinate layoutName 5.8750 y_map)\n`;
+      }
       lisp += `     (setq h_map (GetTableHeightOrFallback layoutName 5.8750 y_map 11.0000))\n`;
       lisp += `     \n`;
       lisp += `     (setq y_notes (- y_map h_map))\n`;
       lisp += `     (setq h_notes (- y_notes 0.3750))\n`;
-      lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 5.8750 y_notes))\n`;
-      lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;GENERAL NOTES}" 5.8750 y_notes 9.59375 h_notes 2 1 (list 9.59375) nil)\n`;
-      lisp += `     )\n`;
-      lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 15.46875 y_notes))\n`;
-      lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;ENGINEERING SCOPE OF WORK}" 15.46875 y_notes 9.59375 h_notes 2 1 (list 9.59375) nil)\n`;
-      lisp += `     )\n`;
+      if (isBlockVisible("GENERAL NOTES")) {
+        const generalNotesBlk = l.blocks?.find(b => b.name.toUpperCase() === "GENERAL NOTES");
+        const generalNotesText = (generalNotesBlk?.textContent || "").toUpperCase().replace(/\r/g, "").replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\\\P");
+        lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 5.8750 y_notes))\n`;
+        lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;GENERAL NOTES}" 5.8750 y_notes 9.59375 h_notes 2 1 (list 9.59375) nil)\n`;
+        lisp += `     )\n`;
+        if (generalNotesText) {
+          lisp += `     (setq infoTable (GetTableAtCoordinate layoutName 5.8750 y_notes))\n`;
+          lisp += `     (if infoTable (vl-catch-all-apply 'vla-SetText (list infoTable 1 0 "${generalNotesText}")))\n`;
+        }
+      } else {
+        lisp += `     (EraseElementAtCoordinate layoutName 5.8750 y_notes)\n`;
+      }
+      if (isBlockVisible("ENGINEERING SCOPE OF WORK")) {
+        const engScopeBlk = l.blocks?.find(b => b.name.toUpperCase() === "ENGINEERING SCOPE OF WORK");
+        const engScopeText = (engScopeBlk?.textContent || "").toUpperCase().replace(/\r/g, "").replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\\\P");
+        lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 15.46875 y_notes))\n`;
+        lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;ENGINEERING SCOPE OF WORK}" 15.46875 y_notes 9.59375 h_notes 2 1 (list 9.59375) nil)\n`;
+        lisp += `     )\n`;
+        if (engScopeText) {
+          lisp += `     (setq infoTable (GetTableAtCoordinate layoutName 15.46875 y_notes))\n`;
+          lisp += `     (if infoTable (vl-catch-all-apply 'vla-SetText (list infoTable 1 0 "${engScopeText}")))\n`;
+        }
+      } else {
+        lisp += `     (EraseElementAtCoordinate layoutName 15.46875 y_notes)\n`;
+      }
       lisp += `     (setq y1 21.1250)\n`;
-      lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 25.0625 y1))\n`;
-      lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;LOCATION INFORMATION}" 25.0625 y1 7.0625 4.5 12 2 (list 2.96875 4.09375) nil)\n`;
-      lisp += `     )\n`;
+      if (isBlockVisible("LOCATION INFORMATION")) {
+        lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 25.0625 y1))\n`;
+        lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;LOCATION INFORMATION}" 25.0625 y1 7.0625 4.5 12 2 (list 2.96875 4.09375) nil)\n`;
+        lisp += `     )\n`;
+      } else {
+        lisp += `     (EraseElementAtCoordinate layoutName 25.0625 y1)\n`;
+      }
       lisp += `     (setq h1 (GetTableHeightOrFallback layoutName 25.0625 y1 4.5))\n`;
       lisp += `     \n`;
       lisp += `     ;; Format LOCATION INFORMATION table (2 columns: Label, Details) with hidden inside gridlines\n`;
@@ -332,15 +671,42 @@ function generateInsertLayoutBlocks(layouts: LayoutConfig[], projectInfo?: Proje
       lisp += `     )\n`;
       lisp += `     \n`;
       lisp += `     (setq y2 (- y1 h1))\n`;
-      lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 25.0625 y2))\n`;
-      lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;APPLICABLE CODES AND COMPLIANCE}" 25.0625 y2 7.0625 5.3750 2 1 (list 7.0625) nil)\n`;
-      lisp += `     )\n`;
+      if (isBlockVisible("APPLICABLE CODES AND COMPLIANCE")) {
+        const isCecCode = info.codeStandard === "CEC";
+        const codeLines = isCecCode
+          ? [
+              `${info.cecYear || 2025} CALIFORNIA ELECTRICAL CODE`,
+              `${info.cbcYear || 2025} CALIFORNIA BUILDING CODE`,
+              `${info.cfcYear || 2025} CALIFORNIA FIRE CODE`,
+            ]
+          : [
+              `${info.necYear || 2023} NATIONAL ELECTRICAL CODE (NEC)`,
+              `${info.ibcYear || 2021} INTERNATIONAL BUILDING CODE (IBC)`,
+              `${info.ifcYear || 2021} INTERNATIONAL FIRE CODE (IFC)`,
+            ];
+        const codesText = [
+          "NFPA 70E - STANDARD FOR ELECTRICAL SAFETY IN THE WORKFORCE",
+          ...codeLines,
+          "ADDITIONALLY, CONFORM TO ALL LOCAL ORDINANCES AND REQUIREMENTS",
+        ].join("\n").toUpperCase().replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\\\P");
+        lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 25.0625 y2))\n`;
+        lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;APPLICABLE CODES AND COMPLIANCE}" 25.0625 y2 7.0625 5.3750 2 1 (list 7.0625) nil)\n`;
+        lisp += `     )\n`;
+        lisp += `     (setq infoTable (GetTableAtCoordinate layoutName 25.0625 y2))\n`;
+        lisp += `     (if infoTable (vl-catch-all-apply 'vla-SetText (list infoTable 1 0 "${codesText}")))\n`;
+      } else {
+        lisp += `     (EraseElementAtCoordinate layoutName 25.0625 y2)\n`;
+      }
       lisp += `     (setq h2 (GetTableHeightOrFallback layoutName 25.0625 y2 5.3750))\n`;
       lisp += `     \n`;
       lisp += `     (setq y3 (- y2 h2))\n`;
-      lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 25.0625 y3))\n`;
-      lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;PROJECT SCOPE OF WORK}" 25.0625 y3 7.0625 5.6250 ${scopeRowsCount} 2 (list 2.96875 4.09375) (list "{\\\\fArial|b1;PROJECT SCOPE}" "{\\\\fArial|b1;DETAILS}"))\n`;
-      lisp += `     )\n`;
+      if (isBlockVisible("PROJECT SCOPE OF WORK")) {
+        lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 25.0625 y3))\n`;
+        lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;PROJECT SCOPE OF WORK}" 25.0625 y3 7.0625 5.6250 ${scopeRowsCount} 2 (list 2.96875 4.09375) (list "{\\\\fArial|b1;PROJECT SCOPE}" "{\\\\fArial|b1;DETAILS}"))\n`;
+        lisp += `     )\n`;
+      } else {
+        lisp += `     (EraseElementAtCoordinate layoutName 25.0625 y3)\n`;
+      }
       lisp += `     (setq h3 (GetTableHeightOrFallback layoutName 25.0625 y3 5.6250))\n`;
       lisp += `     \n`;
       lisp += `     ;; Populate PROJECT SCOPE OF WORK table dynamic rows\n`;
@@ -372,17 +738,22 @@ function generateInsertLayoutBlocks(layouts: LayoutConfig[], projectInfo?: Proje
       lisp += `     )\n`;
       lisp += `     \n`;
       lisp += `     (setq y4 (- y3 h3))\n`;
-      lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 25.0625 y4))\n`;
-      lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;VICINITY MAP}" 25.0625 y4 7.0625 (- y4 0.3750) 2 1 (list 7.0625) nil)\n`;
-      lisp += `     )\n`;
-      lisp += `     ;; -----------------------------------------------------------------------------------\n`;
-      lisp += `     ;; Insert Template Block\n`;
-      lisp += `     (InsertBlockAt layoutName "TEMPLATE BLOCK" 32.1250 23.6250 1.0000)\n`;
+      if (isBlockVisible("VICINITY MAP")) {
+        lisp += `     (if (not (CustomTableAtCoordinateExists layoutName 25.0625 y4))\n`;
+        lisp += `       (InsertCustomTableAt layoutName "{\\\\fArial|b1;VICINITY MAP}" 25.0625 y4 7.0625 (- y4 0.3750) 2 1 (list 7.0625) nil)\n`;
+        lisp += `     )\n`;
+      } else {
+        lisp += `     (EraseElementAtCoordinate layoutName 25.0625 y4)\n`;
+      }
       lisp += `     ;; -----------------------------------------------------------------------------------\n`;
       lisp += `     ;; MLeader: EVCS Location label in Vicinity Map detail area\n`;
-      lisp += `     (InsertMLeaderAt layoutName 28.5625 3.3125 29.2000 3.9000 "PROPOSED EVCS LOCATION")\n`;
+      {
+        const vicinityMapBlock = l.blocks?.find(b => b.name.toUpperCase().includes("VICINITY MAP"));
+        const leaderText = (vicinityMapBlock?.leaderText || "PROPOSED EVCS LOCATION").toUpperCase().replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+        lisp += `     (InsertMLeaderAt layoutName 28.5625 3.3125 29.2000 3.9000 "${leaderText}")\n`;
+      }
       lisp += `    )\n`;
-    } else if (l.blocks && l.blocks.length > 0) {
+    } else {
       const isSS = l.name === "SS" || /^SS(-?\d+)?$/.test(l.name);
       if (isSS) {
         lisp += `    ((or (= name "${l.name.toUpperCase()}") (= name "SS-01") (= name "SS"))\n`;
@@ -391,8 +762,18 @@ function generateInsertLayoutBlocks(layouts: LayoutConfig[], projectInfo?: Proje
       }
 
       const blockIndexMap: Record<string, number> = {};
+      const blocksList = l.blocks || [];
+      const hasRightTb = blocksList.some(b => b.name.toUpperCase().includes("RIGHT SIDE TITLE BLOCK") || b.name.toUpperCase().includes("RIGHT TITLE BLOCK"));
+      if (!hasRightTb) {
+        lisp += `     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 ${lispStringList(buildRightTitleBlockRows(l, info))})\n`;
+      }
 
-      l.blocks.forEach(b => {
+      blocksList.forEach(b => {
+        if (b.visible === false) {
+          lisp += `     (EraseElementAtCoordinate layoutName ${b.x.toFixed(4)} ${b.y.toFixed(4)})\n`;
+          return;
+        }
+
         const bName = b.name;
         if (blockIndexMap[bName] === undefined) {
           blockIndexMap[bName] = 0;
@@ -415,7 +796,43 @@ function generateInsertLayoutBlocks(layouts: LayoutConfig[], projectInfo?: Proje
           }
         }
 
-        if (bName.toUpperCase() === "SHEET CATALOG") {
+        if (b.isCustomTable && b.customTableProps) {
+          const p = b.customTableProps;
+          const bNameUpper = bName.toUpperCase();
+
+          // Real row data, when a known table has a live data source — makes the table show
+          // actual project data instead of just a title + empty headers.
+          let dataRows: string[][] | undefined;
+          if (bNameUpper.includes("CONDUIT") && l.conduitTableData) {
+            dataRows = l.conduitTableData;
+          } else if (bNameUpper.includes("LOAD") && bNameUpper.includes("SCHEDULE") && l.loadSchedulePanel) {
+            const allPanels = layouts.filter(ll => ll.loadSchedulePanel).map(ll => ll.loadSchedulePanel!);
+            dataRows = buildLoadScheduleRows(l.loadSchedulePanel, allPanels);
+          } else if (bNameUpper.includes("VOLTAGE DROP") && l.voltageDropRows) {
+            dataRows = buildVoltageDropTableRows(l.voltageDropRows);
+          } else if (p.rowsData) {
+            dataRows = p.rowsData;
+          }
+
+          // Total table rows = 1 title + 1 header + data rows — grows/shrinks with real data
+          // instead of staying pinned to the static default row count.
+          const effectiveNumRows = dataRows && dataRows.length > 0 ? 2 + dataRows.length : p.numRows;
+          const colWidthsStr = "(list " + p.colWidths.map(w => w.toFixed(4)).join(" ") + ")";
+          const headersStr = "(list " + p.headers.map(h => `"${h.replace(/"/g, '\\"')}"`).join(" ") + ")";
+          const rowsDataStr = dataRows && dataRows.length > 0
+            ? "(list " + dataRows.map(row =>
+                "(list " + row.map(cell => `"${(cell || "-").replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`).join(" ") + ")"
+              ).join(" ") + ")"
+            : "nil";
+          const titleStr = `{\\\\fArial|b1;${bName.toUpperCase().replace(/"/g, '\\"')}}`;
+          const tableWidth = p.colWidths.reduce((sum, val) => sum + val, 0);
+          const tableHeight = 0.5 + effectiveNumRows * 0.35;
+          lisp += `     (if (not (CustomTableAtCoordinateExists layoutName ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)}))\n`;
+          lisp += `       (InsertCustomTableAt layoutName "${titleStr}" ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)} ${tableWidth.toFixed(4)} ${tableHeight.toFixed(4)} ${effectiveNumRows} ${p.numCols} ${colWidthsStr} ${headersStr} ${rowsDataStr})\n`;
+          lisp += `     )\n`;
+        } else if (bName.toUpperCase().includes("RIGHT SIDE TITLE BLOCK") || bName.toUpperCase().includes("RIGHT TITLE BLOCK")) {
+          lisp += `     (InsertRightSideTitleBlockAt layoutName ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)} ${lispStringList(buildRightTitleBlockRows(l, info))})\n`;
+        } else if (bName.toUpperCase() === "SHEET CATALOG") {
           lisp += `     (InsertSheetCatalogTable layoutName)\n`;
         } else if (bName.toUpperCase() === "CONDUIT TABLE") {
           const dataList = l.conduitTableData || [
@@ -430,8 +847,9 @@ function generateInsertLayoutBlocks(layouts: LayoutConfig[], projectInfo?: Proje
             "(" + row.map(cell => `"${cell.replace(/"/g, '\\"')}"`).join(" ") + ")"
           ).join("\n      ") + ")";
           lisp += `     (InsertConduitTable layoutName (list ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)} 0.0) ${lispDataListStr})\n`;
-        } else if (bName.toUpperCase() === "WIRE CALCULATION") {
-          const calculationText = l.wireCalculationText || `{\\fVerdana|b1|i0|c0|p34;\\LWIRE BEND & VOLTAGE DROP CALCULATIONS\\l}\n\n\\P{\\fVerdana|b1|i0|c0|p34;1. VOLTAGE DROP FORMULA:}\n   V_drop = (2 * K * I * L) / CMIL  (Single-Phase)\n   V_drop = (1.732 * K * I * L) / CMIL  (Three-Phase)\n   Where: K = 12.9 (Copper), I = Load Amperes, L = Length in Feet, CMIL = Conductor Circular Mils\n\n\\P{\\fVerdana|b1|i0|c0|p34;2. MAXIMUM VOLTAGE DROP LIMITS:}\n   Feeder circuit: Max 3% voltage drop allowed.\n   Branch circuit: Max 3% voltage drop allowed.\n   Total system (Feeder + Branch): Max 5% voltage drop per NEC 210.19(A) FPN No. 4.\n\n\\P{\\fVerdana|b1|i0|c0|p34;3. CONDUIT FILL SCHEDULE (40% MAX FILL PER NEC CHAPTER 9, TABLE 1):}\n   - Run 1 (EVSE-1): 3#8 AWG THHN + 1#10 AWG Ground in 3/4" EMT Conduit (22% Fill - PASS)\n   - Run 2 (EVSE-2): 3#8 AWG THHN + 1#10 AWG Ground in 3/4" EMT Conduit (22% Fill - PASS)\n\n\\P{\\fVerdana|b1|i0|c0|p34;4. GROUNDING & BONDING:}\n   All grounding conductors shall be sized per NEC Table 250.122 based on the rating of the overcurrent device.`;
+        } else if (bName.toUpperCase().includes("WIRE")) {
+          const defaultWireText = `{\\fVerdana|b1|i0|c0|p34;\\LELECTRICAL CALCULATIONS:\\l}\n\n{\\fVerdana|b1|i0|c0|p34;\\LWIRE SIZING (TAG 1) (Al):\\l}\n{\\fVerdana|b1|i0|c0|p34;\\LNO OF PARALLEL FEEDER: 4\\l}\nMAX AC OUTPUT CURRENT = MAX AC INPUT CURRENT/PARALLEL FEEDER = 1200A/4 = 300A\nADJUSTED CONDUCTOR AMPACITY = (HIGH TEMP) [PER TABLE 310.15(B)(1)(1)] X (CONDUIT FILL)\n[PER TABLE 310.15(C)(1)] X (CONDUCTOR AMPACITY) [PER TABLE 310.16] = 0.91 X 1 X 350A = 318.5A\nTERMINAL RATING, [PER CEC 110.14(C)] - 500 KCMIL, 75°C RATED = 310A\n310A > 300A, SO THE TERMINAL RATING GOVERNS THE CONDUCTOR SIZING\nALSO, 318.5A > 300A, AND {\\b1;500 KCMIL} IS SUFFICIENT\n\n{\\fVerdana|b1|i0|c0|p34;\\LWIRE SIZING (TAG 2) (Cu):\\l}\n{\\fVerdana|b1|i0|c0|p34;\\LNO OF PARALLEL FEEDERS: 2\\l}\nMAX AC OUTPUT CURRENT = MAX AC INPUT CURRENT/PARALLEL FEEDERS = 599.92A/2 = 299.96A\nADJUSTED CONDUCTOR AMPACITY = (HIGH TEMP) [PER TABLE 310.15(B)(1)(1)] X (CONDUIT FILL)\n[PER TABLE 310.15(C)(1)] X (CONDUCTOR AMPACITY) [PER TABLE 310.16] = 0.91 X 1 X 350A = 318.5A\nTERMINAL RATING, [PER CEC 110.14(C)] - 350 KCMIL, 75°C RATED = 310A\n310A > 299.96A, SO THE TERMINAL RATING GOVERNS THE CONDUCTOR SIZING\nALSO, 318.5A > 299.96A, AND {\\b1;350 KCMIL} IS SUFFICIENT`;
+          const calculationText = l.wireCalculationText || b.textContent || defaultWireText;
           const escapedText = calculationText
             .replace(/\\/g, "\\\\")
             .replace(/"/g, '\\"')
@@ -440,7 +858,18 @@ function generateInsertLayoutBlocks(layouts: LayoutConfig[], projectInfo?: Proje
             .map(line => `"${line}"`)
             .join(` "\\n"\n      `);
           lisp += `     (InsertWireCalculation layoutName (list ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)} 0.0) (strcat ${escapedText}))\n`;
-        } else if (l.name === "G-01" && bName.toUpperCase() !== "TITLE BLOCK") {
+        } else if (bName.toUpperCase() === "OCPD CALCULATION" || bName.toUpperCase().includes("OCPD")) {
+          const defaultOcpdText = `{\\fVerdana|b1|i0|c0|p34;\\LOCPD SIZING & LOAD CALCULATIONS (EVCS-DIST-PANEL)\\l}\n\n\\P{\\fVerdana|b1|i0|c0|p34;1. DESIGN LOAD PARAMETERS:}\n   - Equipment / Panel Tag: EVCS-DIST-PANEL\n   - Max Charger Power: 19,200 VA\n   - Number of Chargers: 2 EA\n   - Total System Apparent Power: 38,400 VA\n   - Supply Voltage & Phase: 480V 3-Phase (Denominator = 480 x 1.732 = 831.36)\n\n\\P{\\fVerdana|b1|i0|c0|p34;2. LOAD CURRENT & OCPD FORMULA CALCULATION:}\n   Formula: I_ocpd = [(MAX CHARGER POWER x NO. OF CHARGERS) / (480 x 1.732)] x 1.25\n   - Continuous Load Current (I_load) = (38,400 VA) / 831.36 = 46.19 A\n   - Safety Multiplier (Continuous Duty 125% per CEC 625.43 & NEC 210.20) = 1.25\n   - Minimum Required OCPD Ampacity = 46.19 A x 1.25 = 57.74 A\n\n\\P{\\fVerdana|b1|i0|c0|p34;3. OVERCURRENT PROTECTION DEVICE (OCPD) SELECTION:}\n   - Protection Device Type: Circuit Breaker\n   - Minimum Standard Rating [NEC 240.6(A)]: 60 A\n   - Installed OCPD Rating: 60 A Breaker\n   - Status: SUFFICIENT (PASS) (60 A Breaker >= 57.74 A Required)\n\n\\P{\\fVerdana|b1|i0|c0|p34;4. COMPLIANCE & TERMINAL RATING NOTES:}\n   - All equipment, terminals, and circuit protection shall be minimum 75°C rated per NEC 110.14(C).\n   - Installation complies with CEC Section 625.43 for continuous load overcurrent protection.`;
+          const calculationText = l.ocpdCalculationText || b.textContent || defaultOcpdText;
+          const escapedText = calculationText
+            .replace(/\\/g, "\\\\")
+            .replace(/"/g, '\\"')
+            .replace(/\r/g, "")
+            .split("\n")
+            .map(line => `"${line}"`)
+            .join(` "\\n"\n      `);
+          lisp += `     (InsertOcpdCalculation layoutName (list ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)} 0.0) (strcat ${escapedText}))\n`;
+        } else if (l.name === "G-01" && bName.toUpperCase() !== "TITLE BLOCK" && !bName.toUpperCase().includes("NOTE")) {
           const TABLE_METADATA_MAP: Record<string, { width: number; height: number; header: string }> = {
             "LOCATION MAP": { width: 19.1875, height: 0.875, header: "LOCATION MAP AREA" },
             "GENERAL NOTES": { width: 9.59375, height: 0.875, header: "GENERAL NOTES AND CODES" },
@@ -455,10 +884,62 @@ function generateInsertLayoutBlocks(layouts: LayoutConfig[], projectInfo?: Proje
           lisp += `     (if (not (CustomTableAtCoordinateExists layoutName ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)}))\n`;
           lisp += `       (InsertCustomTableAt layoutName "${title}" ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)} ${meta.width.toFixed(4)} ${meta.height.toFixed(4)} 2 1 (list ${meta.width.toFixed(4)}) (list "${meta.header}"))\n`;
           lisp += `     )\n`;
+        } else if (l.name === "G-02") {
+          // Plain MTEXT sections, sourced from generalNotesColumns (NEC/CEC dual-version, same
+          // as the Tables > General Notes editor) — not the generic MTEXT/NOTE checkbox-list
+          // path below, since G-02 sections are continuous paragraphs, not note-point lists.
+          const isCecG02 = info.codeStandard === "CEC";
+          const columns = l.generalNotesColumns || DEFAULT_G02_COLUMNS;
+          const allSections = columns.flatMap(col => col.sections);
+          const bTitle = bName.replace(/\s*\((MText|Table)\)/i, "").trim().toUpperCase();
+          const section = allSections.find(s => s.title.toUpperCase() === bTitle);
+          if (section && section.condition === "ada" && info.adaRequired !== "Yes") {
+            lisp += `     (EraseElementAtCoordinate layoutName ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)})\n`;
+          } else {
+            const rawText = section ? (isCecG02 ? section.textContentCec : section.textContentNec) || "" : (b.textContent || "");
+            const escapedText = rawText
+              .toUpperCase()
+              .replace(/\r/g, "")
+              .replace(/\\/g, "\\\\")
+              .replace(/"/g, '\\"')
+              .replace(/\n/g, "\\\\P");
+            if (escapedText) {
+              lisp += `     (AddTextToLayout layoutName "${escapedText}" ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)} 0.09 9.5)\n`;
+            }
+          }
+        } else if (bName.toUpperCase().includes("MTEXT") || bName.toUpperCase().includes("TITLE") || bName.toUpperCase().includes("NOTE")) {
+          const rawText = b.textContent || bName.replace(/\s*\(MText\)/i, "");
+          if (bName.toUpperCase().includes("NOTE")) {
+            const activeLines = getActiveNotesLines(rawText);
+            if (activeLines.length > 0) {
+              const headerTitle = activeLines.length === 1 ? "NOTE:" : "NOTES:";
+              const lispNotesListStr = "(list " + activeLines.map(lineText => `"${lineText.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`).join(" ") + ")";
+              lisp += `     (InsertNotesMTextAt layoutName "${headerTitle}" ${lispNotesListStr} ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)} 9.5)\n`;
+            }
+          } else {
+            const cleanText = rawText.toUpperCase().replace(/"/g, '\\"');
+            lisp += `     (AddTextToLayout layoutName "{\\\\b1;${cleanText}}" ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)} 0.25 9.5)\n`;
+          }
         } else {
           lisp += `     (InsertBlockAt layoutName "${bName}" ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)} ${resolvedScale.toFixed(4)})\n`;
         }
       });
+
+      // Ensure layout E-03 always populates Electrical Wire Calculations
+      const hasWireBlock = (l.blocks || []).some(b => b.name.toUpperCase().includes("WIRE"));
+      if (l.name === "E-03" && !hasWireBlock) {
+        const defaultWireText = `{\\fVerdana|b1|i0|c0|p34;\\LELECTRICAL CALCULATIONS:\\l}\n\n{\\fVerdana|b1|i0|c0|p34;\\LWIRE SIZING (TAG 1) (Al):\\l}\n{\\fVerdana|b1|i0|c0|p34;\\LNO OF PARALLEL FEEDER: 4\\l}\nMAX AC OUTPUT CURRENT = MAX AC INPUT CURRENT/PARALLEL FEEDER = 1200A/4 = 300A\nADJUSTED CONDUCTOR AMPACITY = (HIGH TEMP) [PER TABLE 310.15(B)(1)(1)] X (CONDUIT FILL)\n[PER TABLE 310.15(C)(1)] X (CONDUCTOR AMPACITY) [PER TABLE 310.16] = 0.91 X 1 X 350A = 318.5A\nTERMINAL RATING, [PER CEC 110.14(C)] - 500 KCMIL, 75°C RATED = 310A\n310A > 300A, SO THE TERMINAL RATING GOVERNS THE CONDUCTOR SIZING\nALSO, 318.5A > 300A, AND {\\b1;500 KCMIL} IS SUFFICIENT\n\n{\\fVerdana|b1|i0|c0|p34;\\LWIRE SIZING (TAG 2) (Cu):\\l}\n{\\fVerdana|b1|i0|c0|p34;\\LNO OF PARALLEL FEEDERS: 2\\l}\nMAX AC OUTPUT CURRENT = MAX AC INPUT CURRENT/PARALLEL FEEDERS = 599.92A/2 = 299.96A\nADJUSTED CONDUCTOR AMPACITY = (HIGH TEMP) [PER TABLE 310.15(B)(1)(1)] X (CONDUIT FILL)\n[PER TABLE 310.15(C)(1)] X (CONDUCTOR AMPACITY) [PER TABLE 310.16] = 0.91 X 1 X 350A = 318.5A\nTERMINAL RATING, [PER CEC 110.14(C)] - 350 KCMIL, 75°C RATED = 310A\n310A > 299.96A, SO THE TERMINAL RATING GOVERNS THE CONDUCTOR SIZING\nALSO, 318.5A > 299.96A, AND {\\b1;350 KCMIL} IS SUFFICIENT`;
+        const calculationText = l.wireCalculationText || defaultWireText;
+        const escapedText = calculationText
+          .replace(/\\/g, "\\\\")
+          .replace(/"/g, '\\"')
+          .replace(/\r/g, "")
+          .split("\n")
+          .map(line => `"${line}"`)
+          .join(` "\\n"\n      `);
+        lisp += `     (InsertWireCalculation layoutName (list 0.6250 7.5000 0.0) (strcat ${escapedText}))\n`;
+      }
+
       lisp += `    )\n`;
     }
   });
@@ -467,10 +948,356 @@ function generateInsertLayoutBlocks(layouts: LayoutConfig[], projectInfo?: Proje
   return lisp;
 }
 
+// Single Line Diagram — usable drawing area on every sheet is x: 0.375 to 32.125 (the RIGHT
+// SIDE TITLE BLOCK strip starts at 32.125, per DrawVerticalLineAt in generateInsertLayoutBlocks
+// above), y: 0.375 to 23.625. Origin leaves a margin from the sheet border; the tree grows
+// right (deeper) and downward from here — tune if a real project's diagram runs off the sheet.
+const SLD_ORIGIN_X = 1.25;
+const SLD_ORIGIN_Y = 21.5;
+
+function sldEscape(s: string): string {
+  return (s || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function sldNum(n: number): string {
+  return n.toFixed(4);
+}
+
+const SLD_MAPPING_KEYS: (keyof SldBlockMapping)[] = ["transformer", "meter", "panel", "evseCharger", "genericLoad"];
+
+// Walks the same positioned tree the live preview renders (buildSldTree + layoutSldTree in
+// sldTopology.ts — single source of truth) and emits one LISP call per symbol/wire/label.
+function emitSldNode(
+  node: SldPositionedNode,
+  layoutName: string,
+  mapping: SldBlockMapping,
+  typeValues: Record<string, string>,
+  libraryPath: string,
+  lines: string[]
+): void {
+  const cx = SLD_ORIGIN_X + node.x;
+  const cy = SLD_ORIGIN_Y - node.y; // CAD Y grows upward; layoutSldTree's Y grows downward like the SVG preview
+
+  if (node.kind === "upstreamRef") {
+    lines.push(`  (DrawSldSymbolByKind "${sldEscape(layoutName)}" "upstreamRef" ${sldNum(cx)} ${sldNum(cy)} 1.0)`);
+    lines.push(`  (InsertSldLabel "${sldEscape(layoutName)}" ${sldNum(cx)} ${sldNum(cy + 0.15)} "${sldEscape(node.label)}")`);
+  } else {
+    const entry = (mapping as Record<string, SldBlockMappingEntry | undefined>)[node.kind];
+    const blockName = entry?.blockName || "";
+    const scale = entry?.scale && entry.scale > 0 ? entry.scale : 1.0;
+    const propValue = typeValues[node.kind] || "";
+    if (blockName) {
+      // Real block configured for this symbol kind — insert it (importing from the shared
+      // library first if it isn't already in the drawing).
+      lines.push(`  (EnsureBlockAvailable "${sldEscape(blockName)}" "${sldEscape(libraryPath)}")`);
+      lines.push(`  (InsertSldSymbol "${sldEscape(layoutName)}" "${sldEscape(blockName)}" ${sldNum(cx)} ${sldNum(cy)} ${scale} "${sldEscape(propValue)}")`);
+    } else {
+      // No block configured — draw the symbol's geometry directly, no template needed.
+      lines.push(`  (DrawSldSymbolByKind "${sldEscape(layoutName)}" "${sldEscape(node.kind)}" ${sldNum(cx)} ${sldNum(cy)} ${scale})`);
+    }
+    lines.push(`  (InsertSldLabel "${sldEscape(layoutName)}" ${sldNum(cx)} ${sldNum(cy + 0.35)} "${sldEscape(node.label)}")`);
+  }
+
+  node.children.forEach(child => {
+    const chx = SLD_ORIGIN_X + child.x;
+    const chy = SLD_ORIGIN_Y - child.y;
+    const midX = (cx + chx) / 2;
+    lines.push(`  (DrawSldWire "${sldEscape(layoutName)}" ${sldNum(cx)} ${sldNum(cy)} ${sldNum(midX)} ${sldNum(cy)})`);
+    lines.push(`  (DrawSldWire "${sldEscape(layoutName)}" ${sldNum(midX)} ${sldNum(cy)} ${sldNum(midX)} ${sldNum(chy)})`);
+    lines.push(`  (DrawSldWire "${sldEscape(layoutName)}" ${sldNum(midX)} ${sldNum(chy)} ${sldNum(chx)} ${sldNum(chy)})`);
+    emitSldNode(child, layoutName, mapping, typeValues, libraryPath, lines);
+  });
+}
+
+// Generates the real AutoLISP that draws each E-03.x sheet's Single Line Diagram directly onto
+// that sheet's own paper space (see plan: no model-space+viewport — SLD is schematic, not
+// true-to-scale, and every other generated element already draws straight onto paper space).
+// Shares buildSldTree/layoutSldTree with the live SldDiagram preview so the emitted drawing
+// always matches what the user already reviewed on screen.
+function generateSldDiagramLisp(layoutsList: LayoutConfig[], projectInfo: ProjectInfo): string {
+  const e03x = layoutsList.filter(l => /^E-03\.\d+$/.test(l.name) && l.loadSchedulePanel);
+
+  const helperFunctions = `;; ==========================================================================
+;; SINGLE LINE DIAGRAM (SLD) — helper functions
+;; Draws directly onto each E-03.x sheet's own paper space (no model-space viewport).
+;; ==========================================================================
+
+;; Creates a layer if it doesn't already exist — SLD symbols/wires/labels are kept on their
+;; own layers so a re-run can cleanly erase and rebuild just the diagram (see PurgeLayerEntities).
+(defun EnsureLayerExists (layerName colorIndex / acadObj doc layers existing)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layers (vla-get-layers doc))
+  (setq existing (vl-catch-all-apply 'vla-item (list layers layerName)))
+  (if (vl-catch-all-error-p existing)
+    (vl-catch-all-apply
+      '(lambda ()
+         (setq existing (vla-add layers layerName))
+         (vla-put-color existing colorIndex)
+       )
+    )
+  )
+  (princ)
+)
+
+;; Erases every entity on the given layer, across every layout — run before redrawing the SLD
+;; so project-data changes (a new charger, a reflowed tree) never leave stale symbols/wires
+;; behind at old coordinates.
+(defun PurgeLayerEntities (layerName / acadObj doc lay ent entLayer toDelete e)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (vlax-for lay (vla-get-layouts doc)
+    (setq toDelete '())
+    (vl-catch-all-apply
+      '(lambda ()
+         (vlax-for ent (vla-get-block lay)
+           (setq entLayer (vl-catch-all-apply 'vla-get-layer (list ent)))
+           (if (and entLayer (not (vl-catch-all-error-p entLayer)) (= (strcase entLayer) (strcase layerName)))
+             (setq toDelete (cons ent toDelete))
+           )
+         )
+       )
+    )
+    (foreach e toDelete (vl-catch-all-apply 'vla-delete (list e)))
+  )
+  (princ)
+)
+
+;; Imports a block DEFINITION from a shared library .dwg (local or network/UNC path) into the
+;; active drawing, if it isn't already present — copies the definition only, doesn't insert an
+;; instance. Lets every project pull SLD symbols from one maintained library file instead of
+;; requiring each project to start from a hand-kept master template.
+(defun EnsureBlockAvailable (blockName libraryPath / acadObj doc docs srcDoc srcBlocks defn objArr)
+  (cond
+    ((or (not blockName) (= blockName ""))
+     (princ)
+    )
+    ((BlockExists blockName)
+     (princ)
+    )
+    ((or (not libraryPath) (= libraryPath "") (not (findfile libraryPath)))
+     (LogMsg (strcat "\\n[SLD] MISSING: Block '" blockName "' not in drawing, and library path is missing/invalid: '" libraryPath "'."))
+    )
+    (t
+     (setq acadObj (vlax-get-acad-object))
+     (setq doc (vla-get-activedocument acadObj))
+     (setq docs (vla-get-documents acadObj))
+     (setq srcDoc nil)
+     (vl-catch-all-apply '(lambda () (setq srcDoc (vla-open docs libraryPath :vlax-true))))
+     (if srcDoc
+       (progn
+         (setq srcBlocks (vla-get-blocks srcDoc))
+         (setq defn nil)
+         (vl-catch-all-apply '(lambda () (setq defn (vla-item srcBlocks blockName))))
+         (if defn
+           (progn
+             (setq objArr (vlax-make-safearray vlax-vbObject (cons 0 0)))
+             (vlax-safearray-put-element objArr 0 defn)
+             (vl-catch-all-apply '(lambda () (vla-copyobjects srcDoc (vlax-make-variant objArr) (vla-get-blocks doc))))
+             (LogMsg (strcat "\\n[SLD] OK: Imported block '" blockName "' from library."))
+           )
+           (LogMsg (strcat "\\n[SLD] MISSING: Block '" blockName "' not found inside library file '" libraryPath "'."))
+         )
+         (vl-catch-all-apply 'vla-close (list srcDoc :vlax-false))
+       )
+       (LogMsg (strcat "\\n[SLD] ERROR: Could not open block library at '" libraryPath "'."))
+     )
+    )
+  )
+  (princ)
+)
+
+;; Inserts one SLD symbol instance directly onto layoutName's own paper space and applies the
+;; dynamic Type/Visibility property — mirrors InsertBlockAt but (a) targets an E-SLD-SYMBOLS
+;; layer and (b) correctly captures the inserted block reference so SetDynamicBlockPropertyAuto
+;; actually runs (InsertBlockAt has a known return-value bug elsewhere in this file — left as-is
+;; there since other code already depends on its current behavior; this is a fresh function).
+(defun InsertSldSymbol (layoutName blockName x y scale propValue / acadObj doc lay block pt blockRef)
+  (cond
+    ((or (not blockName) (= blockName "")) (princ))
+    ((not (BlockExists blockName))
+     (LogMsg (strcat "\\n[SLD] SKIPPED: Block '" blockName "' still not available — insert skipped."))
+    )
+    (t
+     (setq acadObj (vlax-get-acad-object))
+     (setq doc (vla-get-activedocument acadObj))
+     (setq lay (GetLayout layoutName))
+     (setq block (vla-get-block lay))
+     (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+     (vlax-safearray-fill pt (list x y 0.0))
+     (setq blockRef nil)
+     (vl-catch-all-apply '(lambda () (setq blockRef (vla-InsertBlock block pt blockName scale scale scale 0.0))))
+     (if blockRef
+       (progn
+         (vl-catch-all-apply 'vla-put-layer (list blockRef "E-SLD-SYMBOLS"))
+         (if (and propValue (/= propValue ""))
+           (vl-catch-all-apply '(lambda () (SetDynamicBlockPropertyAuto (vlax-vla-object->ename blockRef) propValue)))
+         )
+       )
+     )
+    )
+  )
+  (princ)
+)
+
+;; Draws one SLD symbol's GEOMETRY directly — no block library/template dependency at all.
+;; Replicates the standard one-line-diagram symbol set with plain primitives (circles,
+;; rectangles, text), the same way DrawSheetBorderRect/DrawLine already draw everything else
+;; in this file: transformer = two overlapping circles, meter = circled "M", EV charger =
+;; circled "EV", panel = rectangle with a center bus line, generic load = small rectangle,
+;; upstream reference = a wide flat rectangle. Used whenever no real block name is configured
+;; for that symbol kind (see InsertSldSymbol for the alternative real-block path).
+(defun DrawSldSymbolByKind (layoutName kind x y scale / acadObj doc lay block r pt pt2 c1 c2 pline ptArray mtextObj)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  (setq r (* 0.15 scale))
+  (vl-catch-all-apply
+    '(lambda ()
+       (cond
+         ((= kind "transformer")
+          (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+          (vlax-safearray-fill pt (list (- x (* r 0.6)) y 0.0))
+          (setq c1 (vla-addcircle block pt (* r 0.75)))
+          (vla-put-layer c1 "E-SLD-SYMBOLS")
+          (setq pt2 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+          (vlax-safearray-fill pt2 (list (+ x (* r 0.6)) y 0.0))
+          (setq c2 (vla-addcircle block pt2 (* r 0.75)))
+          (vla-put-layer c2 "E-SLD-SYMBOLS")
+         )
+         ((or (= kind "meter") (= kind "evseCharger"))
+          (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+          (vlax-safearray-fill pt (list x y 0.0))
+          (setq c1 (vla-addcircle block pt r))
+          (vla-put-layer c1 "E-SLD-SYMBOLS")
+          (setq pt2 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+          (vlax-safearray-fill pt2 (list (- x (* r 0.55)) (- y (* r 0.3)) 0.0))
+          (setq mtextObj (vla-addmtext block pt2 (* r 1.5) (if (= kind "meter") "M" "EV")))
+          (vla-put-height mtextObj (* r 0.7))
+          (vla-put-layer mtextObj "E-SLD-SYMBOLS")
+         )
+         ((= kind "panel")
+          (setq ptArray (vlax-make-safearray vlax-vbDouble '(0 . 7)))
+          (vlax-safearray-fill ptArray (list (- x r) (- y r) (+ x r) (- y r) (+ x r) (+ y r) (- x r) (+ y r)))
+          (setq pline (vla-addlightweightpolyline block ptArray))
+          (vla-put-closed pline :vlax-true)
+          (vla-put-layer pline "E-SLD-SYMBOLS")
+          (DrawSldWire layoutName x (- y (* r 0.7)) x (+ y (* r 0.7)))
+         )
+         ((= kind "upstreamRef")
+          (setq ptArray (vlax-make-safearray vlax-vbDouble '(0 . 7)))
+          (vlax-safearray-fill ptArray (list (- x (* r 2.2)) (- y (* r 0.8)) (+ x (* r 2.2)) (- y (* r 0.8)) (+ x (* r 2.2)) (+ y (* r 0.8)) (- x (* r 2.2)) (+ y (* r 0.8))))
+          (setq pline (vla-addlightweightpolyline block ptArray))
+          (vla-put-closed pline :vlax-true)
+          (vla-put-layer pline "E-SLD-SYMBOLS")
+         )
+         (t ;; genericLoad and any unrecognized kind — small rectangle
+          (setq ptArray (vlax-make-safearray vlax-vbDouble '(0 . 7)))
+          (vlax-safearray-fill ptArray (list (- x (* r 0.7)) (- y (* r 0.45)) (+ x (* r 0.7)) (- y (* r 0.45)) (+ x (* r 0.7)) (+ y (* r 0.45)) (- x (* r 0.7)) (+ y (* r 0.45))))
+          (setq pline (vla-addlightweightpolyline block ptArray))
+          (vla-put-closed pline :vlax-true)
+          (vla-put-layer pline "E-SLD-SYMBOLS")
+         )
+       )
+     )
+  )
+  (princ)
+)
+
+;; Draws one straight SLD wire segment on the E-SLD-WIRES layer.
+(defun DrawSldWire (layoutName x1 y1 x2 y2 / acadObj doc lay block pt1 pt2 lineObj)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  (setq pt1 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill pt1 (list x1 y1 0.0))
+  (setq pt2 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill pt2 (list x2 y2 0.0))
+  (vl-catch-all-apply
+    '(lambda ()
+       (setq lineObj (vla-addline block pt1 pt2))
+       (vla-put-layer lineObj "E-SLD-WIRES")
+     )
+  )
+  (princ)
+)
+
+;; Small MTEXT label placed above/near an SLD symbol (equipment name, or the non-root "FED
+;; FROM ... — SEE SHEET ..." stub) — kept on the same layer as the symbols it annotates.
+(defun InsertSldLabel (layoutName x y text / acadObj doc lay block pt mtextObj)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill pt (list x y 0.0))
+  (vl-catch-all-apply
+    '(lambda ()
+       (setq mtextObj (vla-addmtext block pt 3.0 text))
+       (vla-put-height mtextObj 0.09)
+       (vla-put-layer mtextObj "E-SLD-SYMBOLS")
+     )
+  )
+  (princ)
+)
+`;
+
+  if (e03x.length === 0) {
+    return `${helperFunctions}
+;; No E-03.x sheets with a Load Schedule panel yet — nothing to draw.
+(defun InsertAllSldDiagrams ()
+  (princ "\\nSLD: No E-03.x sheets with a Load Schedule panel — nothing to draw.")
+  (princ)
+)`;
+  }
+
+  const mapping = projectInfo.sldBlockMapping || {};
+  const libraryPath = projectInfo.sldBlockLibraryPath || "";
+  const typeValues: Record<string, string> = {
+    transformer: projectInfo.sldTransformerType || "STOP UP TRANSFORMER 120_208-480V",
+    meter: projectInfo.sldMeterType || "3P METER",
+    panel: projectInfo.sldPanelType || "120/240V PANEL",
+    evseCharger: projectInfo.sldChargerType || "LEVEL 2 CHARGER",
+    genericLoad: ""
+  };
+
+  const countSldNodes = (node: SldPositionedNode): number =>
+    1 + node.children.reduce((sum, c) => sum + countSldNodes(c), 0);
+
+  const bodyLines: string[] = [];
+  e03x.forEach(layout => {
+    const { root } = buildSldTree(layout, layoutsList);
+    if (!root) return;
+    const { root: positioned } = layoutSldTree(root);
+    const nodeCount = countSldNodes(positioned);
+    bodyLines.push(`  ;; --- ${layout.name} ---`);
+    bodyLines.push(`  (EnsureLayerExists "E-SLD-SYMBOLS" 5)`);
+    bodyLines.push(`  (EnsureLayerExists "E-SLD-WIRES" 4)`);
+    bodyLines.push(`  (PurgeLayerEntities "E-SLD-SYMBOLS")`);
+    bodyLines.push(`  (PurgeLayerEntities "E-SLD-WIRES")`);
+    bodyLines.push(`  (LogMsg "\\n[SLD] Sheet ${layout.name}: placing ${nodeCount} node(s)...")`);
+    emitSldNode(positioned, layout.name, mapping, typeValues, libraryPath, bodyLines);
+  });
+
+  return `${helperFunctions}
+;; ==========================================================================
+;; FUNCTION: InsertAllSldDiagrams
+;; Description: Auto-generated from each E-03.x sheet's Load Schedule panel/circuits — same
+;;              tree the Single Line Diagram preview renders. Erases and rebuilds the E-SLD-*
+;;              layers every run so the diagram always matches current project data.
+;; ==========================================================================
+(defun InsertAllSldDiagrams ()
+${bodyLines.join("\n")}
+  (princ)
+)`;
+}
+
 function generateTitleBlockText(projectInfo: ProjectInfo): string {
   const { projectName, address, city, state, zip } = projectInfo;
   const filled = projectName || address || city || state || zip;
-  if (!filled) return "; (Title Block text: fill in Project Info tab)";
+  if (!filled) return "";
 
   const titleText = `${projectName} ELECTRIC VEHICLE CHARGING STATION ${address}, ${city}, ${state}, ${zip}`;
   const escaped = titleText.replace(/"/g, '\\"');
@@ -515,7 +1342,6 @@ export function generateAutoLispCode(layoutsList: LayoutConfig[], projectInfo?: 
 ;; Description: Prepares drawing layout structure by removing existing paper 
 ;;              space layouts and creating a fresh, ordered list of layouts.
 ;; Compatibility: Fully compatible with BricsCAD V20+ and AutoCAD
-;; Written by: Google AI Studio CAD Specialist
 ;; ==========================================================================
 
 ;; Load Visual LISP ActiveX Support
@@ -558,6 +1384,42 @@ export function generateAutoLispCode(layoutsList: LayoutConfig[], projectInfo?: 
     ((= (strcase propName) "SUBJECT") (vla-put-Subject sumInfo val))
     ((= (strcase propName) "KEYWORDS") (vla-put-Keywords sumInfo val))
     ((= (strcase propName) "COMMENTS") (vla-put-Comments sumInfo val))
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; VERIFICATION REPORT — collects status lines from the higher-risk/newer generation steps
+;; (block library imports, SLD placement, table row writes) as MAIN runs, then writes them to
+;; verification_report.txt next to the drawing. Lets you scan one file for what happened instead
+;; of eyeballing every sheet after each run.
+;; ==========================================================================
+(setq *RunLog* '())
+
+(defun LogMsg (msg / )
+  (setq *RunLog* (cons msg *RunLog*))
+  (princ msg)
+  (princ)
+)
+
+(defun WriteVerificationReport (/ f reportPath)
+  (setq reportPath (strcat (getvar "DWGPREFIX") "verification_report.txt"))
+  (setq f (open reportPath "w"))
+  (if f
+    (progn
+      (write-line "=== AUTOLISP GENERATION VERIFICATION REPORT ===" f)
+      (write-line (strcat "Drawing: " (getvar "DWGNAME")) f)
+      (write-line "" f)
+      (if *RunLog*
+        (foreach line (reverse *RunLog*)
+          (write-line line f)
+        )
+        (write-line "(No warnings or notable events logged this run.)" f)
+      )
+      (close f)
+      (princ (strcat "\\n\\nVerification report written to: " reportPath))
+    )
+    (princ (strcat "\\nWarning: Could not write verification report to " reportPath))
   )
   (princ)
 )
@@ -707,30 +1569,86 @@ export function generateAutoLispCode(layoutsList: LayoutConfig[], projectInfo?: 
 ;;              height (REAL) - Text height.
 ;; Returns:     None
 ;; ==========================================================================
-(defun AddTextToLayout (layoutName textString x y height / acadObj doc layouts lay block pt txt targetHeight)
+(defun AddTextToLayout (layoutName textString x y height width / acadObj doc layouts lay block pt txt targetHeight targetWidth clampedX clampedY)
   (setq acadObj (vlax-get-acad-object))
   (setq doc (vla-get-activedocument acadObj))
   (setq layouts (vla-get-layouts doc))
   (setq lay (GetLayout layoutName))
   (setq block (vla-get-block lay))
   
+  ;; Clamp X and Y coordinates to stay inside sheet border (0.625 to 31.500 for X, 0.625 to 23.000 for Y)
+  (setq clampedX (max 0.625 (min 31.500 x)))
+  (setq clampedY (max 0.625 (min 23.000 y)))
+
   (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
-  (vlax-safearray-fill pt (list x y 0.0))
+  (vlax-safearray-fill pt (list clampedX clampedY 0.0))
   
   (if (and height (> height 0.0))
     (setq targetHeight height)
-    (setq targetHeight 0.125)
+    (setq targetHeight 0.1875)
+  )
+  
+  (if (and width (> width 0.0))
+    (setq targetWidth width)
+    (setq targetWidth 9.5)
   )
   
   (vl-catch-all-apply
     '(lambda ()
-       (setq txt (vla-addmtext block pt 0.0 textString))
-       (vla-put-stylename txt "Notes")
+       (setq txt (vla-addmtext block pt targetWidth textString))
        (vla-put-height txt targetHeight)
-       ;; Center-align MText to coordinate point (justification middle center)
-       (vla-put-attachmentpoint txt 5) ; 5 = acAttachmentPointMiddleCenter
+       ;; Top-Left attachment point so text flows cleanly down and right inside the border
+       (vla-put-attachmentpoint txt 1) ; 1 = acAttachmentPointTopLeft
        (vla-put-insertionpoint txt pt)
      )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: InsertNotesMTextAt
+;; Description: Inserts structured notes MText block into layout with bold header and clean paragraph line breaks.
+;; Arguments:   layoutName (STR) - Target layout name.
+;;              headerText (STR) - "NOTE:" or "NOTES:".
+;;              notesList (LIST) - List of string note points.
+;;              x, y (REAL) - Top-left insertion coordinates.
+;;              boxWidth (REAL) - Width of text column for wrapping.
+;; Returns:     None
+;; ==========================================================================
+(defun InsertNotesMTextAt (layoutName headerText notesList x y boxWidth / acadObj doc lay block pt txt targetWidth textStr lineIdx clampedX clampedY)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq lay (GetLayout layoutName))
+  (if lay
+    (progn
+      (setq block (vla-get-block lay))
+      (setq clampedX (max 0.625 (min 31.500 x)))
+      (setq clampedY (max 0.625 (min 23.000 y)))
+      (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+      (vlax-safearray-fill pt (list clampedX clampedY 0.0))
+      
+      ;; Build structured text string with bold header in Verdana (matching drawing text style table) and newline separated points
+      (setq textStr (strcat "{\\fVerdana|b1|i0|c0|p34;" headerText "}"))
+      (setq lineIdx 1)
+      (foreach noteItem notesList
+        (setq textStr (strcat textStr "\n" (itoa lineIdx) ". " noteItem))
+        (setq lineIdx (1+ lineIdx))
+      )
+      
+      (if (and boxWidth (> boxWidth 0.0))
+        (setq targetWidth boxWidth)
+        (setq targetWidth 9.5)
+      )
+      
+      (vl-catch-all-apply
+        '(lambda ()
+           (setq txt (vla-addmtext block pt targetWidth textStr))
+           (vla-put-height txt 0.1875)
+           (vla-put-attachmentpoint txt 1) ; 1 = acAttachmentPointTopLeft
+           (vla-put-insertionpoint txt pt)
+         )
+      )
+    )
   )
   (princ)
 )
@@ -754,6 +1672,83 @@ export function generateAutoLispCode(layoutsList: LayoutConfig[], projectInfo?: 
      )
   )
   exists
+)
+
+;; ==========================================================================
+;; FUNCTION: EraseElementAtCoordinate
+;; Description: Erases any block, text, or table entity located near (x, y) 
+;;              in the specified layout when hidden from the web interface.
+;; Arguments:   layoutName (STR) - Target layout name.
+;;              x, y (REAL) - Coordinates in inches.
+;; Returns:     None
+;; ==========================================================================
+(defun EraseElementAtCoordinate (layoutName x y / acadObj doc lay blockObj item pt px py)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq lay (GetLayout layoutName))
+  (if lay
+    (progn
+      (setq blockObj (vla-get-block lay))
+      (vlax-for item blockObj
+        (if (vlax-property-available-p item 'InsertionPoint)
+          (progn
+            (setq pt (vlax-safearray->list (vlax-variant-value (vla-get-insertionpoint item))))
+            (setq px (car pt))
+            (setq py (cadr pt))
+            (if (and (< (abs (- px x)) 1.2) (< (abs (- py y)) 1.2))
+              (vl-catch-all-apply 'vla-delete (list item))
+            )
+          )
+        )
+      )
+    )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: DrawVerticalLineAt
+;; Description: Draws a vertical divider line in Paper Space at x from y1 to y2.
+;; ==========================================================================
+(defun DrawVerticalLineAt (layoutName x y1 y2 / acadObj doc layouts lay block pt1 pt2)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layouts (vla-get-layouts doc))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  (setq pt1 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill pt1 (list x y1 0.0))
+  (setq pt2 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill pt2 (list x y2 0.0))
+  (vl-catch-all-apply '(lambda () (vla-AddLine block pt1 pt2)))
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: InsertRightSideTitleBlockAt
+;; Description: Inserts standard Right-Hand Title Block Table for plan details at (x, y).
+;; ==========================================================================
+(defun InsertRightSideTitleBlockAt (layoutName x y contentRows / acadObj doc lay block pt titleTable r val)
+  (if (not (CustomTableAtCoordinateExists layoutName x y))
+    (InsertCustomTableAt layoutName "{\\fArial|b1;PROJECT & PLAN DETAILS}" x y 3.5000 23.2500 9 1 (list 3.5000) (list "SHEET TITLE & INFO") nil)
+  )
+  ;; Populate rows 2-8 with real sheet/project/revision/company info (contentRows), same table
+  ;; every layout shares — computed per-sheet in lispGenerator.ts, not hardcoded here.
+  (if contentRows
+    (progn
+      (setq titleTable (GetTableAtCoordinate layoutName x y))
+      (if titleTable
+        (progn
+          (setq r 2)
+          (foreach val contentRows
+            (if (< r 9) (vl-catch-all-apply 'vla-SetText (list titleTable r 0 val)))
+            (setq r (1+ r))
+          )
+        )
+      )
+    )
+  )
+  (princ)
 )
 
 ;; ==========================================================================
@@ -1148,33 +2143,64 @@ ${catalogListLisp}
     '(lambda ()
        ;; Ensure Notes text style is created
        (EnsureTextStyleNotes)
-       
-       ;; Create MText object: width = 10.0
-       (setq mtextObj (vla-addmtext block ptSafearray 10.0 text))
+         ;; Create MText object: width = 9.5
+       (setq mtextObj (vla-addmtext block ptSafearray 9.5 text))
        (vla-put-stylename mtextObj "Notes")
-       (vla-put-height mtextObj 0.125)
-       (vla-put-width mtextObj 10.0)
+       (vla-put-height mtextObj 0.1875)
+       (vla-put-width mtextObj 9.5)
      )
   )
   (princ)
 )
 
 ;; ==========================================================================
-;; FUNCTION: DrawPlaceholderRect
-;; Description: Draws a placeholder boundary rectangle on a layout.
+;; FUNCTION: InsertOcpdCalculation
+;; Description: Inserts a formatted MText block for OCPD calculations.
 ;; Arguments:   layoutName (STR) - Name of layout.
-;;              x1, y1 (REAL) - Lower-left corner coordinates.
-;;              x2, y2 (REAL) - Upper-right corner coordinates.
+;;              pt (LIST) - Insertion point '(X Y Z).
+;;              text (STR) - Custom MText content.
 ;; Returns:     None
 ;; ==========================================================================
-(defun DrawPlaceholderRect (layoutName x1 y1 x2 y2 / acadObj doc layouts lay block pts ptArray pline)
+(defun InsertOcpdCalculation (layoutName pt text / acadObj doc layouts lay block ptSafearray mtextObj)
   (setq acadObj (vlax-get-acad-object))
   (setq doc (vla-get-activedocument acadObj))
   (setq layouts (vla-get-layouts doc))
   (setq lay (GetLayout layoutName))
   (setq block (vla-get-block lay))
   
-  (princ (strcat "\\nDrawing placeholder rectangle on layout: " layoutName))
+  (princ (strcat "\nInserting OCPD calculation notes on layout: " layoutName))
+  
+  (setq ptSafearray (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill ptSafearray pt)
+  
+  (vl-catch-all-apply
+    '(lambda ()
+       (EnsureTextStyleNotes)
+       (setq mtextObj (vla-addmtext block ptSafearray 9.5 text))
+       (vla-put-stylename mtextObj "Notes")
+       (vla-put-height mtextObj 0.1875)
+       (vla-put-width mtextObj 9.5)
+     )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: DrawSheetBorderRect
+;; Description: Draws a sheet boundary rectangle on a layout.
+;; Arguments:   layoutName (STR) - Name of layout.
+;;              x1, y1 (REAL) - Lower-left corner coordinates.
+;;              x2, y2 (REAL) - Upper-right corner coordinates.
+;; Returns:     None
+;; ==========================================================================
+(defun DrawSheetBorderRect (layoutName x1 y1 x2 y2 / acadObj doc layouts lay block pts ptArray pline)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layouts (vla-get-layouts doc))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  
+  (princ (strcat "\\nDrawing sheet border rectangle on layout: " layoutName))
   
   (setq pts (list x1 y1 x2 y1 x2 y2 x1 y2))
   (setq ptArray (vlax-make-safearray vlax-vbDouble '(0 . 7)))
@@ -1185,6 +2211,35 @@ ${catalogListLisp}
        (setq pline (vla-addlightweightpolyline block ptArray))
        (vla-put-closed pline :vlax-true)
        (vla-put-layer pline "0")
+     )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: DrawLine
+;; Description: Draws a line entity from (x1, y1, z1) to (x2, y2, z2).
+;; Arguments:   layoutName (STR) - Name of layout.
+;;              x1, y1, z1 (REAL) - Start point coordinates.
+;;              x2, y2, z2 (REAL) - End point coordinates.
+;; Returns:     None
+;; ==========================================================================
+(defun DrawLine (layoutName x1 y1 z1 x2 y2 z2 / acadObj doc layouts lay block pt1 pt2 lineObj)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq layouts (vla-get-layouts doc))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  
+  (setq pt1 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill pt1 (list x1 y1 z1))
+  (setq pt2 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+  (vlax-safearray-fill pt2 (list x2 y2 z2))
+  
+  (vl-catch-all-apply
+    '(lambda ()
+       (setq lineObj (vla-addline block pt1 pt2))
+       (vla-put-layer lineObj "0")
      )
   )
   (princ)
@@ -1319,9 +2374,10 @@ ${catalogListLisp}
 ;;              numCols (INT) - Number of columns.
 ;;              colWidths (LIST) - List of column width reals.
 ;;              headers (LIST) - List of header strings (Row 1).
+;;              rowsData (LIST) - List of row-lists of cell strings (Row 2+), or nil for none.
 ;; Returns:     None
 ;; ==========================================================================
-(defun InsertCustomTableAt (layoutName title x y width height numRows numCols colWidths headers / acadObj doc layouts lay block pt tableObj i r)
+(defun InsertCustomTableAt (layoutName title x y width height numRows numCols colWidths headers rowsData / acadObj doc layouts lay block pt tableObj i r c rowData val)
   (EnsureTextStyleNotes)
   (setq acadObj (vlax-get-acad-object))
   (setq doc (vla-get-activedocument acadObj))
@@ -1395,6 +2451,26 @@ ${catalogListLisp}
            (foreach h headers
              (vla-SetText tableObj 1 i h)
              (setq i (1+ i))
+           )
+         )
+       )
+
+       ;; Populate data rows (Row 2+) if provided — this is what makes the table show real
+       ;; project data instead of just a title + empty headers.
+       (if rowsData
+         (progn
+           (setq r 2)
+           (foreach rowData rowsData
+             (if (< r numRows)
+               (progn
+                 (setq c 0)
+                 (foreach val rowData
+                   (if (< c numCols) (vl-catch-all-apply 'vla-SetText (list tableObj r c val)))
+                   (setq c (1+ c))
+                 )
+                 (setq r (1+ r))
+               )
+             )
            )
          )
        )
@@ -1513,7 +2589,8 @@ ${catalogListLisp}
 ;; Description: Dumps all dynamic/parametric block properties of entities in Model Space to block_props.txt.
 ;; ==========================================================================
 (defun C:DUMPPROPS (/ f doc ms ent bName effName props prop pName allowed allowedValList val)
-  (setq f (open "C:/Users/IL010599/OneDrive - Illumine Industries Private Limited/00/PROJECTS/bricscad-autolisp-workspace-main/bricscad-autolisp-workspace-main/block_props.txt" "w"))
+  ;; Writes next to the current drawing file — no machine-specific path, works for any user
+  (setq f (open (strcat (getvar "DWGPREFIX") "block_props.txt") "w"))
   (if f
     (progn
       (write-line "=== DYNAMIC BLOCK PROPERTIES DUMP ===" f)
@@ -1561,6 +2638,8 @@ ${catalogListLisp}
 )
 
 ${generateInsertLayoutBlocks(layoutsList, info)}
+
+${generateSldDiagramLisp(layoutsList, info)}
 
 ;; ==========================================================================
 ;; FUNCTION: CreateCustomViewport
@@ -1731,6 +2810,9 @@ ${generateInsertLayoutBlocks(layoutsList, info)}
 ;; Returns:     None
 ;; ==========================================================================
 (defun Main (/ targetLayouts oldError tempLay)
+  ;; Reset the verification log so each run's report reflects only that run
+  (setq *RunLog* '())
+
   ;; Save previous global error handler
   (setq oldError *error*)
   
@@ -1772,7 +2854,10 @@ ${layoutsLispList}
   
   ;; 3. Add layout-specific text titles/watermarks
 ${titlesLispLines}${titleBlockSection}
-  
+
+  ;; 3b. Insert Single Line Diagrams (E-03.x sheets) — direct paper-space, real project data
+  (InsertAllSldDiagrams)
+
   ;; 4. Zoom to fit sheets to screen (Zoom Extents)
   (ZoomExtentsAllLayouts targetLayouts)
   
@@ -1781,6 +2866,9 @@ ${titlesLispLines}${titleBlockSection}
     (vl-catch-all-apply 'vla-delete (list tempLay))
   )
   
+  ;; 6. Write the verification report (block imports, SLD placement, warnings from this run)
+  (WriteVerificationReport)
+
   (princ "\\n==================================================")
   (princ "\\nAutomation complete.")
   (princ "\\nType 'LAYOUTSSETUP' or 'MAIN' at any time to rerun.")

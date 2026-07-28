@@ -1,1 +1,11 @@
 @import "tailwindcss";
+
+/* Hide native number input spin buttons app-wide — add custom +/- controls later if needed */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+}

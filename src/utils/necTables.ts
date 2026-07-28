@@ -46,15 +46,15 @@ export const copperAmpacityTable: AmpacityRow[] = [
   { size: '2/0 AWG', amp60: 145, amp75: 175, amp90: 195 },
   { size: '3/0 AWG', amp60: 165, amp75: 200, amp90: 225 },
   { size: '4/0 AWG', amp60: 195, amp75: 230, amp90: 260 },
-  { size: '250 kcmil', amp60: 215, amp75: 255, amp90: 290 },
-  { size: '300 kcmil', amp60: 240, amp75: 285, amp90: 320 },
-  { size: '350 kcmil', amp60: 260, amp75: 310, amp90: 350 },
-  { size: '400 kcmil', amp60: 280, amp75: 335, amp90: 380 },
-  { size: '500 kcmil', amp60: 320, amp75: 380, amp90: 430 },
-  { size: '600 kcmil', amp60: 355, amp75: 420, amp90: 475 },
-  { size: '700 kcmil', amp60: 385, amp75: 460, amp90: 520 },
-  { size: '750 kcmil', amp60: 400, amp75: 475, amp90: 535 },
-  { size: '1000 kcmil', amp60: 455, amp75: 545, amp90: 615 }
+  { size: '250 KCMIL', amp60: 215, amp75: 255, amp90: 290 },
+  { size: '300 KCMIL', amp60: 240, amp75: 285, amp90: 320 },
+  { size: '350 KCMIL', amp60: 260, amp75: 310, amp90: 350 },
+  { size: '400 KCMIL', amp60: 280, amp75: 335, amp90: 380 },
+  { size: '500 KCMIL', amp60: 320, amp75: 380, amp90: 430 },
+  { size: '600 KCMIL', amp60: 355, amp75: 420, amp90: 475 },
+  { size: '700 KCMIL', amp60: 385, amp75: 460, amp90: 520 },
+  { size: '750 KCMIL', amp60: 400, amp75: 475, amp90: 535 },
+  { size: '1000 KCMIL', amp60: 455, amp75: 545, amp90: 615 }
 ];
 
 export const aluminumAmpacityTable: AmpacityRow[] = [
@@ -70,15 +70,15 @@ export const aluminumAmpacityTable: AmpacityRow[] = [
   { size: '2/0 AWG', amp60: 115, amp75: 135, amp90: 150 },
   { size: '3/0 AWG', amp60: 130, amp75: 155, amp90: 175 },
   { size: '4/0 AWG', amp60: 150, amp75: 180, amp90: 205 },
-  { size: '250 kcmil', amp60: 170, amp75: 205, amp90: 230 },
-  { size: '300 kcmil', amp60: 190, amp75: 230, amp90: 260 },
-  { size: '350 kcmil', amp60: 210, amp75: 250, amp90: 280 },
-  { size: '400 kcmil', amp60: 225, amp75: 270, amp90: 305 },
-  { size: '500 kcmil', amp60: 260, amp75: 310, amp90: 350 },
-  { size: '600 kcmil', amp60: 285, amp75: 340, amp90: 385 },
-  { size: '700 kcmil', amp60: 310, amp75: 375, amp90: 425 },
-  { size: '750 kcmil', amp60: 320, amp75: 385, amp90: 435 },
-  { size: '1000 kcmil', amp60: 375, amp75: 445, amp90: 500 }
+  { size: '250 KCMIL', amp60: 170, amp75: 205, amp90: 230 },
+  { size: '300 KCMIL', amp60: 190, amp75: 230, amp90: 260 },
+  { size: '350 KCMIL', amp60: 210, amp75: 250, amp90: 280 },
+  { size: '400 KCMIL', amp60: 225, amp75: 270, amp90: 305 },
+  { size: '500 KCMIL', amp60: 260, amp75: 310, amp90: 350 },
+  { size: '600 KCMIL', amp60: 285, amp75: 340, amp90: 385 },
+  { size: '700 KCMIL', amp60: 310, amp75: 375, amp90: 425 },
+  { size: '750 KCMIL', amp60: 320, amp75: 385, amp90: 435 },
+  { size: '1000 KCMIL', amp60: 375, amp75: 445, amp90: 500 }
 ];
 
 // Equipment Grounding Conductor sizing lookup based on Overcurrent Device / Current
@@ -95,23 +95,152 @@ export const equipmentGroundTable = [
   { ampacity: 600, copperSize: '1 AWG', aluminumSize: '2/0 AWG' },
   { ampacity: 800, copperSize: '1/0 AWG', aluminumSize: '3/0 AWG' },
   { ampacity: 1000, copperSize: '2/0 AWG', aluminumSize: '4/0 AWG' },
-  { ampacity: 1200, copperSize: '3/0 AWG', aluminumSize: '250 kcmil' },
-  { ampacity: 1600, copperSize: '4/0 AWG', aluminumSize: '350 kcmil' },
-  { ampacity: 2000, copperSize: '250 kcmil', aluminumSize: '400 kcmil' },
-  { ampacity: 2500, copperSize: '350 kcmil', aluminumSize: '600 kcmil' },
-  { ampacity: 3000, copperSize: '400 kcmil', aluminumSize: '600 kcmil' },
-  { ampacity: 4000, copperSize: '500 kcmil', aluminumSize: '750 kcmil' },
-  { ampacity: 5000, copperSize: '700 kcmil', aluminumSize: '1200* / 1250** kcmil' },
-  { ampacity: 6000, copperSize: '800 kcmil', aluminumSize: '1200* / 1250** kcmil' }
+  { ampacity: 1200, copperSize: '3/0 AWG', aluminumSize: '250 KCMIL' },
+  { ampacity: 1600, copperSize: '4/0 AWG', aluminumSize: '350 KCMIL' },
+  { ampacity: 2000, copperSize: '250 KCMIL', aluminumSize: '400 KCMIL' },
+  { ampacity: 2500, copperSize: '350 KCMIL', aluminumSize: '600 KCMIL' },
+  { ampacity: 3000, copperSize: '400 KCMIL', aluminumSize: '600 KCMIL' },
+  { ampacity: 4000, copperSize: '500 KCMIL', aluminumSize: '750 KCMIL' },
+  { ampacity: 5000, copperSize: '700 KCMIL', aluminumSize: '1200* / 1250** KCMIL' },
+  { ampacity: 6000, copperSize: '800 KCMIL', aluminumSize: '1200* / 1250** KCMIL' }
+];
+
+// Grounding Electrode Conductor (GEC) size breakpoints, derived from NEC Table 250.66,
+// keyed by the largest ungrounded (phase) conductor size for the service/feeder.
+export const copperGecBreakpoints = [
+  { maxSize: '2 AWG', gec: '8 AWG' },
+  { maxSize: '1/0 AWG', gec: '6 AWG' },
+  { maxSize: '3/0 AWG', gec: '4 AWG' },
+  { maxSize: '350 KCMIL', gec: '2 AWG' },
+  { maxSize: '600 KCMIL', gec: '1/0 AWG' },
+  { maxSize: '1000 KCMIL', gec: '2/0 AWG' }
+];
+
+export const aluminumGecBreakpoints = [
+  { maxSize: '1/0 AWG', gec: '6 AWG' },
+  { maxSize: '3/0 AWG', gec: '4 AWG' },
+  { maxSize: '250 KCMIL', gec: '2 AWG' },
+  { maxSize: '500 KCMIL', gec: '1/0 AWG' },
+  { maxSize: '750 KCMIL', gec: '3/0 AWG' },
+  { maxSize: '1000 KCMIL', gec: '4/0 AWG' }
 ];
 
 // Grounding Electrode Conductor sizing (NEC Table 250.66)
 export const groundingElectrodeTable = [
   { copperUnloaded: '2 AWG or smaller', aluminumUnloaded: '1/0 AWG or smaller', copperGec: '8 AWG', aluminumGec: '6 AWG' },
   { copperUnloaded: '1 or 1/0 AWG', aluminumUnloaded: '2/0 or 3/0 AWG', copperGec: '6 AWG', aluminumGec: '4 AWG' },
-  { copperUnloaded: '2/0 or 3/0 AWG', aluminumUnloaded: '4/0 AWG or 250 kcmil', copperGec: '4 AWG', aluminumGec: '2 AWG' },
-  { copperUnloaded: 'Over 3/0 AWG through 350 kcmil', aluminumUnloaded: 'Over 250 through 500 kcmil', copperGec: '2 AWG', aluminumGec: '1/0 AWG' },
-  { copperUnloaded: 'Over 350 through 600 kcmil', aluminumUnloaded: 'Over 500 through 900 kcmil', copperGec: '1/0 AWG', aluminumGec: '3/0 AWG' },
-  { copperUnloaded: 'Over 600 through 1100 kcmil', aluminumUnloaded: 'Over 900 through 1750 kcmil', copperGec: '2/0 AWG', aluminumGec: '4/0 AWG' },
-  { copperUnloaded: 'Over 1100 kcmil', aluminumUnloaded: 'Over 1750 kcmil', copperGec: '3/0 AWG', aluminumGec: '250 kcmil' }
+  { copperUnloaded: '2/0 or 3/0 AWG', aluminumUnloaded: '4/0 AWG or 250 KCMIL', copperGec: '4 AWG', aluminumGec: '2 AWG' },
+  { copperUnloaded: 'Over 3/0 AWG through 350 KCMIL', aluminumUnloaded: 'Over 250 through 500 KCMIL', copperGec: '2 AWG', aluminumGec: '1/0 AWG' },
+  { copperUnloaded: 'Over 350 through 600 KCMIL', aluminumUnloaded: 'Over 500 through 900 KCMIL', copperGec: '1/0 AWG', aluminumGec: '3/0 AWG' },
+  { copperUnloaded: 'Over 600 through 1100 KCMIL', aluminumUnloaded: 'Over 900 through 1750 KCMIL', copperGec: '2/0 AWG', aluminumGec: '4/0 AWG' },
+  { copperUnloaded: 'Over 1100 KCMIL', aluminumUnloaded: 'Over 1750 KCMIL', copperGec: '3/0 AWG', aluminumGec: '250 KCMIL' }
 ];
+
+export type InsulationType = 'THHN/THWN-2' | 'XHHW-2';
+
+export const INSULATION_TYPES: InsulationType[] = ['THHN/THWN-2', 'XHHW-2'];
+
+// NEC Chapter 9, Table 5 — approximate cross-sectional area of insulated conductors (in²),
+// used for conduit fill sizing. BEST-EFFORT VALUES — commonly published NEC data reproduced
+// from memory, not sourced from a specific code edition. Verify against your own code book
+// before relying on this for a permit submission.
+//
+// XHHW-2 areas are approximated here as equal to THHN/THWN-2 (their dimensions are close for
+// most sizes in current NEC editions) — replace with your code book's actual Table 5 XHHW-2
+// column if it differs for the sizes you use.
+const thhnThwn2Areas: Record<string, number> = {
+  '14 AWG': 0.0097,
+  '12 AWG': 0.0133,
+  '10 AWG': 0.0211,
+  '8 AWG': 0.0366,
+  '6 AWG': 0.0507,
+  '4 AWG': 0.0824,
+  '3 AWG': 0.0973,
+  '2 AWG': 0.1158,
+  '1 AWG': 0.1562,
+  '1/0 AWG': 0.1855,
+  '2/0 AWG': 0.2223,
+  '3/0 AWG': 0.2679,
+  '4/0 AWG': 0.3237,
+  '250 KCMIL': 0.3970,
+  '300 KCMIL': 0.4536,
+  '350 KCMIL': 0.5049,
+  '400 KCMIL': 0.5563,
+  '500 KCMIL': 0.6619,
+  '600 KCMIL': 0.7901,
+  '700 KCMIL': 0.8977,
+  '750 KCMIL': 0.9394,
+  '1000 KCMIL': 1.1882
+};
+
+export const conductorAreaTable: Record<InsulationType, Record<string, number>> = {
+  'THHN/THWN-2': thhnThwn2Areas,
+  'XHHW-2': thhnThwn2Areas
+};
+
+export type ConduitType = 'EMT' | 'PVC Sch 40' | 'PVC Sch 80' | 'RMC';
+
+export const CONDUIT_TYPES: ConduitType[] = ['EMT', 'PVC Sch 40', 'PVC Sch 80', 'RMC'];
+
+// Short label appended to a trade size so conduit size always carries its type,
+// e.g. computeConduitSize('1"') + this -> `1" PVC`.
+export const CONDUIT_TYPE_LABELS: Record<ConduitType, string> = {
+  'EMT': 'EMT',
+  'PVC Sch 40': 'PVC',
+  'PVC Sch 80': 'PVC-80',
+  'RMC': 'RMC'
+};
+
+// NEC Chapter 9, Table 4 — total (100%) internal cross-sectional area (in²) per trade size,
+// by conduit type. Usable fill area = total area x fill fraction (53% for 1 conductor,
+// 31% for 2 conductors, 40% for 3 or more). BEST-EFFORT VALUES — see note above.
+export const conduitTotalAreaTable: Record<ConduitType, { size: string; area: number }[]> = {
+  'EMT': [
+    { size: '1/2"', area: 0.304 },
+    { size: '3/4"', area: 0.533 },
+    { size: '1"', area: 0.864 },
+    { size: '1-1/4"', area: 1.496 },
+    { size: '1-1/2"', area: 2.036 },
+    { size: '2"', area: 3.356 },
+    { size: '2-1/2"', area: 5.858 },
+    { size: '3"', area: 8.846 },
+    { size: '3-1/2"', area: 11.545 },
+    { size: '4"', area: 14.753 }
+  ],
+  'PVC Sch 40': [
+    { size: '1/2"', area: 0.285 },
+    { size: '3/4"', area: 0.508 },
+    { size: '1"', area: 0.832 },
+    { size: '1-1/4"', area: 1.453 },
+    { size: '1-1/2"', area: 1.986 },
+    { size: '2"', area: 3.291 },
+    { size: '2-1/2"', area: 4.695 },
+    { size: '3"', area: 7.268 },
+    { size: '3-1/2"', area: 9.737 },
+    { size: '4"', area: 12.554 }
+  ],
+  'PVC Sch 80': [
+    { size: '1/2"', area: 0.217 },
+    { size: '3/4"', area: 0.409 },
+    { size: '1"', area: 0.688 },
+    { size: '1-1/4"', area: 1.237 },
+    { size: '1-1/2"', area: 1.711 },
+    { size: '2"', area: 2.874 },
+    { size: '2-1/2"', area: 4.119 },
+    { size: '3"', area: 6.442 },
+    { size: '3-1/2"', area: 8.688 },
+    { size: '4"', area: 11.258 }
+  ],
+  'RMC': [
+    { size: '1/2"', area: 0.314 },
+    { size: '3/4"', area: 0.549 },
+    { size: '1"', area: 0.887 },
+    { size: '1-1/4"', area: 1.526 },
+    { size: '1-1/2"', area: 2.071 },
+    { size: '2"', area: 3.408 },
+    { size: '2-1/2"', area: 4.866 },
+    { size: '3"', area: 7.499 },
+    { size: '3-1/2"', area: 10.010 },
+    { size: '4"', area: 12.882 }
+  ]
+};
