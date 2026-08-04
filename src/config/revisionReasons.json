@@ -1,0 +1,8 @@
+{
+  "_readme": "Preset Description options for Revision History rows after the first (Rev A, which defaults to the initial permit submission). Edit this list to change what shows up in the dropdown.",
+  "options": [
+    "AHJ REJECTION",
+    "UTILITY REJECTION",
+    "ELECTRICAL UPDATE"
+  ]
+}

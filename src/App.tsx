@@ -9,23 +9,38 @@ import {
   DEFAULT_G02_COLUMNS,
   GeneralNotesColumn,
   GeneralNotesSection,
-  SldBlockMapping,
-  SldBlockMappingEntry
+  buildLoadScheduleRows,
+  buildVoltageDropTableRows,
+  splitCodeNotes,
+  DEFAULT_ADDITIONAL_CODE_NOTES,
+  collectProjectImages,
+  SldBlockMappingEntry,
+  getLoadSchedulePanels,
+  getAllLoadSchedulePanels,
+  loadScheduleBlockName,
+  applyAutoSheetTitles
 } from "./utils/lispGenerator";
-import { buildSldTree } from "./utils/sldTopology";
 import { PanelHeaderInfo, PanelPhaseConfig, SavedPanel } from "./types/nec";
+import { SldEquipmentKind } from "./types/sld";
 import { generateMultiSheetPdf, downloadPdf } from "./utils/pdfGenerator";
 import WireSizer from "./components/WireSizer";
 import OcpdSizer from "./components/OcpdSizer";
+import EquipmentTagList from "./components/EquipmentTagList";
+import SldMiniPreview from "./components/SldMiniPreview";
 import ConduitSchedule from "./components/ConduitSchedule";
 import VoltageDropSchedule from "./components/VoltageDropSchedule";
 import PanelLoadSchedule from "./components/PanelLoadSchedule";
-import SldDiagram from "./components/SldDiagram";
 import LookupTables from "./components/LookupTables";
+import TemplateBlockPreview from "./components/TemplateBlockPreview";
+import SheetPdfPreview from "./components/SheetPdfPreview";
 import NotesEditor, { parseNotesItems, formatNotesContent } from "./components/NotesEditor";
+import revisionReasonsConfig from "./config/revisionReasons.json";
+import labelsConfig from "./config/labels.json";
+import defaultsLibraryCategoriesConfig from "./config/defaultsLibraryCategories.json";
 import { 
-  Copy, 
-  Check, 
+  Copy,
+  Check,
+  Download,
   Plus, 
   X, 
   FolderSync, 
@@ -52,12 +67,40 @@ import {
   CheckSquare,
   Square,
   GitBranch,
-  Zap
+  Zap,
+  RefreshCcw
 } from "lucide-react";
 
 // Default MLeader + MText label for G-01's Location Map / Vicinity Map blocks — applies until
 // the user right-clicks and overrides it, so the common case needs no manual entry.
 const DEFAULT_LEADER_TEXT = "PROPOSED EVCS LOCATION";
+
+// Wrapping next/previous lookup for the arrow-key tab navigation (Up/Down/Left/Right,
+// Ctrl+Left/Right) — shared by every tab row it cycles through.
+function cycleValue<T>(order: readonly T[], current: T, dir: 1 | -1): T {
+  const idx = order.indexOf(current);
+  const nextIdx = idx === -1 ? 0 : (idx + dir + order.length) % order.length;
+  return order[nextIdx];
+}
+
+// A brand-new project's blank ProjectInfo — shared between the initial useState fallback and the
+// "Reset Inputs" button so both produce the exact same blank slate.
+const BLANK_PROJECT_INFO: ProjectInfo = {
+  projectName: "",
+  address: "",
+  city: "",
+  state: "",
+  zip: "",
+  siteCoordinates: "",
+  county: "",
+  permittingAuthority: "",
+  utility: "",
+  projectScope: DEFAULT_PROJECT_SCOPE
+};
+
+// Strips the "(Table)"/"(MText)" suffix for display — the block name itself ("TEMPLATE BLOCK")
+// already matches the real dynamic block name inside the .dwg, so no aliasing is needed.
+const displayBlockName = (name: string) => name.replace(/\s*\((Table|MText)\)/i, "");
 
 // Template Manager > Template Block sub-nav categories. Display order and sheet coordinates are
 // per-project (projectInfo.templateBlockOrder / templateBlockCoords), set via right-click on a
@@ -94,11 +137,8 @@ function composeApplicableCodesText(info: ProjectInfo): string {
         `${info.ibcYear || 2021} INTERNATIONAL BUILDING CODE (IBC)`,
         `${info.ifcYear || 2021} INTERNATIONAL FIRE CODE (IFC)`,
       ];
-  return [
-    "NFPA 70E - STANDARD FOR ELECTRICAL SAFETY IN THE WORKFORCE",
-    ...codeLines,
-    "ADDITIONALLY, CONFORM TO ALL LOCAL ORDINANCES AND REQUIREMENTS",
-  ].join("\n");
+  const { before: codeNotesBefore, after: codeNotesAfter } = splitCodeNotes(info.additionalCodeNotes);
+  return [...codeNotesBefore, ...codeLines, ...codeNotesAfter].join("\n");
 }
 
 function composeLocationInfoText(info: ProjectInfo): string {
@@ -113,6 +153,15 @@ function composeLocationInfoText(info: ProjectInfo): string {
     ["UTILITY", info.utility || ""],
   ];
   return rows.map(([label, val]) => `${label} : ${val}`.toUpperCase()).join("\n");
+}
+
+// ASCE/SEI edition tracks the *building* code (IBC for NEC projects, CBC for CEC projects) that
+// references it — not the electrical code — per labels.json's asceByBuildingCodeYear thresholds.
+function deriveAsceFromBuildingCode(info: ProjectInfo): string {
+  const year = (info.codeStandard || "NEC") === "CEC" ? (info.cbcYear || 2025) : (info.ibcYear || 2021);
+  const tiers = labelsConfig.asceByBuildingCodeYear as { minYear: number; value: string }[];
+  const match = tiers.find(t => year >= t.minYear);
+  return match?.value || "";
 }
 
 type ProjectScopeFieldKey = "numEvcs" | "evcsMfgModel" | "evcsMounting" | "pedestalQty" | "bollardQty" | "signageQty" | "numAccessibleEvcs" | "asce" | "windSpeed" | "snowLoad" | "windExposureCat" | "riskCategory";
@@ -154,11 +203,19 @@ export default function App() {
               currentBlocks = defaultConfig.blocks;
             }
           }
-          
-          // Ensure RIGHT SIDE TITLE BLOCK is registered on all layouts
-          if (!currentBlocks.some(b => b.name.toUpperCase().includes("RIGHT SIDE TITLE BLOCK") || b.name.toUpperCase().includes("RIGHT TITLE BLOCK"))) {
+
+          // Rename pre-existing "RIGHT SIDE TITLE BLOCK"/"RIGHT TITLE BLOCK" blocks (old internal
+          // name) to the real BricsCAD dynamic block name "TEMPLATE BLOCK" — pure rename, no data loss.
+          currentBlocks = currentBlocks.map(b =>
+            /RIGHT SIDE TITLE BLOCK|RIGHT TITLE BLOCK/i.test(b.name)
+              ? { ...b, name: b.name.replace(/RIGHT SIDE TITLE BLOCK|RIGHT TITLE BLOCK/i, "TEMPLATE BLOCK") }
+              : b
+          );
+
+          // Ensure TEMPLATE BLOCK is registered on all layouts
+          if (!currentBlocks.some(b => b.name.toUpperCase().includes("TEMPLATE BLOCK") || b.name.toUpperCase().includes("RIGHT TITLE BLOCK"))) {
             currentBlocks = [
-              { name: "RIGHT SIDE TITLE BLOCK (Table)", x: 32.125, y: 23.625, scale: 1.0, visible: true, locked: true },
+              { name: "TEMPLATE BLOCK (Table)", x: 32.125, y: 23.625, scale: 1.0, visible: true, locked: true },
               ...currentBlocks
             ];
           }
@@ -176,6 +233,77 @@ export default function App() {
           if (layout.name === "E-03" && !currentBlocks.some(b => b.name.toUpperCase().includes("OCPD"))) {
             const ocpdDefault = DEFAULT_LAYOUTS_CONFIG.find(d => d.name === "E-03")?.blocks.find(b => b.name.toUpperCase().includes("OCPD"));
             if (ocpdDefault) currentBlocks = [...currentBlocks, ocpdDefault];
+          }
+
+          // Ensure E-03.1 has BOTH title blocks registered — "Sheet Title" (LOAD CALCULATIONS,
+          // above the Load Schedule table) and "Voltage Drop Title" (above the Voltage Drop
+          // table) — backfill for prior saves made before either existed or before they were
+          // split into two separate titles.
+          if (layout.name === "E-03.1" && !currentBlocks.some(b => b.name.toUpperCase().includes("SHEET TITLE"))) {
+            const titleDefault = DEFAULT_LAYOUTS_CONFIG.find(d => d.name === "E-03.1")?.blocks.find(b => b.name.toUpperCase().includes("SHEET TITLE"));
+            if (titleDefault) currentBlocks = [titleDefault, ...currentBlocks];
+          }
+          if (layout.name === "E-03.1" && !currentBlocks.some(b => b.name.toUpperCase().includes("VOLTAGE DROP TITLE"))) {
+            const vdTitleDefault = DEFAULT_LAYOUTS_CONFIG.find(d => d.name === "E-03.1")?.blocks.find(b => b.name.toUpperCase().includes("VOLTAGE DROP TITLE"));
+            if (vdTitleDefault) currentBlocks = [vdTitleDefault, ...currentBlocks];
+          }
+
+          // Re-header any pre-existing "CONDUIT SCHEDULE" block from before the Conduit Schedule
+          // tab's data shape was finalized — its real conduitTableData rows were still pouring in
+          // correctly, just under old mismatched column labels ("CONDUIT ID"/"FROM"/"TO"/etc.
+          // instead of TAG ID/PARALLEL RUNS/CONDUCTOR/NEUTRAL/GROUND), which read as "hardcoded."
+          currentBlocks = currentBlocks.map(b => {
+            if (!b.isCustomTable || !b.customTableProps || !b.name.toUpperCase().includes("CONDUIT")) return b;
+            const correctHeaders = ["TAG ID", "PARALLEL RUNS", "CONDUIT SIZE", "CONDUCTOR", "NEUTRAL", "GROUND"];
+            // Total width 1'-4 9/16" (16.5625") — same proportions as the old 11.2" total.
+            const correctColWidths = [2.2183, 2.6620, 2.6620, 3.2535, 3.2535, 2.5133];
+            if (JSON.stringify(b.customTableProps.headers) === JSON.stringify(correctHeaders)
+                && JSON.stringify(b.customTableProps.colWidths) === JSON.stringify(correctColWidths)) return b;
+            return {
+              ...b,
+              customTableProps: {
+                ...b.customTableProps,
+                headers: correctHeaders,
+                colWidths: correctColWidths,
+                rowsData: undefined // stale hardcoded placeholder rows — conduitTableData supplies real rows instead
+              }
+            };
+          });
+
+          // Re-header any pre-existing "VOLTAGE DROP" block created before Source/Termination/
+          // Circuit Type/Conduit Type/Parallel Sets/Ambient Temp were added as their own columns
+          // — the underlying voltageDropRows data already has these fields, they just weren't
+          // being shown in the actual generated table.
+          currentBlocks = currentBlocks.map(b => {
+            if (!b.isCustomTable || !b.customTableProps || !b.name.toUpperCase().includes("VOLTAGE DROP")) return b;
+            const correctHeaders = ["CIRCUIT TAG", "SOURCE", "TERMINATION", "CONDUIT TYPE", "CIRCUIT LENGTH", "PARALLEL SETS", "LOAD CURRENT", "CONDUCTOR SIZE & MAT", "VOLTAGE DROP (V)", "VOLTAGE DROP (%)"];
+            // Total width kept at 2'-5 11/16" (29.6875") after dropping Circuit Type + Ambient Temp.
+            const correctColWidths = [2.6473, 3.4035, 3.4035, 2.6473, 2.6473, 2.4581, 2.6473, 3.7818, 3.0253, 3.0253];
+            if (JSON.stringify(b.customTableProps.headers) === JSON.stringify(correctHeaders)
+                && JSON.stringify(b.customTableProps.colWidths) === JSON.stringify(correctColWidths)) return b;
+            return {
+              ...b,
+              customTableProps: {
+                ...b.customTableProps,
+                numCols: 10,
+                headers: correctHeaders,
+                colWidths: correctColWidths,
+                rowsData: undefined
+              }
+            };
+          });
+
+          // Drop leftover "Ref point" blocks — placeholder coordinate anchors from the old
+          // template that InsertBlockAt (lispGenerator.ts) was inserting as real, visible blocks
+          // on every regenerate. They carry no data of their own, so removing them is a pure
+          // cleanup, not a data migration.
+          currentBlocks = currentBlocks.filter(b => b.name.trim().toLowerCase() !== "ref point");
+
+          // Drop stale auto-created placeholder blocks on E-01/E-02 (old template's NOTES/NA2/
+          // A$C69E32D9E and bollard/reach-range/pick-point entries) — these were auto-populated,
+          // not added by the user, so until they add real blocks these sheets show only TEMPLATE BLOCK.
+          if (layout.name === "E-01" || layout.name === "E-02") {
+            currentBlocks = currentBlocks.filter(b => b.name.toUpperCase().includes("TEMPLATE BLOCK"));
           }
 
           return { ...layout, blocks: currentBlocks };
@@ -200,8 +328,21 @@ export default function App() {
   const [copied, setCopied] = useState<boolean>(false);
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [editingNames, setEditingNames] = useState<Record<number, string>>({});
-  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<"sequence" | "blocks" | "general" | "sld" | "lisp" | "settings">("blocks");
-  const [activeSldPreviewSheet, setActiveSldPreviewSheet] = useState<string>("");
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<"sequence" | "blocks" | "general" | "electrical" | "lisp" | "settings">("blocks");
+  const [lispSubTab, setLispSubTab] = useState<"lisp" | "json">("lisp");
+  const [configFiles, setConfigFiles] = useState<string[]>([]);
+  const [activeConfigFile, setActiveConfigFile] = useState<string>("");
+  const [configFileContent, setConfigFileContent] = useState<string>("");
+  const [configFileError, setConfigFileError] = useState<string>("");
+  const [configSaveStatus, setConfigSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [activeElectricalCalcTab, setActiveElectricalCalcTab] = useState<
+    "inputs" | "ocpd" | "wiresize" | "conduit" | "loadschedule" | "voltagedrop"
+  >("inputs");
+  const [activeOcpdCalcSheet, setActiveOcpdCalcSheet] = useState<string>("");
+  const [activeWiresizeCalcSheet, setActiveWiresizeCalcSheet] = useState<string>("");
+  const [activeConduitCalcSheet, setActiveConduitCalcSheet] = useState<string>("");
+  const [activeLoadScheduleCalcSheet, setActiveLoadScheduleCalcSheet] = useState<string>("");
+  const [activeVoltageDropCalcSheet, setActiveVoltageDropCalcSheet] = useState<string>("");
   const [activeSettingsSubTab, setActiveSettingsSubTab] = useState<"users" | "permissions">("users");
 
   // User Access Control List state
@@ -225,25 +366,37 @@ export default function App() {
   });
   const [newUsername, setNewUsername] = useState<string>("");
   const [newUserRole, setNewUserRole] = useState<"Admin" | "CAD Designer" | "Engineer" | "Viewer">("CAD Designer");
-  const [activeInputSubTab, setActiveInputSubTab] = useState<"general" | "electrical" | "specs" | "nectables">("general");
-  const [activeElectricalTool, setActiveElectricalTool] = useState<"ocpd" | "wiresize" | "conduit" | "equipment">("ocpd");
-  const [selectedEquipmentPanelSheet, setSelectedEquipmentPanelSheet] = useState<string>("");
-  const [newSubPanelName, setNewSubPanelName] = useState<string>("");
-  const [revealedElectricalPreviews, setRevealedElectricalPreviews] = useState<Record<string, boolean>>({});
-  const [activeGeneralSection, setActiveGeneralSection] = useState<"inputs" | "notes" | "template" | "library">("inputs");
+  const [activeInputSubTab, setActiveInputSubTab] = useState<"general" | "specs" | "nectables" | "library">("general");
+  const [activeLibrarySection, setActiveLibrarySection] = useState<"notes" | "mleaders" | "defaults">("notes");
+  const [selectedMleaderLibrarySheet, setSelectedMleaderLibrarySheet] = useState("");
+  const [selectedMleaderLibraryBlock, setSelectedMleaderLibraryBlock] = useState("");
+  const [mleaderLibrarySearch, setMleaderLibrarySearch] = useState("");
+  const [activeGeneralSection, setActiveGeneralSection] = useState<"inputs" | "notes" | "template" | "mleaders">("inputs");
   const [selectedNotesLibrarySheet, setSelectedNotesLibrarySheet] = useState("");
   const [notesLibrarySearch, setNotesLibrarySearch] = useState("");
-  const [activeSheetSlide, setActiveSheetSlide] = useState<"inputs" | "tables">("inputs");
+  const [activeSheetSlide, setActiveSheetSlide] = useState<"inputs" | "tables" | "layout">("inputs");
   const [activeTablesCategory, setActiveTablesCategory] = useState<string>("details");
   const [activeTemplateCategory, setActiveTemplateCategory] = useState<
     "logo" | "system" | "projectinfo" | "revhistory" | "companyinfo" | "sheetinfo"
   >("logo");
-  const [newRevRow, setNewRevRow] = useState({ rev: "", date: "", description: "", by: "" });
   const [showMapper, setShowMapper] = useState(false);
   const [hiddenTabs, setHiddenTabs] = useState<string[]>([]);
   const [exportPdfMenu, setExportPdfMenu] = useState<{ x: number; y: number } | null>(null);
   const [selectedPdfSheets, setSelectedPdfSheets] = useState<string[] | null>(null); // null = not yet touched, defaults to "all"
   const [showTabVisibilityDropdown, setShowTabVisibilityDropdown] = useState(false);
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    try {
+      const saved = localStorage.getItem("bricscad_theme");
+      if (saved === "light" || saved === "dark") return saved;
+    } catch {}
+    return "light";
+  });
+  useEffect(() => {
+    document.body.className = theme === "dark" ? "mode-dark" : "mode-light";
+    try {
+      localStorage.setItem("bricscad_theme", theme);
+    } catch {}
+  }, [theme]);
 
   // Default template text blocks are edited via right-click > Edit, not direct typing
   const [editingBlockKey, setEditingBlockKey] = useState<string | null>(null);
@@ -272,31 +425,249 @@ export default function App() {
         return parsed;
       }
     } catch {}
-    return { 
-      projectName: "", 
-      address: "", 
-      city: "", 
-      state: "", 
-      zip: "",
-      siteCoordinates: "",
-      county: "",
-      permittingAuthority: "",
-      utility: "",
-      projectScope: DEFAULT_PROJECT_SCOPE 
-    };
+    return BLANK_PROJECT_INFO;
   });
 
+  // Undo/Redo — a single combined (layouts + projectInfo) history stack, since almost every edit
+  // touches one or both (e.g. updateProjectInfoSynced writes both in the same logical action).
+  // Snapshots are pushed BEFORE a change is applied, so "Undo" restores the state as it was right
+  // before the most recent edit. Throttled so a fast burst (typing in a text field fires one
+  // update per keystroke) collapses into a single undo step instead of one per character. A real
+  // edit (pushUndoSnapshot) clears the redo stack, same as any standard editor. Keyboard-only
+  // (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or +Y) — no visible button, so no need to track canUndo/canRedo.
+  const undoStackRef = useRef<{ layouts: LayoutConfig[]; projectInfo: ProjectInfo }[]>([]);
+  const redoStackRef = useRef<{ layouts: LayoutConfig[]; projectInfo: ProjectInfo }[]>([]);
+  const lastUndoPushRef = useRef<number>(0);
+  const pushUndoSnapshot = (snapshotLayouts: LayoutConfig[], snapshotProjectInfo: ProjectInfo) => {
+    const now = Date.now();
+    if (undoStackRef.current.length > 0 && now - lastUndoPushRef.current < 700) return;
+    lastUndoPushRef.current = now;
+    undoStackRef.current = [...undoStackRef.current.slice(-49), { layouts: snapshotLayouts, projectInfo: snapshotProjectInfo }];
+    redoStackRef.current = [];
+  };
+  const handleUndo = () => {
+    const prev = undoStackRef.current.pop();
+    if (!prev) return;
+    redoStackRef.current = [...redoStackRef.current, { layouts, projectInfo }];
+    lastUndoPushRef.current = 0; // next edit after an undo always starts a fresh snapshot
+    setLayouts(prev.layouts);
+    setProjectInfo(prev.projectInfo);
+    try {
+      localStorage.setItem("bricscad_layouts_config", JSON.stringify(prev.layouts));
+      localStorage.setItem("bricscad_project_info", JSON.stringify(prev.projectInfo));
+    } catch {}
+    saveLispWithProject(prev.layouts, prev.projectInfo);
+  };
+  const handleRedo = () => {
+    const next = redoStackRef.current.pop();
+    if (!next) return;
+    undoStackRef.current = [...undoStackRef.current, { layouts, projectInfo }];
+    lastUndoPushRef.current = 0;
+    setLayouts(next.layouts);
+    setProjectInfo(next.projectInfo);
+    try {
+      localStorage.setItem("bricscad_layouts_config", JSON.stringify(next.layouts));
+      localStorage.setItem("bricscad_project_info", JSON.stringify(next.projectInfo));
+    } catch {}
+    saveLispWithProject(next.layouts, next.projectInfo);
+  };
+
+  // Refs mirroring the latest render's values, read by the single global keydown listener below
+  // so it can stay registered once ([] deps) instead of re-subscribing on every keystroke/render.
+  const layoutsRef = useRef(layouts);
+  layoutsRef.current = layouts;
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const activeCodeRef = useRef("");
+  const activeWorkspaceTabRef = useRef(activeWorkspaceTab);
+  activeWorkspaceTabRef.current = activeWorkspaceTab;
+  const hiddenTabsRef = useRef(hiddenTabs);
+  hiddenTabsRef.current = hiddenTabs;
+  const activeInputSubTabRef = useRef(activeInputSubTab);
+  activeInputSubTabRef.current = activeInputSubTab;
+  const activeElectricalCalcTabRef = useRef(activeElectricalCalcTab);
+  activeElectricalCalcTabRef.current = activeElectricalCalcTab;
+  const activeTemplateCategoryRef = useRef(activeTemplateCategory);
+  activeTemplateCategoryRef.current = activeTemplateCategory;
+
+  useEffect(() => {
+    const isTypingTarget = (el: Element | null) => {
+      if (!el) return false;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (el as HTMLElement).isContentEditable;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      const ctrlOrCmd = e.ctrlKey || e.metaKey;
+      if (ctrlOrCmd && !e.shiftKey && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+      if (ctrlOrCmd && (e.key.toLowerCase() === "y" || (e.shiftKey && e.key.toLowerCase() === "z"))) {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if (ctrlOrCmd && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        saveLispToDisk(layoutsRef.current);
+        return;
+      }
+      if (ctrlOrCmd && e.shiftKey && e.key.toLowerCase() === "c") {
+        e.preventDefault();
+        navigator.clipboard.writeText(activeCodeRef.current);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+        return;
+      }
+
+      // Tab navigation — Up/Down cycles the current "vertical" sidebar nav (if any), Left/Right
+      // cycles the current "internal" horizontal tab row, Ctrl/Cmd+Left/Right cycles the
+      // outermost "external" workspace tab row. Skipped entirely while typing in a field so
+      // normal text-cursor movement (including Ctrl+Left/Right word-jump) keeps working.
+      const isArrow = e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight";
+      if (!isArrow || isTypingTarget(document.activeElement)) return;
+
+      const workspaceOrder = (["sequence", "blocks", "general", "electrical", "lisp"] as const)
+        .filter(t => !hiddenTabsRef.current.includes(t));
+
+      if (ctrlOrCmd && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+        e.preventDefault();
+        setActiveWorkspaceTab(cycleValue(workspaceOrder, activeWorkspaceTabRef.current, e.key === "ArrowRight" ? 1 : -1));
+        return;
+      }
+
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        const dir = e.key === "ArrowRight" ? 1 : -1;
+        if (activeWorkspaceTabRef.current === "blocks") {
+          e.preventDefault();
+          const sheetOrder = ["__TEMPLATE__", ...layoutsRef.current.map(l => l.name)];
+          setActiveTab(cycleValue(sheetOrder, activeTabRef.current, dir));
+        } else if (activeWorkspaceTabRef.current === "general") {
+          e.preventDefault();
+          const subTabOrder = ["general", "library", "specs", "nectables"] as const;
+          setActiveInputSubTab(cycleValue([...subTabOrder], activeInputSubTabRef.current, dir));
+        }
+        return;
+      }
+
+      // ArrowUp / ArrowDown
+      const dir = e.key === "ArrowDown" ? 1 : -1;
+      if (activeWorkspaceTabRef.current === "electrical") {
+        e.preventDefault();
+        const calcOrder = ["inputs", "ocpd", "wiresize", "conduit", "loadschedule", "voltagedrop"] as const;
+        setActiveElectricalCalcTab(cycleValue([...calcOrder], activeElectricalCalcTabRef.current, dir));
+      } else if (activeWorkspaceTabRef.current === "blocks" && activeTabRef.current === "__TEMPLATE__") {
+        e.preventDefault();
+        const categoryOrder = ["logo", "system", "projectinfo", "revhistory", "companyinfo", "sheetinfo"] as const;
+        setActiveTemplateCategory(cycleValue([...categoryOrder], activeTemplateCategoryRef.current, dir));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const updateProjectInfo = (updated: ProjectInfo) => {
+    pushUndoSnapshot(layouts, projectInfo);
     setProjectInfo(updated);
     try { localStorage.setItem("bricscad_project_info", JSON.stringify(updated)); } catch {};
     saveLispWithProject(layouts, updated);
+    // Keep src/config/notes.json in sync with the Notes Library every time it changes here,
+    // so the file always reflects what's shown in the web UI (fire-and-forget; local state/
+    // localStorage remain the source of truth if this request fails).
+    fetch("/api/save-notes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ notesLibrary: updated.notesLibrary || [] }),
+    }).catch(() => {});
   };
+
+  // On first load, pull notes.json from disk so the Notes Library persists across browsers/
+  // machines instead of living only in this browser's localStorage. Only fills in notes when
+  // none are set locally yet, so it never clobbers in-progress local edits.
+  useEffect(() => {
+    if (projectInfo.notesLibrary && projectInfo.notesLibrary.length > 0) return;
+    fetch("/api/read-notes")
+      .then(res => res.json())
+      .then(data => {
+        if (Array.isArray(data.notesLibrary) && data.notesLibrary.length > 0) {
+          setProjectInfo(prev => {
+            if (prev.notesLibrary && prev.notesLibrary.length > 0) return prev;
+            const merged = { ...prev, notesLibrary: data.notesLibrary };
+            try { localStorage.setItem("bricscad_project_info", JSON.stringify(merged)); } catch {}
+            return merged;
+          });
+        }
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // One-time backfill: seed the M-Leaders Library with whatever leader labels already exist on
+  // Location Map / Vicinity Map blocks across the project (explicit edits, or the default label
+  // if never customized), so the library isn't empty the first time this tab is opened.
+  useEffect(() => {
+    if (projectInfo.mleaderLibrary && projectInfo.mleaderLibrary.length > 0) return;
+    const existingTexts = new Set<string>();
+    layouts.forEach(l => {
+      (l.blocks || []).forEach(b => {
+        const n = b.name.toUpperCase();
+        if (n.includes("LOCATION MAP") || n.includes("VICINITY MAP")) {
+          const text = (b.leaderText !== undefined ? b.leaderText : DEFAULT_LEADER_TEXT).trim();
+          if (text) existingTexts.add(text);
+        }
+      });
+    });
+    if (existingTexts.size === 0) return;
+    setProjectInfo(prev => {
+      if (prev.mleaderLibrary && prev.mleaderLibrary.length > 0) return prev;
+      const merged = { ...prev, mleaderLibrary: Array.from(existingTexts) };
+      try { localStorage.setItem("bricscad_project_info", JSON.stringify(merged)); } catch {}
+      return merged;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // One-time backfill: seed each Defaults Library category with its standard option list (from
+  // defaultsLibraryCategories.json's "seed") PLUS whatever value is already set in THIS project
+  // for that field — so a block isn't just generic options, it also shows/keeps values already
+  // created here (e.g. a Designer Name already typed in, or a NEC year already picked).
+  useEffect(() => {
+    const current = projectInfo.defaultsLibrary || {};
+    const projectFields = projectInfo as unknown as Record<string, unknown>;
+    let changed = false;
+    const next: Record<string, string[]> = { ...current };
+    defaultsLibraryCategoriesConfig.categories.forEach(cat => {
+      if (current[cat.key] && current[cat.key].length > 0) return; // already has values, don't touch
+      const values = new Set<string>(cat.seed);
+      const projectValue = projectFields[cat.key];
+      if (typeof projectValue === "string" && projectValue.trim() !== "") values.add(projectValue.trim());
+      if (typeof projectValue === "number") values.add(String(projectValue));
+      if (values.size === 0) return;
+      next[cat.key] = Array.from(values);
+      changed = true;
+    });
+    if (!changed) return;
+    setProjectInfo(prev => {
+      const prevLibrary = prev.defaultsLibrary || {};
+      const stillNeeded = Object.keys(next).some(k => !prevLibrary[k] || prevLibrary[k].length === 0);
+      if (!stillNeeded) return prev;
+      const merged = { ...prev, defaultsLibrary: { ...prevLibrary, ...next } };
+      try { localStorage.setItem("bricscad_project_info", JSON.stringify(merged)); } catch {}
+      return merged;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Updates ProjectInfo and re-syncs every G-01 block whose text is derived from it (Title
   // Block, Applicable Codes, Location Information, Project Scope of Work) — used by both the
   // Input Tab's General Inputs fields and G-01's own right-click popups so edits from either
   // surface stay consistent.
   const updateProjectInfoSynced = (updated: ProjectInfo) => {
+    // ASCE/SEI edition auto-tracks the building code year until the user picks one by hand.
+    if (updated.asceAuto !== false) updated = { ...updated, asce: deriveAsceFromBuildingCode(updated) };
+
     updateProjectInfo(updated);
     const g01Idx = layouts.findIndex(l => l.name === "G-01");
     if (g01Idx === -1) return;
@@ -314,6 +685,136 @@ export default function App() {
     updatedLayouts[g01Idx] = { ...g01, blocks: updatedBlocks };
     updateLayouts(updatedLayouts);
   };
+
+  // Clears every user-entered General Input back to a blank project (goes through
+  // updateProjectInfoSynced so the G-01 blocks derived from these fields — Title Block, Applicable
+  // Codes, Location Information, Project Scope of Work — refresh too, not just the input fields).
+  // Routes through the normal undo stack, so an accidental reset is one Ctrl+Z away from recovering.
+  const handleResetInputs = () => {
+    if (!window.confirm("Clear all project inputs? This can be undone with Ctrl+Z.")) return;
+    updateProjectInfoSynced({ ...BLANK_PROJECT_INFO });
+  };
+
+  // Clears the E-03 Equipment Details list (transformer/meter/panel/subPanel/EV charger nodes) —
+  // the source data for every Electrical Calculations tab (OCPD, Wiresize, Conduit, Load
+  // Schedule, Voltage Drop all derive from these nodes). Goes through updateLayouts, so it's on
+  // the same undo stack as everything else — one Ctrl+Z away from recovering.
+  const handleResetElectricalInputs = () => {
+    if (!window.confirm("Clear all Equipment Details (electrical inputs)? This can be undone with Ctrl+Z.")) return;
+    const idx = layouts.findIndex(l => l.name === "E-03");
+    if (idx === -1) return;
+    const updated = [...layouts];
+    updated[idx] = { ...updated[idx], sldEquipment: { nodes: [], connections: [] } };
+    updateLayouts(updated, false);
+  };
+
+  // Full Revision History table (add/edit/remove rows) — shared between the Template Manager's
+  // Revision History category and General Inputs so both surfaces show/edit the exact same rows
+  // instead of drifting apart or duplicating ~100 lines of table/select logic twice.
+  const renderRevisionHistoryEditor = () => (
+    <>
+      <div className="border border-border rounded-lg overflow-hidden">
+        <table className="w-full text-left text-xs font-mono">
+          <thead>
+            <tr className="bg-surface-2/50 border-b border-border text-[10px] uppercase font-mono font-bold text-ink-muted tracking-wider">
+              <th className="py-2 px-2.5 w-16">Rev</th>
+              <th className="py-2 px-2.5 w-28">Date</th>
+              <th className="py-2 px-2.5">Description</th>
+              <th className="py-2 px-2.5 w-8"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {(projectInfo.revisionHistory || []).map((row, idx) => (
+              <tr key={row.id} className="border-b border-border/50">
+                {(["rev", "date"] as const).map((field) => (
+                  <td key={field} className="py-1 px-2.5">
+                    <input
+                      type="text"
+                      value={row[field]}
+                      onChange={(e) => {
+                        const next = [...(projectInfo.revisionHistory || [])];
+                        next[idx] = { ...next[idx], [field]: e.target.value };
+                        updateProjectInfo({ ...projectInfo, revisionHistory: next });
+                      }}
+                      className="w-full bg-surface-2/60 border border-border focus:border-accent px-1.5 py-1 rounded text-ink focus:outline-none text-xs font-mono"
+                    />
+                  </td>
+                ))}
+                <td className="py-1 px-2.5">
+                  {/* Rev A (first row) is always the initial permit submission — free text.
+                      Every later revision picks from the standard reason list instead. */}
+                  {idx === 0 ? (
+                    <input
+                      type="text"
+                      value={row.description}
+                      onChange={(e) => {
+                        const next = [...(projectInfo.revisionHistory || [])];
+                        next[idx] = { ...next[idx], description: e.target.value };
+                        updateProjectInfo({ ...projectInfo, revisionHistory: next });
+                      }}
+                      className="w-full bg-surface-2/60 border border-border focus:border-accent px-1.5 py-1 rounded text-ink focus:outline-none text-xs font-mono"
+                    />
+                  ) : (
+                    <select
+                      value={row.description}
+                      onChange={(e) => {
+                        const next = [...(projectInfo.revisionHistory || [])];
+                        next[idx] = { ...next[idx], description: e.target.value };
+                        updateProjectInfo({ ...projectInfo, revisionHistory: next });
+                      }}
+                      className="w-full bg-surface-2/60 border border-border focus:border-accent px-1.5 py-1 rounded text-ink focus:outline-none text-xs font-mono font-bold"
+                    >
+                      <option value="">Select…</option>
+                      {revisionReasonsConfig.options.map((opt) => (
+                        <option key={opt} value={opt}>{opt}</option>
+                      ))}
+                    </select>
+                  )}
+                </td>
+                <td className="py-1 px-2.5 text-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = (projectInfo.revisionHistory || []).filter((_, i) => i !== idx);
+                      updateProjectInfo({ ...projectInfo, revisionHistory: next });
+                    }}
+                    className="text-ink-muted hover:text-danger"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </td>
+              </tr>
+            ))}
+            {(projectInfo.revisionHistory || []).length === 0 && (
+              <tr>
+                <td colSpan={4} className="py-4 text-center text-ink-muted italic text-[11px]">No revisions yet.</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <button
+        type="button"
+        onClick={() => {
+          const existing = projectInfo.revisionHistory || [];
+          const isFirst = existing.length === 0;
+          // Sequential A, B, C… — same letter sequence regardless of how many rows already exist.
+          const nextRev = String.fromCharCode(65 + existing.length);
+          const newRow = {
+            id: `rev-${Date.now()}`,
+            rev: nextRev,
+            date: new Date().toLocaleDateString(),
+            description: isFirst ? (projectInfo.defaultRevisionDescription || labelsConfig.defaultRevisionDescription) : ""
+          };
+          updateProjectInfo({ ...projectInfo, revisionHistory: [...existing, newRow] });
+        }}
+        className="flex items-center gap-1.5 bg-ok-tint hover:bg-ok/15 border border-ok/60 text-ok rounded-xl font-mono font-bold transition-all px-2.5 py-1 text-[11px]"
+      >
+        <Plus className="w-3.5 h-3.5" />
+        <span>Add Revision Row</span>
+      </button>
+    </>
+  );
 
   const saveLispWithProject = async (updatedLayouts: LayoutConfig[], info: ProjectInfo) => {
     setSaveStatus("saving");
@@ -340,6 +841,7 @@ export default function App() {
 
   const activeCode = generatedLisp;
   const activeFileName = "generate_sheets.lsp";
+  activeCodeRef.current = activeCode; // kept fresh for the Ctrl+Shift+C global shortcut
 
   // Lock the code editor scroll position so it doesn't jump when code regenerates
   const codeEditorRef = useRef<HTMLDivElement>(null);
@@ -382,34 +884,9 @@ export default function App() {
     return list;
   };
 
-  // When a sheet family has more than one continuation sheet (E-03.1/E-03.2, SS-01/SS-02...),
-  // append a "-01"/"-02" sequence suffix to each member's title so they're distinguishable in
-  // the Sheet Catalog / tab list — stripping any prior suffix first. A lone member (no siblings
-  // yet, or siblings since removed) keeps its plain title, no suffix.
-  const renumberFamilyTitles = (list: LayoutConfig[]): LayoutConfig[] => {
-    const familyPatterns: RegExp[] = [
-      /^SS(-\d+)?$/,     // SS, SS-01, SS-02...
-      /^E-03\.\d+$/,     // E-03.1, E-03.2... (bare "E-03" is a different sheet, excluded)
-    ];
-    let result = list;
-    for (const pattern of familyPatterns) {
-      const members = result.filter(l => pattern.test(l.name));
-      if (members.length <= 1) {
-        result = result.map(l => (pattern.test(l.name) ? { ...l, title: l.title.replace(/-\d{2}$/, "") } : l));
-        continue;
-      }
-      let seq = 1;
-      result = result.map(l => {
-        if (!pattern.test(l.name)) return l;
-        const baseTitle = l.title.replace(/-\d{2}$/, "");
-        return { ...l, title: `${baseTitle}-${String(seq++).padStart(2, "0")}` };
-      });
-    }
-    return result;
-  };
-
   const updateLayouts = (updated: LayoutConfig[], shouldSaveToDisk = true) => {
-    const adjusted = renumberFamilyTitles(adjustLayoutNames(updated));
+    pushUndoSnapshot(layouts, projectInfo);
+    const adjusted = applyAutoSheetTitles(adjustLayoutNames(updated));
     setLayouts(adjusted);
     try { localStorage.setItem("bricscad_layouts_config", JSON.stringify(adjusted)); } catch {}
     if (shouldSaveToDisk) {
@@ -421,10 +898,11 @@ export default function App() {
     setSaveStatus("saving");
     try {
       const code = generateAutoLispCode(updatedLayouts, projectInfo);
+      const images = collectProjectImages(updatedLayouts);
       const response = await fetch("/api/save-lisp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code })
+        body: JSON.stringify({ code, images })
       });
       if (response.ok) {
         setSaveStatus("saved");
@@ -442,6 +920,72 @@ export default function App() {
     navigator.clipboard.writeText(activeCode);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleDownloadLisp = () => {
+    const blob = new Blob([activeCode], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "generate_sheets.lsp";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // Fetch the list of src/config/*.json files once when the JSON sub-tab is first opened.
+  useEffect(() => {
+    if (lispSubTab !== "json" || configFiles.length > 0) return;
+    fetch("/api/config-files")
+      .then(r => r.json())
+      .then(data => {
+        const files: string[] = data.files || [];
+        setConfigFiles(files);
+        if (files.length > 0) setActiveConfigFile(files[0]);
+      })
+      .catch(err => console.error("Failed to list config files:", err));
+  }, [lispSubTab, configFiles.length]);
+
+  // Load the selected config file's raw content whenever the selection changes.
+  useEffect(() => {
+    if (!activeConfigFile) return;
+    setConfigFileError("");
+    fetch(`/api/config-file/${encodeURIComponent(activeConfigFile)}`)
+      .then(r => r.json())
+      .then(data => setConfigFileContent(data.content ?? ""))
+      .catch(err => {
+        console.error("Failed to load config file:", err);
+        setConfigFileError("Failed to load file.");
+      });
+  }, [activeConfigFile]);
+
+  const saveConfigFileToDisk = async () => {
+    try {
+      JSON.parse(configFileContent);
+    } catch (err: any) {
+      setConfigFileError(`Invalid JSON: ${err.message}`);
+      return;
+    }
+    setConfigFileError("");
+    setConfigSaveStatus("saving");
+    try {
+      const response = await fetch(`/api/config-file/${encodeURIComponent(activeConfigFile)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: configFileContent }),
+      });
+      if (response.ok) {
+        setConfigSaveStatus("saved");
+        setTimeout(() => setConfigSaveStatus("idle"), 2500);
+      } else {
+        const data = await response.json().catch(() => ({}));
+        setConfigFileError(data.error || "Save failed.");
+        setConfigSaveStatus("error");
+      }
+    } catch (err: any) {
+      console.error("Error saving config file to disk:", err);
+      setConfigFileError(err.message || "Save failed.");
+      setConfigSaveStatus("error");
+    }
   };
 
   const handleAddLayout = (e: React.FormEvent) => {
@@ -536,16 +1080,16 @@ export default function App() {
   };
 
   return (
-    <div className="h-screen bg-[#0a0a0c] text-slate-300 font-sans flex flex-col selection:bg-sky-500/30 selection:text-white overflow-hidden">
-      
+    <div className="h-screen bg-page text-ink font-sans flex flex-col selection:bg-accent/30 selection:text-white overflow-hidden">
+
       {/* Sleek Top Header */}
-      <header className="flex flex-col md:flex-row items-start md:items-center justify-between border-b border-slate-800 p-4 md:px-6 bg-[#0a0a0c] gap-4 shrink-0">
+      <header className="flex flex-col md:flex-row items-start md:items-center justify-between border-b border-border p-4 md:px-6 bg-surface gap-4 shrink-0">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 bg-gradient-to-tr from-sky-600 to-indigo-600 rounded flex items-center justify-center font-bold text-white text-xl shadow-lg shadow-sky-500/15 select-none">
+          <div className="w-10 h-10 bg-gradient-to-tr from-accent to-accent-bright rounded flex items-center justify-center font-bold text-white text-xl shadow-lg select-none">
             B
           </div>
           <div>
-            <h1 className="text-lg font-semibold text-white tracking-tight">AutoLISP Generator</h1>
+            <h1 className="text-lg font-display font-semibold text-ink tracking-tight">AutoLISP Generator</h1>
           </div>
 
         </div>
@@ -553,17 +1097,50 @@ export default function App() {
         {/* Header Actions */}
         <div className="flex items-center gap-3 w-full md:w-auto">
 
+          {/* Light/Dark mode toggle */}
+          <div className="flex gap-1 bg-surface-2 border border-border rounded-[10px] p-1">
+            <button
+              type="button"
+              onClick={() => setTheme("light")}
+              className={`px-3 py-1.5 rounded-[7px] text-xs font-semibold transition-all ${
+                theme === "light" ? "bg-accent text-white" : "text-ink-muted hover:text-ink"
+              }`}
+            >
+              ☀ Default
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme("dark")}
+              className={`px-3 py-1.5 rounded-[7px] text-xs font-semibold transition-all ${
+                theme === "dark" ? "bg-accent text-white" : "text-ink-muted hover:text-ink"
+              }`}
+            >
+              🌙 Dark
+            </button>
+          </div>
+
+          {/* Reset Inputs — clears General Inputs back to blank (Undo/Ctrl+Z recovers it) */}
+          <button
+            type="button"
+            onClick={handleResetInputs}
+            title="Clear all project inputs"
+            className="flex items-center gap-1.5 px-3 py-2 border rounded-lg text-xs font-mono transition-all bg-surface-2 border-border text-ink-muted hover:bg-danger-tint hover:border-danger/40 hover:text-danger"
+          >
+            <RefreshCcw className="w-3.5 h-3.5" />
+            <span>Reset Inputs</span>
+          </button>
+
           {/* Status indicator */}
           {saveStatus !== "idle" && (
             <div className={`flex items-center gap-2 px-3 py-2 border rounded-lg text-xs transition-all ${
-              saveStatus === "saving" ? "bg-amber-500/10 text-amber-400 border-amber-500/20" :
-              saveStatus === "saved" ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20" :
-              "bg-red-500/10 text-red-400 border-red-500/20"
+              saveStatus === "saving" ? "bg-gold-tint text-gold border-gold/20" :
+              saveStatus === "saved" ? "bg-ok-tint text-ok border-ok/20" :
+              "bg-danger-tint text-danger border-danger/20"
             }`}>
               <span className={`w-2 h-2 rounded-full ${
-                saveStatus === "saving" ? "bg-amber-400 animate-pulse" :
-                saveStatus === "saved" ? "bg-emerald-400" :
-                "bg-red-400"
+                saveStatus === "saving" ? "bg-gold animate-pulse" :
+                saveStatus === "saved" ? "bg-ok" :
+                "bg-danger"
               }`}></span>
               <span className="font-mono text-[11px]">
                 {saveStatus === "saving" ? "Generating LISP..." :
@@ -573,24 +1150,17 @@ export default function App() {
             </div>
           )}
 
-          {saveStatus === "idle" && (
-            <div className="flex items-center gap-2 px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-              <span className="font-mono text-slate-400 text-[11px]">CAD_ENGINE_READY</span>
-            </div>
-          )}
-
           {/* TOP SECTION SETTINGS TOOL BUTTON */}
           <button
             onClick={() => setActiveWorkspaceTab("settings")}
             className={`flex items-center gap-1.5 px-3 py-2 border rounded-lg text-xs font-mono transition-all ${
               activeWorkspaceTab === "settings"
                 ? "bg-purple-600 text-white border-purple-500 shadow-lg shadow-purple-600/30"
-                : "bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-850 hover:text-white"
+                : "bg-surface-2 border-border text-ink-muted hover:bg-surface hover:text-ink"
             }`}
             title="Open Tool Settings & Access Management"
           >
-            <Settings className="w-3.5 h-3.5 text-purple-400" />
+            <Settings className="w-3.5 h-3.5" />
             <span>Settings</span>
           </button>
 
@@ -598,26 +1168,26 @@ export default function App() {
           <div className="relative">
             <button
               onClick={() => setShowTabVisibilityDropdown(!showTabVisibilityDropdown)}
-              className="flex items-center gap-1.5 px-3 py-2 bg-slate-900 border border-slate-800 hover:bg-slate-800 rounded-lg text-xs font-mono text-slate-300 transition-all"
+              className="flex items-center gap-1.5 px-3 py-2 bg-surface-2 border border-border hover:bg-surface rounded-lg text-xs font-mono text-ink-muted transition-all"
               title="Hide / Unhide Workspace Tabs"
             >
-              <Eye className="w-3.5 h-3.5 text-sky-400" />
+              <Eye className="w-3.5 h-3.5 text-accent" />
               <span>Tabs</span>
             </button>
             {showTabVisibilityDropdown && (
-              <div className="absolute right-0 mt-2 w-48 bg-slate-950 border border-slate-800 rounded-lg shadow-xl z-50 p-2 font-mono text-xs">
-                <p className="text-[10px] text-slate-500 uppercase px-2 py-1 font-bold">Toggle Tab Visibility</p>
-                {["sequence", "general", "sld", "blocks", "lisp"].map((tabKey) => {
+              <div className="absolute right-0 mt-2 w-48 bg-surface border border-border rounded-lg shadow-xl z-50 p-2 font-mono text-xs">
+                <p className="text-[10px] text-ink-muted uppercase px-2 py-1 font-bold">Toggle Tab Visibility</p>
+                {["sequence", "blocks", "general", "electrical", "lisp"].map((tabKey) => {
                   const labelMap: Record<string, string> = {
                     sequence: "LAYOUTS",
-                    general: "INPUT TAB",
-                    sld: "SLD AUTOMATION",
-                    blocks: "TEMPLATE MANAGER",
+                    blocks: "SHEET MANAGER",
+                    general: "GENERAL INPUTS",
+                    electrical: "ELECTRICAL INPUTS",
                     lisp: "LISP CODE"
                   };
                   const isHidden = hiddenTabs.includes(tabKey);
                   return (
-                    <label key={tabKey} className="flex items-center gap-2 px-2 py-1.5 hover:bg-slate-900 rounded cursor-pointer text-slate-300">
+                    <label key={tabKey} className="flex items-center gap-2 px-2 py-1.5 hover:bg-surface-2 rounded cursor-pointer text-ink-muted">
                       <input
                         type="checkbox"
                         checked={!isHidden}
@@ -625,7 +1195,7 @@ export default function App() {
                           if (isHidden) setHiddenTabs(hiddenTabs.filter(t => t !== tabKey));
                           else setHiddenTabs([...hiddenTabs, tabKey]);
                         }}
-                        className="rounded border-slate-700 bg-slate-900 text-sky-500 focus:ring-0"
+                        className="rounded border-border bg-surface-2 text-accent focus:ring-0"
                       />
                       <span>{labelMap[tabKey]}</span>
                     </label>
@@ -648,7 +1218,7 @@ export default function App() {
               e.preventDefault();
               setExportPdfMenu({ x: e.clientX, y: e.clientY });
             }}
-            className="flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 rounded-lg text-xs font-bold font-mono tracking-wider transition-all active:scale-95"
+            className="flex items-center gap-2 px-4 py-2 bg-surface-2 hover:bg-surface border border-border text-ink rounded-lg text-xs font-bold font-mono tracking-wider transition-all active:scale-95"
             title="Click: publish all sheets as one PDF. Right-click: select specific sheets to publish."
           >
             <FileCode2 className="w-3.5 h-3.5" />
@@ -665,31 +1235,31 @@ export default function App() {
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setExportPdfMenu(null)} />
                 <div
-                  className="fixed z-50 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl p-3 flex flex-col gap-2 w-64"
+                  className="fixed z-50 bg-surface border border-border rounded-lg shadow-2xl p-3 flex flex-col gap-2 w-64"
                   style={{ top: exportPdfMenu.y, left: exportPdfMenu.x }}
                 >
-                  <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                    <span className="text-[10px] font-mono font-bold text-sky-400 uppercase">Publish Sheets</span>
-                    <button type="button" onClick={() => setExportPdfMenu(null)} className="text-slate-500 hover:text-slate-200">
+                  <div className="flex items-center justify-between border-b border-border pb-1.5">
+                    <span className="text-[10px] font-mono font-bold text-accent uppercase">Publish Sheets</span>
+                    <button type="button" onClick={() => setExportPdfMenu(null)} className="text-ink-muted hover:text-ink">
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
                   <div className="flex items-center gap-2 text-[10px] font-mono">
-                    <button type="button" onClick={() => setSelectedPdfSheets(layouts.map(l => l.name))} className="text-emerald-400 hover:underline">All</button>
-                    <span className="text-slate-700">|</span>
-                    <button type="button" onClick={() => setSelectedPdfSheets([])} className="text-slate-400 hover:underline">None</button>
+                    <button type="button" onClick={() => setSelectedPdfSheets(layouts.map(l => l.name))} className="text-ok hover:underline">All</button>
+                    <span className="text-border">|</span>
+                    <button type="button" onClick={() => setSelectedPdfSheets([])} className="text-ink-muted hover:underline">None</button>
                   </div>
                   <div className="flex flex-col gap-1 max-h-64 overflow-y-auto">
                     {layouts.map(l => (
-                      <label key={l.name} className="flex items-center gap-2 text-xs font-mono text-slate-200 hover:bg-slate-850/50 px-1.5 py-1 rounded cursor-pointer">
+                      <label key={l.name} className="flex items-center gap-2 text-xs font-mono text-ink hover:bg-surface-2 px-1.5 py-1 rounded cursor-pointer">
                         <input
                           type="checkbox"
                           checked={effectivePdfSheets.includes(l.name)}
                           onChange={() => toggleSheet(l.name)}
-                          className="rounded bg-slate-950 border-slate-800 text-sky-500 focus:ring-0"
+                          className="rounded bg-surface-2 border-border text-accent focus:ring-0"
                         />
                         <span className="font-bold">{l.name}</span>
-                        <span className="text-slate-500 truncate">{l.title}</span>
+                        <span className="text-ink-muted truncate">{l.title}</span>
                       </label>
                     ))}
                   </div>
@@ -703,7 +1273,7 @@ export default function App() {
                       downloadPdf(bytes, `${projectInfo.projectName || "Project"}-Sheets.pdf`);
                       setExportPdfMenu(null);
                     }}
-                    className="mt-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-lg font-mono font-bold text-[11px] uppercase tracking-wider transition-all"
+                    className="mt-1 px-3 py-1.5 bg-ok hover:opacity-90 disabled:bg-surface-2 disabled:text-ink-muted text-white rounded-lg font-mono font-bold text-[11px] uppercase tracking-wider transition-all"
                   >
                     Publish {effectivePdfSheets.length} Sheet{effectivePdfSheets.length === 1 ? "" : "s"}
                   </button>
@@ -715,7 +1285,7 @@ export default function App() {
           {/* UPDATE LISP button */}
           <button
             onClick={() => saveLispToDisk(layouts)}
-            className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 text-white rounded-lg text-xs font-bold font-mono tracking-wider shadow-lg shadow-sky-500/20 transition-all active:scale-95"
+            className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-accent to-accent-bright hover:opacity-90 text-white rounded-lg text-xs font-bold font-mono tracking-wider shadow-lg transition-all active:scale-95"
             title="Regenerate generate_sheets.lsp with all current layouts, blocks and project info"
           >
             <Save className="w-3.5 h-3.5" />
@@ -727,47 +1297,23 @@ export default function App() {
       {/* Main Content Workspace Layout */}
       <main className="flex-1 p-4 md:p-6 flex flex-col overflow-hidden min-h-0">
         {/* Full Width Primary Interface Column */}
-        <section className="flex-1 bg-[#111114] border border-slate-800/80 rounded-xl flex flex-col overflow-hidden shadow-xl min-h-0">
+        <section className="flex-1 bg-surface border border-border rounded-xl flex flex-col overflow-hidden shadow-xl min-h-0">
 
-              {/* Tab Header Selector */}
-              <div className="flex border-b border-slate-800 bg-slate-950/45 p-1.5 gap-1.5 shrink-0">
+              {/* Tab Header Selector — each tab keeps its own identity color (unified maroon
+                  branding is reserved for the primary accent elsewhere), retuned with light/dark
+                  pairs so the tint reads correctly against both warm-paper and warm-near-black */}
+              <div className="flex border-b border-border bg-surface-2 p-1.5 gap-1.5 shrink-0">
                 {!hiddenTabs.includes("sequence") && (
                   <button
                     onClick={() => setActiveWorkspaceTab("sequence")}
                     className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
                       activeWorkspaceTab === "sequence"
-                        ? "bg-sky-950/40 text-sky-400 border border-sky-500/25 shadow-md shadow-sky-500/5"
-                        : "hover:bg-slate-900 text-slate-500 hover:text-slate-350"
+                        ? "bg-accent-tint text-accent border border-accent/30 shadow-md"
+                        : "hover:bg-surface text-ink-muted hover:text-ink"
                     }`}
                   >
                     <FileCode2 className="w-3.5 h-3.5" />
                     LAYOUTS
-                  </button>
-                )}
-                {!hiddenTabs.includes("general") && (
-                  <button
-                    onClick={() => setActiveWorkspaceTab("general")}
-                    className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
-                      activeWorkspaceTab === "general"
-                        ? "bg-emerald-950/40 text-emerald-400 border border-emerald-500/25 shadow-md shadow-emerald-500/5"
-                        : "hover:bg-slate-900 text-slate-500 hover:text-slate-350"
-                    }`}
-                  >
-                    <ClipboardList className="w-3.5 h-3.5" />
-                    INPUT TAB
-                  </button>
-                )}
-                {!hiddenTabs.includes("sld") && (
-                  <button
-                    onClick={() => setActiveWorkspaceTab("sld")}
-                    className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
-                      activeWorkspaceTab === "sld"
-                        ? "bg-amber-950/40 text-amber-400 border border-amber-500/25 shadow-md shadow-amber-500/5"
-                        : "hover:bg-slate-900 text-slate-500 hover:text-slate-350"
-                    }`}
-                  >
-                    <Cpu className="w-3.5 h-3.5" />
-                    SLD AUTOMATION
                   </button>
                 )}
                 {!hiddenTabs.includes("blocks") && (
@@ -775,12 +1321,38 @@ export default function App() {
                     onClick={() => setActiveWorkspaceTab("blocks")}
                     className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
                       activeWorkspaceTab === "blocks"
-                        ? "bg-sky-950/40 text-sky-400 border border-sky-500/25 shadow-md shadow-sky-500/5"
-                        : "hover:bg-slate-900 text-slate-500 hover:text-slate-350"
+                        ? "bg-accent-tint text-accent border border-accent/30 shadow-md"
+                        : "hover:bg-surface text-ink-muted hover:text-ink"
                     }`}
                   >
                     <Cpu className="w-3.5 h-3.5" />
-                    TEMPLATE MANAGER
+                    SHEET MANAGER
+                  </button>
+                )}
+                {!hiddenTabs.includes("general") && (
+                  <button
+                    onClick={() => setActiveWorkspaceTab("general")}
+                    className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
+                      activeWorkspaceTab === "general"
+                        ? "bg-accent-tint text-accent border border-accent/30 shadow-md"
+                        : "hover:bg-surface text-ink-muted hover:text-ink"
+                    }`}
+                  >
+                    <ClipboardList className="w-3.5 h-3.5" />
+                    GENERAL INPUTS
+                  </button>
+                )}
+                {!hiddenTabs.includes("electrical") && (
+                  <button
+                    onClick={() => setActiveWorkspaceTab("electrical")}
+                    className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
+                      activeWorkspaceTab === "electrical"
+                        ? "bg-accent-tint text-accent border border-accent/30 shadow-md"
+                        : "hover:bg-surface text-ink-muted hover:text-ink"
+                    }`}
+                  >
+                    <Cpu className="w-3.5 h-3.5" />
+                    ELECTRICAL INPUTS
                   </button>
                 )}
                 {!hiddenTabs.includes("lisp") && (
@@ -788,8 +1360,8 @@ export default function App() {
                     onClick={() => setActiveWorkspaceTab("lisp")}
                     className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
                       activeWorkspaceTab === "lisp"
-                        ? "bg-indigo-950/40 text-indigo-400 border border-indigo-500/25 shadow-md shadow-indigo-500/5"
-                        : "hover:bg-slate-900 text-slate-500 hover:text-slate-350"
+                        ? "bg-accent-tint text-accent border border-accent/30 shadow-md"
+                        : "hover:bg-surface text-ink-muted hover:text-ink"
                     }`}
                   >
                     <FileCode2 className="w-3.5 h-3.5" />
@@ -802,11 +1374,11 @@ export default function App() {
               {activeWorkspaceTab === "sequence" ? (
                 <div className="flex flex-col flex-1 min-h-0">
                   {/* Sequence Header & Controls */}
-                  <div className="p-4 border-b border-slate-800/60 bg-slate-900/10 flex items-center justify-end shrink-0">
+                  <div className="p-4 border-b border-border/60 bg-surface-2/10 flex items-center justify-end shrink-0">
                     <div className="flex items-center gap-3">
                       <button
                         onClick={syncFromDisk}
-                        className="text-[10px] text-amber-400 hover:text-amber-300 font-mono flex items-center gap-1"
+                        className="text-[10px] text-gold hover:opacity-70 font-mono flex items-center gap-1"
                         title="Load layout list from generate_sheets.lsp on disk"
                       >
                         <FolderSync className="w-3.5 h-3.5" />
@@ -814,7 +1386,7 @@ export default function App() {
                       </button>
                       <button
                         onClick={resetToDefaultLayouts}
-                        className="text-[10px] text-sky-400 hover:text-sky-300 font-mono"
+                        className="text-[10px] text-accent hover:text-accent font-mono"
                         title="Restore default sequence"
                       >
                         Reset
@@ -823,17 +1395,16 @@ export default function App() {
                   </div>
 
                   {/* Add Layout Inline Form */}
-                  <form onSubmit={handleAddLayout} className="p-3 border-b border-slate-800/60 bg-slate-950/20 flex gap-1.5 shrink-0">
+                  <form onSubmit={handleAddLayout} className="p-3 border-b border-border/60 bg-surface-2/20 flex gap-1.5 shrink-0">
                     <input
                       type="text"
                       value={newLayoutName}
                       onChange={(e) => setNewLayoutName(e.target.value)}
-                      placeholder="e.g. A-02, S-01, SS"
-                      className="flex-1 bg-slate-900 hover:bg-slate-850 focus:bg-slate-850 text-xs text-slate-200 placeholder-slate-500 rounded border border-slate-800 px-2.5 py-1.5 focus:outline-none focus:border-sky-500 transition-all font-mono uppercase"
+                      className="flex-1 bg-surface-2 hover:bg-surface-2 focus:bg-surface-2 text-xs text-ink placeholder-ink-muted rounded border border-border px-2.5 py-1.5 focus:outline-none focus:border-accent transition-all font-mono uppercase"
                     />
                     <button
                       type="submit"
-                      className="px-2.5 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded transition-all text-xs font-semibold flex items-center gap-1 shrink-0"
+                      className="px-2.5 py-1.5 bg-accent hover:bg-accent-bright text-white rounded transition-all text-xs font-semibold flex items-center gap-1 shrink-0"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       Add
@@ -841,11 +1412,11 @@ export default function App() {
                   </form>
 
                   {/* Layout Sequence Table */}
-                  <div className="flex-1 overflow-auto p-4 scrollbar-thin scrollbar-thumb-slate-800">
+                  <div className="flex-1 overflow-auto p-4 scrollbar-thin scrollbar-thumb-border">
                     <div className="w-full min-w-[500px]">
                       <table className="w-full border-collapse text-left font-sans text-xs">
                         <thead>
-                          <tr className="border-b border-slate-800/80 text-[10px] uppercase font-mono font-bold text-slate-500 tracking-wider">
+                          <tr className="border-b border-border/80 text-[10px] uppercase font-mono font-bold text-ink-muted tracking-wider">
                             <th className="py-2.5 px-3 w-16 text-center">Tab Order</th>
                             <th className="py-2.5 px-3 w-28">Layout Name</th>
                             <th className="py-2.5 px-3">Sheet Title</th>
@@ -857,18 +1428,18 @@ export default function App() {
                           {/* Fixed Model Row (Always first) */}
                           <tr 
                             onClick={() => setActiveTab("Model")}
-                            className={`group border-b border-slate-900 transition-all hover:bg-slate-900/20 cursor-pointer ${
+                            className={`group border-b border-border transition-all hover:bg-surface-2/20 cursor-pointer ${
                               activeTab === "Model" 
-                                ? "bg-slate-900/60 text-sky-400 font-semibold" 
-                                : "text-slate-400"
+                                ? "bg-surface-2/60 text-accent font-semibold" 
+                                : "text-ink-muted"
                             }`}
                           >
-                            <td className="py-3 px-3 text-center font-mono text-[10px] text-slate-600">TAB 00</td>
+                            <td className="py-3 px-3 text-center font-mono text-[10px] text-ink-muted">TAB 00</td>
                             <td className="py-3 px-3 font-mono font-bold">Model</td>
-                            <td className="py-3 px-3 italic text-slate-500">Primary Model Space Workspace</td>
+                            <td className="py-3 px-3 italic text-ink-muted">Primary Model Space Workspace</td>
                             <td className="py-3 px-3 text-center">-</td>
                             <td className="py-3 px-3 text-center">
-                              <span className="text-[9px] uppercase px-1.5 py-0.5 rounded bg-slate-850 text-amber-500/80 border border-amber-500/10 font-mono">
+                              <span className="text-[10px] uppercase px-2 py-0.5 rounded-full bg-gold-tint text-gold font-mono font-bold">
                                 Protected
                               </span>
                             </td>
@@ -883,14 +1454,14 @@ export default function App() {
                               <tr 
                                 key={layout.name}
                                 onClick={() => setActiveTab(layout.name)}
-                                className={`group border-b border-slate-900 transition-all hover:bg-slate-900/30 cursor-pointer ${
-                                  isSelected 
-                                    ? "bg-sky-950/15 text-white" 
-                                    : "text-slate-300"
+                                className={`group border-b border-border transition-all hover:bg-surface-2/30 cursor-pointer ${
+                                  isSelected
+                                    ? "bg-accent-tint text-accent font-semibold"
+                                    : "text-ink"
                                 }`}
                               >
                                 {/* Tab Order */}
-                                <td className="py-3 px-3 text-center font-mono text-[10px] text-slate-500">
+                                <td className="py-3 px-3 text-center font-mono text-[10px] text-ink-muted">
                                   TAB {String(index + 1).padStart(2, '0')}
                                 </td>
                                 
@@ -951,8 +1522,7 @@ export default function App() {
                                         return next;
                                       });
                                     }}
-                                    className="w-full bg-slate-900/60 hover:bg-slate-850 focus:bg-slate-850 text-xs text-slate-200 placeholder-slate-650 rounded border border-slate-800 focus:border-sky-500/50 px-2 py-1 focus:outline-none transition-all font-mono uppercase"
-                                    placeholder="e.g. G-01"
+                                    className="w-full bg-surface-2/60 hover:bg-surface-2 focus:bg-surface-2 text-xs text-accent font-bold placeholder-ink-muted rounded border border-border focus:border-accent/50 px-2 py-1 focus:outline-none transition-all font-mono uppercase"
                                   />
                                 </td>
                                 
@@ -965,13 +1535,13 @@ export default function App() {
                                       const updated = [...layouts];
                                       updated[index] = {
                                         ...updated[index],
-                                        title: e.target.value
+                                        title: e.target.value,
+                                        titleAuto: false
                                       };
                                       updateLayouts(updated, false);
                                     }}
                                     onBlur={() => saveLispToDisk(layouts)}
-                                    className="w-full bg-slate-900/60 hover:bg-slate-850 focus:bg-slate-850 text-xs text-slate-200 placeholder-slate-650 rounded border border-slate-800 focus:border-sky-500/50 px-2.5 py-1 focus:outline-none transition-all"
-                                    placeholder="e.g. STRUCTURAL PLAN"
+                                    className="w-full bg-surface-2/60 hover:bg-surface-2 focus:bg-surface-2 text-xs text-ink placeholder-ink-muted rounded border border-border focus:border-accent/50 px-2.5 py-1 focus:outline-none transition-all"
                                   />
                                 </td>
                                 
@@ -984,8 +1554,8 @@ export default function App() {
                                       onClick={() => moveLayout(index, -1)}
                                       className={`p-1 rounded transition-all ${
                                         index === 0 
-                                          ? "text-slate-800 cursor-not-allowed" 
-                                          : "text-slate-400 hover:text-sky-400 hover:bg-slate-850"
+                                          ? "text-ink cursor-not-allowed" 
+                                          : "text-ink-muted hover:text-accent hover:bg-surface-2"
                                       }`}
                                       title="Move Up"
                                     >
@@ -997,8 +1567,8 @@ export default function App() {
                                       onClick={() => moveLayout(index, 1)}
                                       className={`p-1 rounded transition-all ${
                                         index === layouts.length - 1 
-                                          ? "text-slate-800 cursor-not-allowed" 
-                                          : "text-slate-400 hover:text-sky-400 hover:bg-slate-850"
+                                          ? "text-ink cursor-not-allowed" 
+                                          : "text-ink-muted hover:text-accent hover:bg-surface-2"
                                       }`}
                                       title="Move Down"
                                     >
@@ -1012,7 +1582,7 @@ export default function App() {
                                   <button
                                     type="button"
                                     onClick={() => handleRemoveLayout(index)}
-                                    className="text-slate-500 hover:text-red-400 p-1.5 rounded hover:bg-slate-850/55 transition-all"
+                                    className="text-ink-muted hover:text-danger p-1.5 rounded hover:bg-surface-2/55 transition-all"
                                     title={`Remove layout ${layout.name}`}
                                   >
                                     <X className="w-3.5 h-3.5" />
@@ -1024,7 +1594,7 @@ export default function App() {
                           
                           {layouts.length === 0 && (
                             <tr>
-                              <td colSpan={5} className="p-8 text-center text-slate-500 italic">
+                              <td colSpan={5} className="p-8 text-center text-ink-muted italic">
                                 No layouts defined. Use the input form above to append structures.
                               </td>
                             </tr>
@@ -1035,16 +1605,16 @@ export default function App() {
                   </div>
                 </div>
               ) : activeWorkspaceTab === "blocks" ? (
-                <div className="flex flex-col flex-1 min-h-0 bg-[#0f0f11]">
+                <div className="flex flex-col flex-1 min-h-0 bg-surface-2">
                   {/* Horizontal Tab Bar */}
-                  <div className="flex border-b border-slate-800 bg-slate-950/40 px-4 pt-2 gap-1.5 overflow-x-auto scrollbar-none shrink-0">
+                  <div className="flex border-b border-border bg-surface-2/40 px-4 pt-2 gap-1.5 overflow-x-auto scrollbar-none shrink-0">
                     <button
                       key="__TEMPLATE__"
                       onClick={() => setActiveTab("__TEMPLATE__")}
                       className={`px-3 py-1.5 text-[11px] font-mono rounded-t-lg border-t border-x transition-all shrink-0 flex items-center gap-1.5 ${
                         activeTab === "__TEMPLATE__"
-                          ? "bg-[#111114] border-slate-800 text-emerald-400 font-semibold"
-                          : "bg-transparent border-transparent hover:bg-slate-900 text-slate-500 hover:text-slate-350"
+                          ? "bg-surface border-border text-ok font-semibold"
+                          : "bg-transparent border-transparent hover:bg-surface-2 text-ink-muted hover:text-ink"
                       }`}
                     >
                       <FileCode2 className="w-3 h-3" />
@@ -1056,13 +1626,19 @@ export default function App() {
                         <button
                           key={layout.name}
                           onClick={() => setActiveTab(layout.name)}
-                          className={`px-3 py-1.5 text-[11px] font-mono rounded-t-lg border-t border-x transition-all shrink-0 ${
+                          title={layout.title}
+                          className={`px-3 py-1.5 text-[11px] font-mono rounded-t-lg border-t border-x transition-all shrink-0 flex flex-col items-start leading-tight ${
                             isSelected
-                              ? "bg-[#111114] border-slate-800 text-sky-400 font-semibold"
-                              : "bg-transparent border-transparent hover:bg-slate-900 text-slate-500 hover:text-slate-350"
+                              ? "bg-surface border-border text-accent font-semibold"
+                              : "bg-transparent border-transparent hover:bg-surface-2 text-ink-muted hover:text-ink"
                           }`}
                         >
-                          {layout.name}
+                          <span>{layout.name}</span>
+                          {layout.title && (
+                            <span className={`text-[9px] font-normal normal-case tracking-normal ${isSelected ? "text-accent/70" : "text-ink-muted"}`}>
+                              {layout.title}
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -1106,8 +1682,8 @@ export default function App() {
                                   title="Right-click to reorder / set coordinates"
                                   className={`px-3 py-2 text-left text-xs font-mono font-bold rounded-lg border transition-all flex items-center gap-2 ${
                                     activeTemplateCategory === key
-                                      ? "bg-sky-950/40 text-sky-400 border-sky-500/25 shadow-md shadow-sky-500/5"
-                                      : "bg-slate-950/40 border-slate-850 text-slate-500 hover:text-slate-300 hover:bg-slate-900"
+                                      ? "bg-accent-tint text-accent border-accent/25 shadow-md "
+                                      : "bg-surface-2/40 border-border text-ink-muted hover:text-ink hover:bg-surface-2"
                                   }`}
                                 >
                                   <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -1126,12 +1702,12 @@ export default function App() {
                                 <>
                                   <div className="fixed inset-0 z-40" onClick={() => setTemplateBlockPopup(null)} />
                                   <div
-                                    className="fixed z-50 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-56 font-mono"
+                                    className="fixed z-50 bg-surface-2 border border-border rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-56 font-mono"
                                     style={{ top: templateBlockPopup.y, left: templateBlockPopup.x }}
                                   >
-                                    <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                                      <span className="text-[10px] font-mono font-bold text-emerald-400 uppercase">{label}</span>
-                                      <button type="button" onClick={() => setTemplateBlockPopup(null)} className="text-slate-500 hover:text-slate-200">
+                                    <div className="flex items-center justify-between border-b border-border pb-1.5">
+                                      <span className="text-[10px] font-mono font-bold text-ok uppercase">{label}</span>
+                                      <button type="button" onClick={() => setTemplateBlockPopup(null)} className="text-ink-muted hover:text-ink">
                                         <X className="w-3.5 h-3.5" />
                                       </button>
                                     </div>
@@ -1140,7 +1716,7 @@ export default function App() {
                                         type="button"
                                         disabled={idx === 0}
                                         onClick={() => moveCategory(key, -1)}
-                                        className="flex-1 flex items-center justify-center gap-1 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed text-slate-200 rounded text-[10px] font-mono font-bold"
+                                        className="flex-1 flex items-center justify-center gap-1 py-1 bg-surface-2 hover:bg-surface-2 disabled:opacity-30 disabled:cursor-not-allowed text-ink rounded text-[10px] font-mono font-bold"
                                       >
                                         <ArrowUp className="w-3 h-3" /> Up
                                       </button>
@@ -1148,30 +1724,30 @@ export default function App() {
                                         type="button"
                                         disabled={idx === orderedKeys.length - 1}
                                         onClick={() => moveCategory(key, 1)}
-                                        className="flex-1 flex items-center justify-center gap-1 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed text-slate-200 rounded text-[10px] font-mono font-bold"
+                                        className="flex-1 flex items-center justify-center gap-1 py-1 bg-surface-2 hover:bg-surface-2 disabled:opacity-30 disabled:cursor-not-allowed text-ink rounded text-[10px] font-mono font-bold"
                                       >
                                         <ArrowDown className="w-3 h-3" /> Down
                                       </button>
                                     </div>
                                     <div className="grid grid-cols-2 gap-2">
                                       <div>
-                                        <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">X Coord</label>
+                                        <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">X Coord</label>
                                         <input
                                           type="number"
                                           step="0.0001"
                                           value={coord.x}
                                           onChange={(e) => updateCoord(key, "x", e.target.value === "" ? 0 : Number(e.target.value))}
-                                          className="w-full bg-slate-950 border border-slate-800/80 px-2 py-1 rounded text-slate-200 focus:outline-none focus:border-emerald-500 text-xs font-mono"
+                                          className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono"
                                         />
                                       </div>
                                       <div>
-                                        <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">Y Coord</label>
+                                        <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Y Coord</label>
                                         <input
                                           type="number"
                                           step="0.0001"
                                           value={coord.y}
                                           onChange={(e) => updateCoord(key, "y", e.target.value === "" ? 0 : Number(e.target.value))}
-                                          className="w-full bg-slate-950 border border-slate-800/80 px-2 py-1 rounded text-slate-200 focus:outline-none focus:border-emerald-500 text-xs font-mono"
+                                          className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono"
                                         />
                                       </div>
                                     </div>
@@ -1186,21 +1762,21 @@ export default function App() {
                       {/* Category content */}
                       <div className="flex-1 min-w-0 overflow-y-auto">
                         {activeTemplateCategory === "logo" ? (
-                          <div className="max-w-xl bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3 font-mono">
-                            <h5 className="text-xs font-bold text-sky-400 uppercase tracking-wider border-b border-slate-850 pb-2">Client Logo</h5>
+                          <div className="max-w-xl bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
+                            <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">Client Logo</h5>
                             {projectInfo.clientLogoImage ? (
                               <div className="relative">
-                                <img src={projectInfo.clientLogoImage} alt="Client Logo" className="w-full max-h-48 object-contain rounded-lg border border-slate-800 bg-white p-2" />
+                                <img src={projectInfo.clientLogoImage} alt="Client Logo" className="w-full max-h-48 object-contain rounded-lg border border-border bg-white p-2" />
                                 <button
                                   type="button"
                                   onClick={() => updateProjectInfo({ ...projectInfo, clientLogoImage: undefined })}
-                                  className="absolute top-2 right-2 px-2 py-1 bg-slate-900/90 border border-slate-700 rounded text-[10px] text-rose-400 hover:text-rose-300"
+                                  className="absolute top-2 right-2 px-2 py-1 bg-surface-2/90 border border-border rounded text-[10px] text-danger hover:text-danger"
                                 >
                                   Remove
                                 </button>
                               </div>
                             ) : (
-                              <label className="flex flex-col items-center justify-center gap-2 border border-dashed border-slate-700 rounded-lg py-8 cursor-pointer hover:border-sky-500/50 text-slate-500 hover:text-slate-300 transition-all">
+                              <label className="flex flex-col items-center justify-center gap-2 border border-dashed border-border rounded-lg py-8 cursor-pointer hover:border-accent/50 text-ink-muted hover:text-ink transition-all">
                                 <ImagePlus className="w-6 h-6" />
                                 <span className="text-xs">Click to upload the client logo</span>
                                 <input
@@ -1222,8 +1798,8 @@ export default function App() {
                             )}
                           </div>
                         ) : activeTemplateCategory === "system" ? (
-                          <div className="max-w-xl bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3 font-mono">
-                            <h5 className="text-xs font-bold text-sky-400 uppercase tracking-wider border-b border-slate-850 pb-2">System Information</h5>
+                          <div className="max-w-xl bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
+                            <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">System Information</h5>
                             {([
                               ["EV Charger", projectInfo.evcsMfgModel],
                               ["No. of EVCS", projectInfo.numEvcs],
@@ -1235,16 +1811,16 @@ export default function App() {
                               ["Max. Temp (°C)", projectInfo.maxAmbientTemp],
                               ["Exposure Cat.", projectInfo.windExposureCat],
                             ] as const).map(([label, value]) => (
-                              <div key={label} className="flex items-center justify-between bg-slate-900 px-2.5 py-1.5 rounded border border-slate-800 text-xs font-mono">
-                                <span className="text-slate-400 uppercase">{label}</span>
-                                <span className="text-slate-200 font-bold">{value || "—"}</span>
+                              <div key={label} className="flex items-center justify-between bg-surface-2 px-2.5 py-1.5 rounded border border-border text-xs font-mono">
+                                <span className="text-ink-muted uppercase">{label}</span>
+                                <span className="text-ink font-bold">{value || "—"}</span>
                               </div>
                             ))}
-                            <p className="text-[10px] text-slate-500 leading-relaxed">Edit these values in Input Tab &gt; General Inputs.</p>
+                            <p className="text-[10px] text-ink-muted leading-relaxed">Edit these values in Input Tab &gt; General Inputs.</p>
                           </div>
                         ) : activeTemplateCategory === "projectinfo" ? (
-                          <div className="max-w-xl bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3 font-mono">
-                            <h5 className="text-xs font-bold text-sky-400 uppercase tracking-wider border-b border-slate-850 pb-2">Project Info</h5>
+                          <div className="max-w-xl bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
+                            <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">Project Info</h5>
                             {([
                               ["Project #", projectInfo.projectNum],
                               ["Project Name", projectInfo.projectName],
@@ -1255,117 +1831,102 @@ export default function App() {
                               ["Coordinates", projectInfo.siteCoordinates],
                               ["APN", projectInfo.apn],
                             ] as const).map(([label, value]) => (
-                              <div key={label} className="flex items-center justify-between bg-slate-900 px-2.5 py-1.5 rounded border border-slate-800 text-xs font-mono">
-                                <span className="text-slate-400 uppercase">{label}</span>
-                                <span className="text-slate-200 font-bold">{value || "—"}</span>
+                              <div key={label} className="flex items-center justify-between bg-surface-2 px-2.5 py-1.5 rounded border border-border text-xs font-mono">
+                                <span className="text-ink-muted uppercase">{label}</span>
+                                <span className="text-ink font-bold">{value || "—"}</span>
                               </div>
                             ))}
-                            <p className="text-[10px] text-slate-500 leading-relaxed">Edit these values in Input Tab &gt; General Inputs.</p>
+                            <p className="text-[10px] text-ink-muted leading-relaxed">Edit these values in Input Tab &gt; General Inputs.</p>
                           </div>
                         ) : activeTemplateCategory === "revhistory" ? (
-                          <div className="max-w-2xl bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3 font-mono">
-                            <h5 className="text-xs font-bold text-sky-400 uppercase tracking-wider border-b border-slate-850 pb-2">Revision History</h5>
-                            <div className="border border-slate-850 rounded-lg overflow-hidden">
-                              <table className="w-full text-left text-xs font-mono">
-                                <thead>
-                                  <tr className="bg-slate-950/50 border-b border-slate-850 text-[10px] uppercase font-mono font-bold text-slate-500 tracking-wider">
-                                    <th className="py-2 px-2.5 w-16">Rev</th>
-                                    <th className="py-2 px-2.5 w-28">Date</th>
-                                    <th className="py-2 px-2.5">Description</th>
-                                    <th className="py-2 px-2.5 w-20">By</th>
-                                    <th className="py-2 px-2.5 w-8"></th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {(projectInfo.revisionHistory || []).map((row, idx) => (
-                                    <tr key={row.id} className="border-b border-slate-900/50">
-                                      {(["rev", "date", "description", "by"] as const).map((field) => (
-                                        <td key={field} className="py-1 px-2.5">
-                                          <input
-                                            type="text"
-                                            value={row[field]}
-                                            onChange={(e) => {
-                                              const next = [...(projectInfo.revisionHistory || [])];
-                                              next[idx] = { ...next[idx], [field]: e.target.value };
-                                              updateProjectInfo({ ...projectInfo, revisionHistory: next });
-                                            }}
-                                            className="w-full bg-slate-900/60 border border-slate-800 focus:border-sky-500 px-1.5 py-1 rounded text-slate-200 focus:outline-none text-xs font-mono"
-                                          />
-                                        </td>
-                                      ))}
-                                      <td className="py-1 px-2.5 text-center">
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            const next = (projectInfo.revisionHistory || []).filter((_, i) => i !== idx);
-                                            updateProjectInfo({ ...projectInfo, revisionHistory: next });
-                                          }}
-                                          className="text-slate-500 hover:text-rose-400"
-                                        >
-                                          <X className="w-3.5 h-3.5" />
-                                        </button>
-                                      </td>
-                                    </tr>
-                                  ))}
-                                  {(projectInfo.revisionHistory || []).length === 0 && (
-                                    <tr>
-                                      <td colSpan={5} className="py-4 text-center text-slate-600 italic text-[11px]">No revisions yet.</td>
-                                    </tr>
-                                  )}
-                                </tbody>
-                              </table>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const next = [...(projectInfo.revisionHistory || []), { id: `rev-${Date.now()}`, ...newRevRow }];
-                                updateProjectInfo({ ...projectInfo, revisionHistory: next });
-                                setNewRevRow({ rev: "", date: "", description: "", by: "" });
-                              }}
-                              className="flex items-center gap-1.5 bg-emerald-950 hover:bg-emerald-900 border border-emerald-800/60 text-emerald-300 rounded-xl font-mono font-bold transition-all px-2.5 py-1 text-[11px]"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>Add Revision Row</span>
-                            </button>
+                          <div className="max-w-2xl bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
+                            <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">Revision History</h5>
+                            {renderRevisionHistoryEditor()}
                           </div>
                         ) : activeTemplateCategory === "companyinfo" ? (
-                          <div className="max-w-xl bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3 font-mono">
-                            <h5 className="text-xs font-bold text-sky-400 uppercase tracking-wider border-b border-slate-850 pb-2">Company Information</h5>
+                          <div className="max-w-xl bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
+                            <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">Company Information</h5>
+                            {projectInfo.companyLogoImage ? (
+                              <div className="relative">
+                                <img src={projectInfo.companyLogoImage} alt="Company Logo" className="w-full max-h-32 object-contain rounded-lg border border-border bg-white p-2" />
+                                <button
+                                  type="button"
+                                  onClick={() => updateProjectInfo({ ...projectInfo, companyLogoImage: undefined })}
+                                  className="absolute top-2 right-2 px-2 py-1 bg-surface-2/90 border border-border rounded text-[10px] text-danger hover:text-danger"
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            ) : (
+                              <label className="flex flex-col items-center justify-center gap-2 border border-dashed border-border rounded-lg py-6 cursor-pointer hover:border-accent/50 text-ink-muted hover:text-ink transition-all">
+                                <ImagePlus className="w-6 h-6" />
+                                <span className="text-xs">Click to upload this firm's logo (shown above the company details)</span>
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    if (!file) return;
+                                    const reader = new FileReader();
+                                    reader.onload = () => {
+                                      if (typeof reader.result === "string") updateProjectInfo({ ...projectInfo, companyLogoImage: reader.result });
+                                    };
+                                    reader.readAsDataURL(file);
+                                    e.target.value = "";
+                                  }}
+                                />
+                              </label>
+                            )}
                             <textarea
                               rows={6}
                               value={projectInfo.companyInfoText || ""}
                               onChange={(e) => updateProjectInfo({ ...projectInfo, companyInfoText: e.target.value })}
-                              placeholder="e.g. ACME ENGINEERING, INC.&#10;123 MAIN ST, SUITE 100&#10;ANYTOWN, CA 90210&#10;LICENSE #C10-123456"
-                              className="w-full bg-slate-900/60 border border-slate-800 focus:border-sky-500 px-3 py-2 rounded-lg text-slate-100 focus:outline-none text-xs font-mono resize-y"
+                              className="w-full bg-surface-2/60 border border-border focus:border-accent px-3 py-2 rounded-lg text-ink focus:outline-none text-xs font-mono resize-y"
                             />
                           </div>
                         ) : (
-                          <div className="max-w-xl bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3 font-mono">
-                            <h5 className="text-xs font-bold text-sky-400 uppercase tracking-wider border-b border-slate-850 pb-2">Sheet Information</h5>
-                            <div className="flex items-center justify-between bg-slate-900 px-2.5 py-1.5 rounded border border-slate-800 text-xs font-mono">
-                              <span className="text-slate-400 uppercase">Date</span>
-                              <span className="text-emerald-400 font-bold">{new Date().toLocaleDateString()}</span>
+                          <div className="max-w-xl bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
+                            <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">Sheet Information</h5>
+                            <div className="flex items-center justify-between bg-surface-2 px-2.5 py-1.5 rounded border border-border text-xs font-mono">
+                              <span className="text-ink-muted uppercase">Date</span>
+                              <span className="text-ok font-bold">{new Date().toLocaleDateString()}</span>
                             </div>
                             {([
                               ["Designer Name", projectInfo.designerName],
                               ["Reviewer / QC Name", projectInfo.reviewerName],
                               ["Revision Type", projectInfo.revType],
                             ] as const).map(([label, value]) => (
-                              <div key={label} className="flex items-center justify-between bg-slate-900 px-2.5 py-1.5 rounded border border-slate-800 text-xs font-mono">
-                                <span className="text-slate-400 uppercase">{label}</span>
-                                <span className="text-slate-200 font-bold">{value || "—"}</span>
+                              <div key={label} className="flex items-center justify-between bg-surface-2 px-2.5 py-1.5 rounded border border-border text-xs font-mono">
+                                <span className="text-ink-muted uppercase">{label}</span>
+                                <span className="text-ink font-bold">{value || "—"}</span>
                               </div>
                             ))}
-                            <p className="text-[10px] text-slate-500 leading-relaxed">Date auto-updates. Other values edit in Input Tab &gt; General Inputs.</p>
+                            <p className="text-[10px] text-ink-muted leading-relaxed">Date auto-updates. Other values edit in Input Tab &gt; General Inputs.</p>
                           </div>
                         )}
                       </div>
+
+                      {(() => {
+                        const storedOrder = projectInfo.templateBlockOrder || [];
+                        const orderedKeys = [
+                          ...storedOrder.filter(k => TEMPLATE_BLOCK_CATEGORIES.some(([key]) => key === k)),
+                          ...TEMPLATE_BLOCK_CATEGORIES.map(([key]) => key).filter(k => !storedOrder.includes(k)),
+                        ];
+                        return (
+                          <TemplateBlockPreview
+                            projectInfo={projectInfo}
+                            layout={layouts.find(l => l.name === "G-01")}
+                            orderedKeys={orderedKeys}
+                          />
+                        );
+                      })()}
                     </div>
                   ) : (() => {
                     const selectedLayoutIndex = layouts.findIndex(l => l.name === activeTab);
                     if (selectedLayoutIndex === -1) {
                       return (
-                        <div className="flex-1 flex flex-col items-center justify-center text-slate-500 py-8 text-center">
+                        <div className="flex-1 flex flex-col items-center justify-center text-ink-muted py-8 text-center">
                           <Cpu className="w-8 h-8 opacity-20 mb-2 animate-pulse" />
                           <p className="italic">Model tab selected. Select a Paper Space layout tab.</p>
                         </div>
@@ -1383,27 +1944,14 @@ export default function App() {
 
                     // G-01 (Cover Sheet) gets one vertical tab per registered block instead of a
                     // lumped "Details" list — every other sheet keeps its existing category set.
+                    // E-03/E-03.x used to carry live OCPD/Wiresize/Conduit/Voltage Drop/Load Schedule/
+                    // Load Calculation/SLD Equipment editors here too; those now live exclusively in
+                    // Electrical Inputs, so Sheet Manager stays Details + Notes (a preview, not an editor).
                     const tablesNavItems: [string, string, typeof FileCode2][] =
-                      layout.name === "E-03"
-                        ? [
-                            ["details", "Details", FileCode2],
-                            ["notes", "Notes", ClipboardList],
-                            ["ocpd", "OCPD", Cpu],
-                            ["wiresize", "Wire Size", Cpu],
-                            ["conduit", "Conduit Schedule", Table],
-                          ]
-                        : /^E-03\.\d+$/.test(layout.name)
-                        ? [
-                            ["details", "Details", FileCode2],
-                            ["notes", "Notes", ClipboardList],
-                            ["voltagedrop", "Voltage Drop", Cpu],
-                            ["loadschedule", "Load Schedule", Table],
-                            ["sld", "Single Line Diagram", GitBranch],
-                          ]
-                        : layout.name === "G-01"
+                      layout.name === "G-01"
                         ? blocks
                             .map((b, bIdx) => ({ b, bIdx }))
-                            .filter(({ b }) => !b.name.toUpperCase().includes("RIGHT SIDE TITLE BLOCK"))
+                            .filter(({ b }) => !b.name.toUpperCase().includes("TEMPLATE BLOCK"))
                             .map(({ b, bIdx }): [string, string, typeof FileCode2] => [
                               `block-${bIdx}`,
                               b.name.replace(/\s*\((Table|MText)\)/i, ""),
@@ -1423,16 +1971,33 @@ export default function App() {
                       const isMtext = b.name.toLowerCase().includes("mtext") || b.name.toLowerCase().includes("title") || b.name.toLowerCase().includes("note");
                       const blockKey = `${layout.name}::${bIdx}`;
                       return (
-                        <div key={bIdx} className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3 font-mono">
-                          <div className="flex items-center justify-between border-b border-slate-850 pb-2">
+                        <div key={bIdx} className="bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
+                          <div className="flex items-center justify-between border-b border-border pb-2">
                             <div className="flex items-center gap-2">
                               <span className={`px-2 py-0.5 text-[9px] font-bold rounded uppercase ${
-                                isMtext ? "bg-amber-500/10 text-amber-400 border border-amber-500/20" : "bg-sky-500/10 text-sky-400 border border-sky-500/20"
+                                isMtext ? "bg-gold/10 text-gold border border-gold/20" : "bg-accent/10 text-accent border border-accent/20"
                               }`}>
                                 {isMtext ? "MTEXT FIELD" : "TABLE BLOCK"}
                               </span>
-                              <h5 className="text-xs font-bold text-slate-200">{b.name}</h5>
+                              <h5 className="text-xs font-bold text-ink">{displayBlockName(b.name)}</h5>
                             </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const updatedBlocks = [...blocks];
+                                const isLocked = updatedBlocks[bIdx].locked === true;
+                                updatedBlocks[bIdx] = { ...b, locked: !isLocked };
+                                const updatedLayouts = [...layouts];
+                                updatedLayouts[selectedLayoutIndex] = { ...layout, blocks: updatedBlocks };
+                                updateLayouts(updatedLayouts);
+                              }}
+                              className={`p-1 rounded transition-all shrink-0 ${
+                                b.locked === true ? "text-gold hover:bg-gold/10" : "text-ink-muted hover:text-ink hover:bg-surface-2/50"
+                              }`}
+                              title={b.locked === true ? "Locked (Click to Unlock)" : "Unlocked (Click to Lock)"}
+                            >
+                              {b.locked === true ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                            </button>
                           </div>
                           <div className="mt-2.5">
                             {editingBlockKey === blockKey ? (
@@ -1449,7 +2014,7 @@ export default function App() {
                                   updateLayouts(updatedLayouts);
                                 }}
                                 onBlur={() => setEditingBlockKey(null)}
-                                className={`w-full bg-slate-900 border border-emerald-500 focus:ring-1 focus:ring-emerald-500/50 px-4 py-2.5 rounded-xl text-slate-100 text-sm font-mono transition-all resize-y min-h-[54px] ${
+                                className={`w-full bg-surface-2 border border-ok focus:ring-1 focus:ring-emerald-500/50 px-4 py-2.5 rounded-xl text-ink text-sm font-mono transition-all resize-y min-h-[54px] ${
                                   b.locked === true ? "opacity-60 cursor-not-allowed" : ""
                                 }`}
                               />
@@ -1461,12 +2026,12 @@ export default function App() {
                                   setBlockContextMenu({ key: blockKey, x: e.clientX, y: e.clientY });
                                 }}
                                 title={b.locked === true ? "Locked" : "Right-click to edit"}
-                                className={`w-full bg-slate-900/60 border border-slate-800 px-4 py-2.5 rounded-xl text-slate-300 text-sm font-mono min-h-[54px] whitespace-pre-wrap select-none ${
+                                className={`w-full bg-surface-2/60 border border-border px-4 py-2.5 rounded-xl text-ink text-sm font-mono min-h-[54px] whitespace-pre-wrap select-none ${
                                   b.locked === true ? "opacity-60 cursor-not-allowed" : "cursor-default"
                                 }`}
                               >
                                 {(b.textContent !== undefined ? b.textContent : b.name.replace(/\s*\((Table|MText)\)/i, "")) || (
-                                  <span className="text-slate-600 italic">Empty — right-click to edit</span>
+                                  <span className="text-ink-muted italic">Empty — right-click to edit</span>
                                 )}
                               </div>
                             )}
@@ -1475,16 +2040,99 @@ export default function App() {
                       );
                     };
 
+                    // Read-only preview for computed content — OCPD/Wire calc text and CAD tables
+                    // (Conduit/Load Schedule/Voltage Drop) are edited exclusively in Electrical
+                    // Inputs now; this renders what actually reaches generate_sheets.lsp for them.
+                    const renderComputedPreview = (b, bIdx) => {
+                      const n = b.name.toUpperCase();
+                      const pillCls = "px-2 py-0.5 text-[9px] font-bold rounded uppercase bg-gold/10 text-gold border border-gold/20";
+
+                      let headers: string[] | undefined;
+                      let rows: string[][] | undefined;
+                      if (b.isCustomTable && b.customTableProps) {
+                        headers = b.customTableProps.headers;
+                        if (n.includes("CONDUIT")) {
+                          rows = layout.conduitTableData;
+                        } else if (n.includes("LOAD") && n.includes("SCHEDULE")) {
+                          // A sheet can stack more than one Load Schedule table — resolve THIS
+                          // block back to which panel in the array it is by its indexed name.
+                          const sheetPanels = getLoadSchedulePanels(layout);
+                          const panelIndex = sheetPanels.findIndex((_, i) => loadScheduleBlockName(i).toUpperCase() === n);
+                          if (panelIndex >= 0) {
+                            rows = buildLoadScheduleRows(sheetPanels[panelIndex], getAllLoadSchedulePanels(layouts));
+                          }
+                        } else if (n.includes("VOLTAGE DROP") && layout.voltageDropRows) {
+                          rows = buildVoltageDropTableRows(layout.voltageDropRows);
+                        }
+                      }
+
+                      if (headers) {
+                        return (
+                          <div key={bIdx} className="bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
+                            <div className="flex items-center justify-between border-b border-border pb-2">
+                              <div className="flex items-center gap-2">
+                                <span className={pillCls}>READ-ONLY — EDIT IN ELECTRICAL INPUTS</span>
+                                <h5 className="text-xs font-bold text-ink">{displayBlockName(b.name)}</h5>
+                              </div>
+                            </div>
+                            {rows && rows.length > 0 ? (
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-left text-[11px] font-mono">
+                                  <thead>
+                                    <tr className="border-b border-border text-ink-muted uppercase">
+                                      {headers.map((h, i) => <th key={i} className="py-1.5 px-2 font-bold">{h}</th>)}
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {rows.map((row, ri) => (
+                                      <tr key={ri} className="border-b border-border/50">
+                                        {row.map((cell, ci) => <td key={ci} className="py-1.5 px-2 text-ink">{cell}</td>)}
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            ) : (
+                              <div className="w-full bg-surface-2/60 border border-border px-4 py-2.5 rounded-xl text-xs min-h-[54px] flex items-center">
+                                <span className="text-ink-muted italic">Not yet calculated — see Electrical Inputs.</span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }
+
+                      if (n.includes("WIRE") || n.includes("OCPD") || n.includes("OVERCURRENT")) {
+                        const text = n.includes("WIRE") ? layout.wireCalculationText : layout.ocpdCalculationText;
+                        return (
+                          <div key={bIdx} className="bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
+                            <div className="flex items-center justify-between border-b border-border pb-2">
+                              <div className="flex items-center gap-2">
+                                <span className={pillCls}>READ-ONLY — EDIT IN ELECTRICAL INPUTS</span>
+                                <h5 className="text-xs font-bold text-ink">{displayBlockName(b.name)}</h5>
+                              </div>
+                            </div>
+                            <div className="w-full bg-surface-2/60 border border-border px-4 py-2.5 rounded-xl text-ink text-xs whitespace-pre-wrap min-h-[54px]">
+                              {text || (
+                                <span className="text-ink-muted italic">Not yet calculated — see Electrical Inputs.</span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return null;
+                    };
+
                     return (
                       <div className="flex flex-col flex-1 min-h-0 overflow-hidden pt-3">
                         {/* Sub-slide navigation (Inputs vs. Tables vs. Notes) */}
-                        <div className="flex border-b border-slate-900 bg-slate-950/20 px-4 py-1.5 gap-2 shrink-0">
+                        <div className="flex border-b border-border bg-surface-2/20 px-4 py-1.5 gap-2 shrink-0">
                           <button
                             onClick={() => setActiveSheetSlide("inputs")}
                             className={`px-4 py-1.5 text-xs font-mono rounded-lg border font-semibold transition-all ${
                               activeSheetSlide === "inputs"
-                                ? "bg-sky-950/40 text-sky-400 border-sky-500/20 shadow-md shadow-sky-500/5 font-bold"
-                                : "bg-transparent border-transparent hover:bg-slate-900 text-slate-500 hover:text-slate-350"
+                                ? "bg-accent-tint text-accent border-accent/20 shadow-md  font-bold"
+                                : "bg-transparent border-transparent hover:bg-surface-2 text-ink-muted hover:text-ink"
                             }`}
                           >
                             Inputs (Blocks)
@@ -1493,29 +2141,43 @@ export default function App() {
                             onClick={() => setActiveSheetSlide("tables")}
                             className={`px-4 py-1.5 text-xs font-mono rounded-lg border font-semibold transition-all ${
                               activeSheetSlide === "tables"
-                                ? "bg-sky-950/40 text-sky-400 border-sky-500/20 shadow-md shadow-sky-500/5 font-bold"
-                                : "bg-transparent border-transparent hover:bg-slate-900 text-slate-500 hover:text-slate-350"
+                                ? "bg-accent-tint text-accent border-accent/20 shadow-md  font-bold"
+                                : "bg-transparent border-transparent hover:bg-surface-2 text-ink-muted hover:text-ink"
                             }`}
                           >
                             Tables
                           </button>
+                          <button
+                            onClick={() => setActiveSheetSlide("layout")}
+                            className={`px-4 py-1.5 text-xs font-mono rounded-lg border font-semibold transition-all ${
+                              activeSheetSlide === "layout"
+                                ? "bg-accent-tint text-accent border-accent/20 shadow-md  font-bold"
+                                : "bg-transparent border-transparent hover:bg-surface-2 text-ink-muted hover:text-ink"
+                            }`}
+                          >
+                            Preview
+                          </button>
                         </div>
 
-                        {activeSheetSlide === "inputs" ? (
-                          <div className="flex-1 px-4 pb-4 flex flex-col gap-3 overflow-y-auto scrollbar-thin scrollbar-thumb-slate-850 min-h-0">
+                        {activeSheetSlide === "layout" ? (
+                          <div className="flex-1 px-4 pb-4 pt-3 min-h-0 flex">
+                            <SheetPdfPreview layout={layout} layouts={layouts} projectInfo={projectInfo} />
+                          </div>
+                        ) : activeSheetSlide === "inputs" ? (
+                          <div className="flex-1 px-4 pb-4 flex flex-col gap-3 overflow-y-auto scrollbar-thin scrollbar-thumb-border min-h-0">
 
                           {/* Header row */}
                           <div className="flex items-center justify-between pt-1 shrink-0">
-                            <p className="text-[9px] uppercase font-mono font-semibold text-slate-500 tracking-wider">
+                            <p className="text-[9px] uppercase font-mono font-semibold text-ink-muted tracking-wider">
                               Registered Blocks
                             </p>
                           </div>
 
                           {/* Table */}
-                          <div className="border border-slate-850 rounded-lg overflow-hidden bg-slate-950/20 shrink-0">
+                          <div className="border border-border rounded-lg overflow-hidden bg-surface-2/20 shrink-0">
                             <table className="w-full text-left font-sans text-xs">
                               <thead>
-                                <tr className="bg-slate-950/50 border-b border-slate-850 text-[10px] uppercase font-mono font-bold text-slate-500 tracking-wider">
+                                <tr className="bg-surface-2/50 border-b border-border text-[10px] uppercase font-mono font-bold text-ink-muted tracking-wider">
                                   <th className="py-2 px-3 w-8">#</th>
                                   <th className="py-2 px-3">Block / Element Name</th>
                                   <th className="py-2 px-3 w-20 text-center">Visible</th>
@@ -1524,7 +2186,7 @@ export default function App() {
                               </thead>
                               <tbody>
                                 {blocks.map((block, bIdx) => (
-                                  <tr key={bIdx} className="border-b border-slate-900/50 hover:bg-slate-900/10">
+                                  <tr key={bIdx} className="border-b border-border/50 hover:bg-surface-2/10">
                                     <td className="py-1.5 px-3">
                                       <div
                                         className="w-4 h-4 rounded flex items-center justify-center text-[8px] font-bold font-mono text-white"
@@ -1545,7 +2207,7 @@ export default function App() {
                                           updatedLayouts[selectedLayoutIndex] = { ...layout, blocks: updatedBlocks };
                                           updateLayouts(updatedLayouts);
                                         }}
-                                        className={`w-full bg-slate-900/55 border border-slate-850 focus:border-sky-500 px-2.5 py-1 rounded text-slate-200 focus:outline-none font-mono text-xs ${
+                                        className={`w-full bg-surface-2/55 border border-border focus:border-accent px-2.5 py-1 rounded text-ink focus:outline-none font-mono text-xs ${
                                           block.locked === true ? "opacity-60 cursor-not-allowed" : ""
                                         }`}
                                       />
@@ -1562,7 +2224,7 @@ export default function App() {
                                           updateLayouts(updatedLayouts);
                                         }}
                                         className={`p-1 rounded transition-all ${
-                                          block.visible !== false ? "text-emerald-400 hover:bg-emerald-500/10" : "text-red-400 hover:bg-red-500/10"
+                                          block.visible !== false ? "text-ok hover:bg-ok/10" : "text-danger hover:bg-danger/10"
                                         }`}
                                         title={block.visible !== false ? "Visible in CAD (Click to Hide)" : "Hidden from CAD (Click to Show)"}
                                       >
@@ -1581,7 +2243,7 @@ export default function App() {
                                           updateLayouts(updatedLayouts);
                                         }}
                                         className={`p-1 rounded transition-all ${
-                                          block.locked === true ? "text-amber-400 hover:bg-amber-500/10" : "text-slate-500 hover:text-slate-300 hover:bg-slate-850/50"
+                                          block.locked === true ? "text-gold hover:bg-gold/10" : "text-ink-muted hover:text-ink hover:bg-surface-2/50"
                                         }`}
                                         title={block.locked === true ? "Element Locked (Click to Unlock)" : "Element Unlocked (Click to Lock)"}
                                       >
@@ -1592,7 +2254,7 @@ export default function App() {
                                 ))}
                                 {blocks.length === 0 && (
                                   <tr>
-                                    <td colSpan={4} className="py-6 text-center text-slate-600 italic text-[11px]">
+                                    <td colSpan={4} className="py-6 text-center text-ink-muted italic text-[11px]">
                                       No blocks registered on this sheet.
                                     </td>
                                   </tr>
@@ -1603,7 +2265,7 @@ export default function App() {
 
                         </div>
                       ) : (
-                        <div className="flex-1 px-4 pb-4 flex flex-col gap-4 overflow-y-auto scrollbar-thin scrollbar-thumb-slate-850 min-h-0">
+                        <div className="flex-1 px-4 pb-4 flex flex-col gap-4 overflow-y-auto scrollbar-thin scrollbar-thumb-border min-h-0">
                           {/* Registered Blocks & Tables — vertical category tabs */}
                           <div className="flex gap-4 flex-1 min-h-0">
                             {/* Vertical category nav — differs per sheet family; skipped entirely when
@@ -1615,11 +2277,12 @@ export default function App() {
                                   key={key}
                                   type="button"
                                   onClick={() => setActiveTablesCategory(key)}
-                                  className={`px-3 py-2 text-left text-xs font-mono font-bold rounded-lg border transition-all flex items-center gap-2 ${
+                                  className={`px-3 py-2 pl-2.5 text-left text-xs font-mono font-bold rounded-lg border border-border transition-all flex items-center gap-2 ${
                                     effectiveTablesCategory === key
-                                      ? "bg-sky-950/40 text-sky-400 border-sky-500/25 shadow-md shadow-sky-500/5"
-                                      : "bg-slate-950/40 border-slate-850 text-slate-500 hover:text-slate-300 hover:bg-slate-900"
+                                      ? "bg-accent-tint text-accent"
+                                      : "bg-surface-2 text-ink-muted hover:text-ink hover:bg-surface"
                                   }`}
+                                  style={{ borderLeft: effectiveTablesCategory === key ? "3px solid var(--accent)" : undefined }}
                                 >
                                   <Icon className="w-3.5 h-3.5 shrink-0" />
                                   {label}
@@ -1639,7 +2302,7 @@ export default function App() {
                                     const sourceLayout = layouts.find(l => l.name === layout.name)!;
                                     const clonedBlocks = (sourceLayout.blocks || []).map(b => ({
                                       ...b,
-                                      textContent: b.name.toUpperCase().includes("RIGHT SIDE TITLE BLOCK") ? b.textContent : undefined
+                                      textContent: b.name.toUpperCase().includes("TEMPLATE BLOCK") ? b.textContent : undefined
                                     }));
                                     const newLayout: LayoutConfig = {
                                       name: newName,
@@ -1653,7 +2316,7 @@ export default function App() {
                                     updateLayouts(updated);
                                     setActiveTab(newName);
                                   }}
-                                  className="mt-2 px-3 py-2 text-left text-xs font-mono font-bold rounded-lg border border-dashed border-slate-700 text-slate-400 hover:text-emerald-400 hover:border-emerald-500/50 transition-all flex items-center gap-2"
+                                  className="mt-2 px-3 py-2 text-left text-xs font-mono font-bold rounded-lg border border-dashed border-border text-ink-muted hover:text-ok hover:border-ok/50 transition-all flex items-center gap-2"
                                   title="Clone this sheet's Load Schedule / Voltage Drop tables into a new continuation sheet"
                                 >
                                   <Plus className="w-3.5 h-3.5 shrink-0" />
@@ -1668,13 +2331,13 @@ export default function App() {
                               {effectiveTablesCategory === "details" ? (
                                 <div className="flex flex-col gap-3">
                                   <div className="flex items-center justify-between">
-                                    <h4 className="text-xs font-mono font-bold text-sky-400 uppercase tracking-wider">
+                                    <h4 className="text-xs font-mono font-bold text-accent uppercase tracking-wider">
                                       Details ({layout.name})
                                     </h4>
                                     <button
                                       type="button"
                                       onClick={() => setIsCreateTableModalOpen(true)}
-                                      className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-xs font-semibold font-mono flex items-center gap-1 transition-all"
+                                      className="px-3 py-1 bg-ok hover:bg-ok text-white rounded text-xs font-semibold font-mono flex items-center gap-1 transition-all"
                                     >
                                       <Plus className="w-3.5 h-3.5" />
                                       Create Custom CAD Table
@@ -1686,26 +2349,53 @@ export default function App() {
                                       .map((b, bIdx) => ({ b, bIdx }))
                                       .filter(({ b }) => {
                                         const n = b.name.toUpperCase();
-                                        return !(n.includes("NOTE") || n.includes("WIRE") || n.includes("CONDUCTOR") || n.includes("OCPD") || n.includes("OVERCURRENT") || n.includes("CONDUIT") || n.includes("RIGHT SIDE TITLE BLOCK") || n.includes("RIGHT TITLE BLOCK"));
+                                        return !(
+                                          b.isCustomTable === true ||
+                                          n.includes("NOTE") ||
+                                          n.includes("WIRE") ||
+                                          n.includes("OCPD") ||
+                                          n.includes("OVERCURRENT") ||
+                                          n.includes("TEMPLATE BLOCK") ||
+                                          n.includes("RIGHT TITLE BLOCK") ||
+                                          n.includes("REF POINT")
+                                        );
                                       });
-                                    if (detailBlocks.length === 0) {
+                                    const computedBlocks = blocks
+                                      .map((b, bIdx) => ({ b, bIdx }))
+                                      .filter(({ b }) => {
+                                        const n = b.name.toUpperCase();
+                                        return b.isCustomTable === true || n.includes("WIRE") || n.includes("OCPD") || n.includes("OVERCURRENT");
+                                      });
+                                    if (detailBlocks.length === 0 && computedBlocks.length === 0) {
                                       return (
-                                        <div className="flex flex-col items-center justify-center text-slate-500 py-12 text-center bg-slate-950/20 border border-slate-850 rounded-lg">
-                                          <Cpu className="w-8 h-8 opacity-20 mb-2 animate-pulse text-sky-400" />
-                                          <p className="italic text-xs font-mono text-slate-400">No elements configured on sheet {layout.name}.</p>
+                                        <div className="flex flex-col items-center justify-center text-ink-muted py-12 text-center bg-surface-2/20 border border-border rounded-lg">
+                                          <Cpu className="w-8 h-8 opacity-20 mb-2 animate-pulse text-accent" />
+                                          <p className="italic text-xs font-mono text-ink-muted">No elements configured on sheet {layout.name}.</p>
                                         </div>
                                       );
                                     }
                                     return (
-                                      <div className="space-y-3">
-                                        {detailBlocks.map(({ b, bIdx }) => renderBlockCard(b, bIdx))}
-                                      </div>
+                                      <>
+                                        {detailBlocks.length > 0 && (
+                                          <div className="space-y-3">
+                                            {detailBlocks.map(({ b, bIdx }) => renderBlockCard(b, bIdx))}
+                                          </div>
+                                        )}
+                                        {computedBlocks.length > 0 && (
+                                          <div className={`space-y-3 ${detailBlocks.length > 0 ? "mt-4 pt-4 border-t border-border/60" : ""}`}>
+                                            <h5 className="text-[10px] uppercase font-mono font-bold text-ink-muted tracking-wider">
+                                              Computed Tables — Read-Only Preview
+                                            </h5>
+                                            {computedBlocks.map(({ b, bIdx }) => renderComputedPreview(b, bIdx))}
+                                          </div>
+                                        )}
+                                      </>
                                     );
                                   })()}
                                 </div>
                               ) : effectiveTablesCategory === "notes" ? (
                                 <div className="flex flex-col gap-2">
-                                  <h4 className="text-xs font-mono font-bold text-sky-400 uppercase tracking-wider">
+                                  <h4 className="text-xs font-mono font-bold text-accent uppercase tracking-wider">
                                     Notes ({layout.name})
                                   </h4>
                                   {(() => {
@@ -1713,8 +2403,8 @@ export default function App() {
                                     const noteBlock = noteIdx !== -1 ? blocks[noteIdx] : null;
                                     if (!noteBlock) {
                                       return (
-                                        <div className="flex flex-col items-center justify-center text-slate-500 py-6 text-center bg-slate-950/20 border border-slate-850 rounded-lg">
-                                          <p className="italic text-[11px] font-mono text-slate-400">No Notes block registered on sheet {layout.name}.</p>
+                                        <div className="flex flex-col items-center justify-center text-ink-muted py-6 text-center bg-surface-2/20 border border-border rounded-lg">
+                                          <p className="italic text-[11px] font-mono text-ink-muted">No Notes block registered on sheet {layout.name}.</p>
                                         </div>
                                       );
                                     }
@@ -1735,62 +2425,6 @@ export default function App() {
                                     );
                                   })()}
                                 </div>
-                              ) : effectiveTablesCategory === "ocpd" ? (
-                                <OcpdSizer
-                                  layout={layout}
-                                  layouts={layouts}
-                                  selectedLayoutIndex={selectedLayoutIndex}
-                                  updateLayouts={updateLayouts}
-                                  saveLispToDisk={saveLispToDisk}
-                                  projectInfo={projectInfo}
-                                  updateProjectInfo={updateProjectInfo}
-                                  compact
-                                />
-                              ) : effectiveTablesCategory === "wiresize" ? (
-                                <WireSizer
-                                  layout={layout}
-                                  layouts={layouts}
-                                  selectedLayoutIndex={selectedLayoutIndex}
-                                  updateLayouts={updateLayouts}
-                                  saveLispToDisk={saveLispToDisk}
-                                  codeStandard={projectInfo.codeStandard || "NEC"}
-                                  necYear={projectInfo.necYear || 2023}
-                                  maxAmbientTemp={projectInfo.maxAmbientTemp}
-                                  compact
-                                />
-                              ) : effectiveTablesCategory === "conduit" ? (
-                                <ConduitSchedule
-                                  layout={layout}
-                                  layouts={layouts}
-                                  selectedLayoutIndex={selectedLayoutIndex}
-                                  updateLayouts={updateLayouts}
-                                  saveLispToDisk={saveLispToDisk}
-                                  compact
-                                />
-                              ) : effectiveTablesCategory === "voltagedrop" ? (
-                                <VoltageDropSchedule
-                                  layout={layout}
-                                  layouts={layouts}
-                                  selectedLayoutIndex={selectedLayoutIndex}
-                                  updateLayouts={updateLayouts}
-                                  saveLispToDisk={saveLispToDisk}
-                                />
-                              ) : effectiveTablesCategory === "loadschedule" ? (
-                                <PanelLoadSchedule
-                                  layout={layout}
-                                  layouts={layouts}
-                                  selectedLayoutIndex={selectedLayoutIndex}
-                                  updateLayouts={updateLayouts}
-                                  saveLispToDisk={saveLispToDisk}
-                                />
-                              ) : effectiveTablesCategory === "sld" ? (
-                                <SldDiagram
-                                  layout={layout}
-                                  layouts={layouts}
-                                  selectedLayoutIndex={selectedLayoutIndex}
-                                  updateLayouts={updateLayouts}
-                                  saveLispToDisk={saveLispToDisk}
-                                />
                               ) : effectiveTablesCategory.startsWith("block-") ? (
                                 (() => {
                                   const bIdx = parseInt(effectiveTablesCategory.replace("block-", ""), 10);
@@ -1803,7 +2437,7 @@ export default function App() {
                                   const isApplicableCodes = nameUpper.includes("APPLICABLE CODES");
                                   const isLocationInfo = nameUpper.includes("LOCATION INFORMATION");
                                   const isProjectScope = nameUpper.includes("PROJECT SCOPE OF WORK");
-                                  const titleInputCls = "w-full bg-slate-900/60 border border-slate-800 focus:border-sky-500 px-3 py-2 rounded-lg text-slate-100 focus:outline-none text-xs font-mono";
+                                  const titleInputCls = "w-full bg-surface-2/60 border border-border focus:border-accent px-3 py-2 rounded-lg text-ink focus:outline-none text-xs font-mono";
                                   const CA_CODE_YEARS = [2025, 2022, 2019, 2016] as const;
                                   const NEC_YEARS = [2023, 2020, 2017, 2014] as const;
                                   const IBC_IFC_YEARS = [2024, 2021, 2018, 2015] as const;
@@ -1885,27 +2519,27 @@ export default function App() {
 
                                   return (
                                     <div className="flex flex-col gap-3">
-                                      <h4 className="text-xs font-mono font-bold text-sky-400 uppercase tracking-wider">
-                                        {b.name.replace(/\s*\((Table|MText)\)/i, "")} ({layout.name})
+                                      <h4 className="text-xs font-mono font-bold text-accent uppercase tracking-wider">
+                                        {displayBlockName(b.name)} ({layout.name})
                                       </h4>
 
                                       {isTitleBlock ? (
                                         <div
                                           onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: e.clientX, y: e.clientY, kind: "title" }); }}
                                           title="Right-click to edit"
-                                          className="w-full bg-slate-900/60 border border-slate-800 px-4 py-2.5 rounded-xl text-slate-300 text-sm font-mono min-h-[54px] whitespace-pre-wrap select-none cursor-default"
+                                          className="w-full bg-surface-2/60 border border-border px-4 py-2.5 rounded-xl text-ink text-sm font-mono min-h-[54px] whitespace-pre-wrap select-none cursor-default"
                                         >
                                           {l1 || l3.trim().replace(/^,+|,+$/g, "") ? (
                                             <>{l1}{"\n"}{l2}{"\n"}{l3}</>
                                           ) : (
-                                            <span className="text-slate-600 italic">Right-click to enter project details</span>
+                                            <span className="text-ink-muted italic">Right-click to enter project details</span>
                                           )}
                                         </div>
                                       ) : isSheetCatalog ? (
-                                        <div className="border border-slate-850 rounded-lg overflow-hidden bg-slate-950/20">
+                                        <div className="border border-border rounded-lg overflow-hidden bg-surface-2/20">
                                           <table className="w-full text-left font-sans text-xs">
                                             <thead>
-                                              <tr className="bg-slate-950/50 border-b border-slate-850 text-[10px] uppercase font-mono font-bold text-slate-500 tracking-wider">
+                                              <tr className="bg-surface-2/50 border-b border-border text-[10px] uppercase font-mono font-bold text-ink-muted tracking-wider">
                                                 <th className="py-2 px-3 w-28">Sheet #</th>
                                                 <th className="py-2 px-3">Description</th>
                                               </tr>
@@ -1916,10 +2550,10 @@ export default function App() {
                                                   key={idx}
                                                   onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: e.clientX, y: e.clientY, kind: "catalog", catalogRowIdx: idx }); }}
                                                   title="Right-click to edit description"
-                                                  className="border-b border-slate-900/50 cursor-default hover:bg-slate-900/20 select-none"
+                                                  className="border-b border-border/50 cursor-default hover:bg-surface-2/20 select-none"
                                                 >
-                                                  <td className="py-1.5 px-3 font-mono font-semibold text-sky-400">{l.name}</td>
-                                                  <td className="py-1.5 px-3 text-slate-300 font-mono uppercase">{l.title || "-"}</td>
+                                                  <td className="py-1.5 px-3 font-mono font-semibold text-accent">{l.name}</td>
+                                                  <td className="py-1.5 px-3 text-ink font-mono uppercase">{l.title || "-"}</td>
                                                 </tr>
                                               ))}
                                             </tbody>
@@ -1929,7 +2563,7 @@ export default function App() {
                                         <div
                                           onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: e.clientX, y: e.clientY, kind: "codes" }); }}
                                           title="Right-click to edit"
-                                          className="w-full bg-slate-900/60 border border-slate-800 px-4 py-2.5 rounded-xl text-slate-300 text-sm font-mono min-h-[54px] whitespace-pre-wrap select-none cursor-default"
+                                          className="w-full bg-surface-2/60 border border-border px-4 py-2.5 rounded-xl text-ink text-sm font-mono min-h-[54px] whitespace-pre-wrap select-none cursor-default"
                                         >
                                           {composeApplicableCodesText(projectInfo)}
                                         </div>
@@ -1937,15 +2571,25 @@ export default function App() {
                                         <div
                                           onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: e.clientX, y: e.clientY, kind: "location" }); }}
                                           title="Right-click to edit"
-                                          className="w-full bg-slate-900/60 border border-slate-800 px-4 py-2.5 rounded-xl text-slate-300 text-sm font-mono min-h-[54px] whitespace-pre-wrap select-none cursor-default"
+                                          className="w-full bg-surface-2/60 border border-border rounded-xl overflow-hidden select-none cursor-default"
                                         >
-                                          {locationRows(projectInfo).map(([label, val]) => `${label} : ${val}`.toUpperCase()).join("\n")}
+                                          <table className="w-full text-left text-sm font-mono border-collapse">
+                                            <tbody>
+                                              {locationRows(projectInfo).map(([label, val]) => (
+                                                <tr key={label}>
+                                                  <td className="py-1.5 pl-4 pr-2 text-ink whitespace-nowrap">{label}</td>
+                                                  <td className="py-1.5 px-1 text-ink-muted">:</td>
+                                                  <td className="py-1.5 pr-4 text-ink uppercase">{val}</td>
+                                                </tr>
+                                              ))}
+                                            </tbody>
+                                          </table>
                                         </div>
                                       ) : isProjectScope ? (
-                                        <div className="border border-slate-850 rounded-lg overflow-hidden bg-slate-950/20">
+                                        <div className="border border-border rounded-lg overflow-hidden bg-surface-2/20">
                                           <table className="w-full text-left font-sans text-xs">
                                             <thead>
-                                              <tr className="bg-slate-950/50 border-b border-slate-850 text-[10px] uppercase font-mono font-bold text-slate-500 tracking-wider">
+                                              <tr className="bg-surface-2/50 border-b border-border text-[10px] uppercase font-mono font-bold text-ink-muted tracking-wider">
                                                 <th className="py-2 px-3 w-48">Field</th>
                                                 <th className="py-2 px-3">Value</th>
                                                 <th className="py-2 px-3 w-16 text-center">Show</th>
@@ -1959,15 +2603,15 @@ export default function App() {
                                                     key={field}
                                                     onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: e.clientX, y: e.clientY, kind: "scope" }); }}
                                                     title="Right-click to edit"
-                                                    className={`border-b border-slate-900/50 cursor-default hover:bg-slate-900/20 select-none ${hidden ? "opacity-40" : ""}`}
+                                                    className={`border-b border-border/50 cursor-default hover:bg-surface-2/20 select-none ${hidden ? "opacity-40" : ""}`}
                                                   >
-                                                    <td className="py-1.5 px-3 font-mono font-semibold text-sky-400">{label}</td>
-                                                    <td className={`py-1.5 px-3 text-slate-300 font-mono uppercase ${hidden ? "line-through" : ""}`}>{val || "-"}</td>
+                                                    <td className="py-1.5 px-3 font-mono font-semibold text-accent">{label}</td>
+                                                    <td className={`py-1.5 px-3 text-ink font-mono uppercase ${hidden ? "line-through" : ""}`}>{val || "-"}</td>
                                                     <td className="py-1.5 px-3 text-center">
                                                       <button
                                                         type="button"
                                                         onClick={() => toggleProjectScopeRowHidden(field)}
-                                                        className={`p-1 rounded transition-all ${hidden ? "text-red-400 hover:bg-red-500/10" : "text-emerald-400 hover:bg-emerald-500/10"}`}
+                                                        className={`p-1 rounded transition-all ${hidden ? "text-danger hover:bg-danger/10" : "text-ok hover:bg-ok/10"}`}
                                                         title={hidden ? "Hidden from sheet (click to show)" : "Visible on sheet (click to hide)"}
                                                       >
                                                         {hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
@@ -1981,49 +2625,49 @@ export default function App() {
                                         </div>
                                       ) : isMapBlock ? (
                                         <div className="flex flex-col gap-3">
-                                          <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3 font-mono">
-                                            <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 tracking-wider">Reference Image</label>
+                                          <div className="bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
+                                            <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">Reference Image</label>
                                             {b.imageData ? (
                                               <div className="relative">
-                                                <img src={b.imageData} alt={b.name} className="w-full max-h-64 object-contain rounded-lg border border-slate-800 bg-slate-950" />
+                                                <img src={b.imageData} alt={b.name} className="w-full max-h-64 object-contain rounded-lg border border-border bg-surface-2" />
                                                 <button
                                                   type="button"
                                                   onClick={() => updateBlockImage(undefined)}
-                                                  className="absolute top-2 right-2 px-2 py-1 bg-slate-900/90 border border-slate-700 rounded text-[10px] text-rose-400 hover:text-rose-300"
+                                                  className="absolute top-2 right-2 px-2 py-1 bg-surface-2/90 border border-border rounded text-[10px] text-danger hover:text-danger"
                                                 >
                                                   Remove
                                                 </button>
                                               </div>
                                             ) : (
-                                              <label className="flex flex-col items-center justify-center gap-2 border border-dashed border-slate-700 rounded-lg py-8 cursor-pointer hover:border-sky-500/50 text-slate-500 hover:text-slate-300 transition-all">
+                                              <label className="flex flex-col items-center justify-center gap-2 border border-dashed border-border rounded-lg py-8 cursor-pointer hover:border-accent/50 text-ink-muted hover:text-ink transition-all">
                                                 <ImagePlus className="w-6 h-6" />
                                                 <span className="text-xs">Click to upload an image</span>
                                                 <input type="file" accept="image/*" className="hidden" onChange={handleImageUpload} />
                                               </label>
                                             )}
                                           </div>
-                                          <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-2 font-mono">
-                                            <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 tracking-wider">Leader Label (MLeader + MText)</label>
+                                          <div className="bg-surface-2/60 border border-border rounded-xl p-4 space-y-2 font-mono">
+                                            <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">Leader Label (MLeader + MText)</label>
                                             <div
                                               onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: e.clientX, y: e.clientY, kind: "leader" }); }}
                                               title="Right-click to edit"
-                                              className="w-full bg-slate-900/60 border border-slate-800 px-3 py-2 rounded-lg text-slate-200 text-sm font-mono cursor-default select-none"
+                                              className="w-full bg-surface-2/60 border border-border px-3 py-2 rounded-lg text-ink text-sm font-mono cursor-default select-none"
                                             >
                                               {b.leaderText !== undefined ? b.leaderText : DEFAULT_LEADER_TEXT}
                                             </div>
-                                            <p className="text-[9px] text-slate-500">Placed on the sheet as an MLeader pointing into the image, with this text as its MText label. The default usually works as-is — right-click to edit if required.</p>
+                                            <p className="text-[9px] text-ink-muted">Placed on the sheet as an MLeader pointing into the image, with this text as its MText label. The default usually works as-is — right-click to edit if required.</p>
                                           </div>
 
                                           {g01Popup && g01Popup.kind === "leader" && isMapBlock && (
                                             <>
                                               <div className="fixed inset-0 z-40" onClick={() => setG01Popup(null)} />
                                               <div
-                                                className="fixed z-50 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-80 font-mono"
+                                                className="fixed z-50 bg-surface-2 border border-border rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-80 font-mono"
                                                 style={{ top: g01Popup.y, left: g01Popup.x }}
                                               >
-                                                <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                                                  <span className="text-[10px] font-mono font-bold text-emerald-400 uppercase">Leader Label</span>
-                                                  <button type="button" onClick={() => setG01Popup(null)} className="text-slate-500 hover:text-slate-200">
+                                                <div className="flex items-center justify-between border-b border-border pb-1.5">
+                                                  <span className="text-[10px] font-mono font-bold text-ok uppercase">Leader Label</span>
+                                                  <button type="button" onClick={() => setG01Popup(null)} className="text-ink-muted hover:text-ink">
                                                     <X className="w-3.5 h-3.5" />
                                                   </button>
                                                 </div>
@@ -2042,12 +2686,12 @@ export default function App() {
                                         <div
                                           onContextMenu={(e) => { e.preventDefault(); if (b.locked === true) return; setG01Popup({ x: e.clientX, y: e.clientY, kind: "generic" }); }}
                                           title={b.locked === true ? "Locked" : "Right-click to edit"}
-                                          className={`w-full bg-slate-900/60 border border-slate-800 px-4 py-2.5 rounded-xl text-slate-300 text-sm font-mono min-h-[54px] whitespace-pre-wrap select-none ${
+                                          className={`w-full bg-surface-2/60 border border-border px-4 py-2.5 rounded-xl text-ink text-sm font-mono min-h-[54px] whitespace-pre-wrap select-none ${
                                             b.locked === true ? "opacity-60 cursor-not-allowed" : "cursor-default"
                                           }`}
                                         >
                                           {(b.textContent !== undefined ? b.textContent : b.name.replace(/\s*\((Table|MText)\)/i, "")) || (
-                                            <span className="text-slate-600 italic">Empty — right-click to edit</span>
+                                            <span className="text-ink-muted italic">Empty — right-click to edit</span>
                                           )}
                                         </div>
                                       )}
@@ -2056,39 +2700,37 @@ export default function App() {
                                         <>
                                           <div className="fixed inset-0 z-40" onClick={() => setG01Popup(null)} />
                                           <div
-                                            className="fixed z-50 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-72 font-mono"
+                                            className="fixed z-50 bg-surface-2 border border-border rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-72 font-mono"
                                             style={{ top: g01Popup.y, left: g01Popup.x }}
                                           >
-                                            <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                                              <span className="text-[10px] font-mono font-bold text-emerald-400 uppercase">Title Block Info</span>
-                                              <button type="button" onClick={() => setG01Popup(null)} className="text-slate-500 hover:text-slate-200">
+                                            <div className="flex items-center justify-between border-b border-border pb-1.5">
+                                              <span className="text-[10px] font-mono font-bold text-ok uppercase">Title Block Info</span>
+                                              <button type="button" onClick={() => setG01Popup(null)} className="text-ink-muted hover:text-ink">
                                                 <X className="w-3.5 h-3.5" />
                                               </button>
                                             </div>
                                             <div>
-                                              <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">Project Name</label>
+                                              <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Project Name</label>
                                               <input
                                                 type="text"
                                                 autoFocus
                                                 value={projectInfo.projectName || ""}
                                                 onChange={(e) => updateTitleField("projectName", e.target.value)}
-                                                placeholder="e.g. ACME LOGISTICS DEPOT"
                                                 className={titleInputCls}
                                               />
                                             </div>
                                             <div>
-                                              <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">Address</label>
+                                              <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Address</label>
                                               <input
                                                 type="text"
                                                 value={projectInfo.address || ""}
                                                 onChange={(e) => updateTitleField("address", e.target.value)}
-                                                placeholder="e.g. 123 MAIN ST"
                                                 className={titleInputCls}
                                               />
                                             </div>
                                             <div className="grid grid-cols-3 gap-2">
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">City</label>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">City</label>
                                                 <input
                                                   type="text"
                                                   value={projectInfo.city || ""}
@@ -2097,7 +2739,7 @@ export default function App() {
                                                 />
                                               </div>
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">State</label>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">State</label>
                                                 <input
                                                   type="text"
                                                   value={projectInfo.state || ""}
@@ -2106,7 +2748,7 @@ export default function App() {
                                                 />
                                               </div>
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">Zip</label>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Zip</label>
                                                 <input
                                                   type="text"
                                                   value={projectInfo.zip || ""}
@@ -2127,17 +2769,17 @@ export default function App() {
                                           <>
                                             <div className="fixed inset-0 z-40" onClick={() => setG01Popup(null)} />
                                             <div
-                                              className="fixed z-50 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-72 font-mono"
+                                              className="fixed z-50 bg-surface-2 border border-border rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-72 font-mono"
                                               style={{ top: g01Popup.y, left: g01Popup.x }}
                                             >
-                                              <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                                                <span className="text-[10px] font-mono font-bold text-emerald-400 uppercase">{row.name}</span>
-                                                <button type="button" onClick={() => setG01Popup(null)} className="text-slate-500 hover:text-slate-200">
+                                              <div className="flex items-center justify-between border-b border-border pb-1.5">
+                                                <span className="text-[10px] font-mono font-bold text-ok uppercase">{row.name}</span>
+                                                <button type="button" onClick={() => setG01Popup(null)} className="text-ink-muted hover:text-ink">
                                                   <X className="w-3.5 h-3.5" />
                                                 </button>
                                               </div>
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">Description</label>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Description</label>
                                                 <input
                                                   type="text"
                                                   autoFocus
@@ -2155,31 +2797,31 @@ export default function App() {
                                         <>
                                           <div className="fixed inset-0 z-40" onClick={() => setG01Popup(null)} />
                                           <div
-                                            className="fixed z-50 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-64 font-mono"
+                                            className="fixed z-50 bg-surface-2 border border-border rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-64 font-mono"
                                             style={{ top: g01Popup.y, left: g01Popup.x }}
                                           >
-                                            <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                                              <span className="text-[10px] font-mono font-bold text-emerald-400 uppercase">Applicable Codes</span>
-                                              <button type="button" onClick={() => setG01Popup(null)} className="text-slate-500 hover:text-slate-200">
+                                            <div className="flex items-center justify-between border-b border-border pb-1.5">
+                                              <span className="text-[10px] font-mono font-bold text-ok uppercase">Applicable Codes</span>
+                                              <button type="button" onClick={() => setG01Popup(null)} className="text-ink-muted hover:text-ink">
                                                 <X className="w-3.5 h-3.5" />
                                               </button>
                                             </div>
                                             {isCecStandard ? (
                                               <>
                                                 <div>
-                                                  <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">CA Electrical Code Year</label>
+                                                  <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">CA Electrical Code Year</label>
                                                   <select autoFocus value={projectInfo.cecYear || 2025} onChange={(e) => updateCodeYear("cecYear", Number(e.target.value))} className={titleInputCls}>
                                                     {CA_CODE_YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
                                                   </select>
                                                 </div>
                                                 <div>
-                                                  <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">CA Building Code Year</label>
+                                                  <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">CA Building Code Year</label>
                                                   <select value={projectInfo.cbcYear || 2025} onChange={(e) => updateCodeYear("cbcYear", Number(e.target.value))} className={titleInputCls}>
                                                     {CA_CODE_YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
                                                   </select>
                                                 </div>
                                                 <div>
-                                                  <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">CA Fire Code Year</label>
+                                                  <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">CA Fire Code Year</label>
                                                   <select value={projectInfo.cfcYear || 2025} onChange={(e) => updateCodeYear("cfcYear", Number(e.target.value))} className={titleInputCls}>
                                                     {CA_CODE_YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
                                                   </select>
@@ -2188,19 +2830,19 @@ export default function App() {
                                             ) : (
                                               <>
                                                 <div>
-                                                  <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">NEC Edition</label>
+                                                  <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">NEC Edition</label>
                                                   <select autoFocus value={projectInfo.necYear || 2023} onChange={(e) => updateCodeYear("necYear", Number(e.target.value))} className={titleInputCls}>
                                                     {NEC_YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
                                                   </select>
                                                 </div>
                                                 <div>
-                                                  <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">IBC Edition</label>
+                                                  <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">IBC Edition</label>
                                                   <select value={projectInfo.ibcYear || 2021} onChange={(e) => updateCodeYear("ibcYear", Number(e.target.value))} className={titleInputCls}>
                                                     {IBC_IFC_YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
                                                   </select>
                                                 </div>
                                                 <div>
-                                                  <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">IFC Edition</label>
+                                                  <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">IFC Edition</label>
                                                   <select value={projectInfo.ifcYear || 2021} onChange={(e) => updateCodeYear("ifcYear", Number(e.target.value))} className={titleInputCls}>
                                                     {IBC_IFC_YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
                                                   </select>
@@ -2215,46 +2857,46 @@ export default function App() {
                                         <>
                                           <div className="fixed inset-0 z-40" onClick={() => setG01Popup(null)} />
                                           <div
-                                            className="fixed z-50 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-96 font-mono"
+                                            className="fixed z-50 bg-surface-2 border border-border rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-96 font-mono"
                                             style={{ top: g01Popup.y, left: g01Popup.x }}
                                           >
-                                            <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                                              <span className="text-[10px] font-mono font-bold text-emerald-400 uppercase">Location Information</span>
-                                              <button type="button" onClick={() => setG01Popup(null)} className="text-slate-500 hover:text-slate-200">
+                                            <div className="flex items-center justify-between border-b border-border pb-1.5">
+                                              <span className="text-[10px] font-mono font-bold text-ok uppercase">Location Information</span>
+                                              <button type="button" onClick={() => setG01Popup(null)} className="text-ink-muted hover:text-ink">
                                                 <X className="w-3.5 h-3.5" />
                                               </button>
                                             </div>
                                             <div className="grid grid-cols-2 gap-2">
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">Site Coordinates</label>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Site Coordinates</label>
                                                 <input type="text" autoFocus value={projectInfo.siteCoordinates || ""} onChange={(e) => updateLocationField("siteCoordinates", e.target.value)} className={titleInputCls} />
                                               </div>
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">Address</label>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Address</label>
                                                 <input type="text" value={projectInfo.address || ""} onChange={(e) => updateLocationField("address", e.target.value)} className={titleInputCls} />
                                               </div>
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">City</label>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">City</label>
                                                 <input type="text" value={projectInfo.city || ""} onChange={(e) => updateLocationField("city", e.target.value)} className={titleInputCls} />
                                               </div>
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">State</label>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">State</label>
                                                 <input type="text" value={projectInfo.state || ""} onChange={(e) => updateLocationField("state", e.target.value)} className={titleInputCls} />
                                               </div>
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">Zip</label>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Zip</label>
                                                 <input type="text" value={projectInfo.zip || ""} onChange={(e) => updateLocationField("zip", e.target.value)} className={titleInputCls} />
                                               </div>
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">County</label>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">County</label>
                                                 <input type="text" value={projectInfo.county || ""} onChange={(e) => updateLocationField("county", e.target.value)} className={titleInputCls} />
                                               </div>
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">Permitting Authority</label>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Permitting Authority</label>
                                                 <input type="text" value={projectInfo.permittingAuthority || ""} onChange={(e) => updateLocationField("permittingAuthority", e.target.value)} className={titleInputCls} />
                                               </div>
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">Utility</label>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Utility</label>
                                                 <input type="text" value={projectInfo.utility || ""} onChange={(e) => updateLocationField("utility", e.target.value)} className={titleInputCls} />
                                               </div>
                                             </div>
@@ -2266,53 +2908,62 @@ export default function App() {
                                         <>
                                           <div className="fixed inset-0 z-40" onClick={() => setG01Popup(null)} />
                                           <div
-                                            className="fixed z-50 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-96 font-mono"
+                                            className="fixed z-50 bg-surface-2 border border-border rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-96 font-mono"
                                             style={{ top: g01Popup.y, left: g01Popup.x }}
                                           >
-                                            <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                                              <span className="text-[10px] font-mono font-bold text-emerald-400 uppercase">Project Scope of Work</span>
-                                              <button type="button" onClick={() => setG01Popup(null)} className="text-slate-500 hover:text-slate-200">
+                                            <div className="flex items-center justify-between border-b border-border pb-1.5">
+                                              <span className="text-[10px] font-mono font-bold text-ok uppercase">Project Scope of Work</span>
+                                              <button type="button" onClick={() => setG01Popup(null)} className="text-ink-muted hover:text-ink">
                                                 <X className="w-3.5 h-3.5" />
                                               </button>
                                             </div>
                                             <div className="grid grid-cols-2 gap-2">
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">No. of EVCS</label>
-                                                <input type="number" min={0} autoFocus placeholder="20" value={projectInfo.numEvcs || ""} onChange={(e) => updateProjectScopeField("numEvcs", e.target.value)} className={titleInputCls} />
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">No. of EVCS</label>
+                                                <input type="number" min={0} autoFocus value={projectInfo.numEvcs || ""} onChange={(e) => updateProjectScopeField("numEvcs", e.target.value)} className={titleInputCls} />
                                               </div>
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">EVCS Mfg. &amp; Model</label>
-                                                <input type="text" placeholder="e.g. LOOP EV-FLEX LITE" value={projectInfo.evcsMfgModel || ""} onChange={(e) => updateProjectScopeField("evcsMfgModel", e.target.value)} className={titleInputCls} />
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">EVCS Mfg. &amp; Model</label>
+                                                <input type="text" value={projectInfo.evcsMfgModel || ""} onChange={(e) => updateProjectScopeField("evcsMfgModel", e.target.value)} className={titleInputCls} />
                                               </div>
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">EVCS Mounting</label>
-                                                <input type="text" list="evcs-mounting-options" placeholder="e.g. PEDESTAL MOUNTED" value={projectInfo.evcsMounting || ""} onChange={(e) => updateProjectScopeField("evcsMounting", e.target.value)} className={titleInputCls} />
-                                                <datalist id="evcs-mounting-options">
-                                                  <option value="PEDESTAL MOUNTED" />
-                                                  <option value="WALL MOUNTED" />
-                                                  <option value="PAD MOUNTED" />
-                                                  <option value="CEILING MOUNTED" />
-                                                </datalist>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">EVCS Mounting</label>
+                                                <select value={projectInfo.evcsMounting || ""} onChange={(e) => updateProjectScopeField("evcsMounting", e.target.value)} className={titleInputCls + " font-bold"}>
+                                                  <option value="">Select…</option>
+                                                  <option value="PEDESTAL MOUNTED">PEDESTAL MOUNTED</option>
+                                                  <option value="WALL MOUNTED">WALL MOUNTED</option>
+                                                  <option value="FLOOR MOUNTED">FLOOR MOUNTED</option>
+                                                </select>
+                                              </div>
+                                              {(projectInfo.evcsMounting || "").toUpperCase() === "PEDESTAL MOUNTED" && (
+                                                <div>
+                                                  <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Pedestal Qty.</label>
+                                                  <input type="number" min={0} value={projectInfo.pedestalQty || ""} onChange={(e) => updateProjectScopeField("pedestalQty", e.target.value)} className={titleInputCls} />
+                                                </div>
+                                              )}
+                                              <div>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Bollard Qty</label>
+                                                <input type="number" min={0} value={projectInfo.bollardQty || ""} onChange={(e) => updateProjectScopeField("bollardQty", e.target.value)} className={titleInputCls} />
                                               </div>
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">Pedestal Qty.</label>
-                                                <input type="number" min={0} placeholder="10" value={projectInfo.pedestalQty || ""} onChange={(e) => updateProjectScopeField("pedestalQty", e.target.value)} className={titleInputCls} />
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Signage Qty</label>
+                                                <input type="number" min={0} value={projectInfo.signageQty || ""} onChange={(e) => updateProjectScopeField("signageQty", e.target.value)} className={titleInputCls} />
                                               </div>
+                                              {(projectInfo.adaRequired || "No") === "Yes" && (
+                                                <div>
+                                                  <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">No. of Accessible EVCS</label>
+                                                  <input type="text" value={projectInfo.numAccessibleEvcs || ""} onChange={(e) => updateProjectScopeField("numAccessibleEvcs", e.target.value)} className={titleInputCls} />
+                                                </div>
+                                              )}
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">Bollard Qty</label>
-                                                <input type="number" min={0} placeholder="20" value={projectInfo.bollardQty || ""} onChange={(e) => updateProjectScopeField("bollardQty", e.target.value)} className={titleInputCls} />
-                                              </div>
-                                              <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">Signage Qty</label>
-                                                <input type="number" min={0} placeholder="20" value={projectInfo.signageQty || ""} onChange={(e) => updateProjectScopeField("signageQty", e.target.value)} className={titleInputCls} />
-                                              </div>
-                                              <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">No. of Accessible EVCS</label>
-                                                <input type="text" placeholder="e.g. 2 or -" value={projectInfo.numAccessibleEvcs || ""} onChange={(e) => updateProjectScopeField("numAccessibleEvcs", e.target.value)} className={titleInputCls} />
-                                              </div>
-                                              <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">ASCE</label>
-                                                <select value={projectInfo.asce || ""} onChange={(e) => updateProjectScopeField("asce", e.target.value)} className={titleInputCls + " font-bold"}>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">
+                                                  ASCE {(projectInfo.asceAuto !== false) && <span className="text-ok normal-case">(auto)</span>}
+                                                </label>
+                                                <select
+                                                  value={projectInfo.asce || ""}
+                                                  onChange={(e) => updateProjectInfoSynced({ ...projectInfo, asce: e.target.value, asceAuto: false })}
+                                                  className={titleInputCls + " font-bold"}
+                                                >
                                                   <option value="">Select…</option>
                                                   <option value="ASCE/SEI 7-22">ASCE/SEI 7-22</option>
                                                   <option value="ASCE/SEI 7-16">ASCE/SEI 7-16</option>
@@ -2320,35 +2971,33 @@ export default function App() {
                                                 </select>
                                               </div>
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">Wind Speed</label>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Wind Speed</label>
                                                 <div className="relative">
                                                   <input
                                                     type="number"
                                                     min={0}
-                                                    placeholder="96"
                                                     value={(projectInfo.windSpeed || "").match(/^[\d.]+/)?.[0] || ""}
                                                     onChange={(e) => updateProjectScopeField("windSpeed", e.target.value ? `${e.target.value}MPH` : "")}
                                                     className={titleInputCls + " pr-12"}
                                                   />
-                                                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-slate-500 font-mono pointer-events-none">MPH</span>
+                                                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-ink-muted font-mono pointer-events-none">MPH</span>
                                                 </div>
                                               </div>
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">Snow Load</label>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Snow Load</label>
                                                 <div className="relative">
                                                   <input
                                                     type="number"
                                                     min={0}
-                                                    placeholder="8"
                                                     value={(projectInfo.snowLoad || "").match(/^[\d.]+/)?.[0] || ""}
                                                     onChange={(e) => updateProjectScopeField("snowLoad", e.target.value ? `${e.target.value}PSF` : "")}
                                                     className={titleInputCls + " pr-12"}
                                                   />
-                                                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-slate-500 font-mono pointer-events-none">PSF</span>
+                                                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-ink-muted font-mono pointer-events-none">PSF</span>
                                                 </div>
                                               </div>
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">Wind Exposure Cat.</label>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Wind Exposure Cat.</label>
                                                 <select value={projectInfo.windExposureCat || ""} onChange={(e) => updateProjectScopeField("windExposureCat", e.target.value)} className={titleInputCls + " font-bold"}>
                                                   <option value="">Select…</option>
                                                   <option value="B">B</option>
@@ -2357,7 +3006,7 @@ export default function App() {
                                                 </select>
                                               </div>
                                               <div>
-                                                <label className="block text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">Risk Category</label>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Risk Category</label>
                                                 <select value={projectInfo.riskCategory || ""} onChange={(e) => updateProjectScopeField("riskCategory", e.target.value)} className={titleInputCls + " font-bold"}>
                                                   <option value="">Select…</option>
                                                   <option value="I">I</option>
@@ -2375,12 +3024,12 @@ export default function App() {
                                         <>
                                           <div className="fixed inset-0 z-40" onClick={() => setG01Popup(null)} />
                                           <div
-                                            className="fixed z-50 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-80 font-mono"
+                                            className="fixed z-50 bg-surface-2 border border-border rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-80 font-mono"
                                             style={{ top: g01Popup.y, left: g01Popup.x }}
                                           >
-                                            <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                                              <span className="text-[10px] font-mono font-bold text-emerald-400 uppercase">{b.name.replace(/\s*\((Table|MText)\)/i, "")}</span>
-                                              <button type="button" onClick={() => setG01Popup(null)} className="text-slate-500 hover:text-slate-200">
+                                            <div className="flex items-center justify-between border-b border-border pb-1.5">
+                                              <span className="text-[10px] font-mono font-bold text-ok uppercase">{displayBlockName(b.name)}</span>
+                                              <button type="button" onClick={() => setG01Popup(null)} className="text-ink-muted hover:text-ink">
                                                 <X className="w-3.5 h-3.5" />
                                               </button>
                                             </div>
@@ -2390,7 +3039,7 @@ export default function App() {
                                               disabled={b.locked === true}
                                               value={b.textContent !== undefined ? b.textContent : b.name.replace(/\s*\((Table|MText)\)/i, "")}
                                               onChange={(e) => updateGenericText(e.target.value)}
-                                              className="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:outline-none px-2.5 py-2 rounded text-slate-100 text-xs font-mono resize-y"
+                                              className="w-full bg-surface-2 border border-border focus:border-ok focus:outline-none px-2.5 py-2 rounded text-ink text-xs font-mono resize-y"
                                             />
                                           </div>
                                         </>
@@ -2432,8 +3081,8 @@ export default function App() {
                                             onClick={() => setActiveG02Column(ci)}
                                             className={`px-3 py-2 text-left text-xs font-mono font-bold rounded-lg border transition-all ${
                                               colIdx === ci
-                                                ? "bg-sky-950/40 text-sky-400 border-sky-500/25 shadow-md shadow-sky-500/5"
-                                                : "bg-slate-950/40 border-slate-850 text-slate-500 hover:text-slate-300 hover:bg-slate-900"
+                                                ? "bg-accent-tint text-accent border-accent/25 shadow-md "
+                                                : "bg-surface-2/40 border-border text-ink-muted hover:text-ink hover:bg-surface-2"
                                             }`}
                                           >
                                             COLUMN {ci + 1}
@@ -2445,24 +3094,24 @@ export default function App() {
                                           {col.sections.map((sec, secIdx) => {
                                             if (sec.condition === "ada" && projectInfo.adaRequired !== "Yes") return null;
                                             return (
-                                              <div key={sec.id} className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2 font-mono">
-                                                <div className="flex items-center justify-between border-b border-slate-850 pb-1.5 gap-2">
+                                              <div key={sec.id} className="bg-surface-2/60 border border-border rounded-xl p-3 space-y-2 font-mono">
+                                                <div className="flex items-center justify-between border-b border-border pb-1.5 gap-2">
                                                   <input
                                                     type="text"
                                                     value={sec.title}
                                                     onChange={(e) => updateSection(colIdx, secIdx, { title: e.target.value.toUpperCase() })}
-                                                    className="bg-transparent text-xs font-bold text-sky-400 uppercase tracking-wider focus:outline-none focus:underline w-full"
+                                                    className="bg-transparent text-xs font-bold text-accent uppercase tracking-wider focus:outline-none focus:underline w-full"
                                                   />
-                                                  <button type="button" onClick={() => deleteSection(colIdx, secIdx)} className="text-slate-600 hover:text-rose-400 shrink-0">
+                                                  <button type="button" onClick={() => deleteSection(colIdx, secIdx)} className="text-ink-muted hover:text-danger shrink-0">
                                                     <Trash2 className="w-3.5 h-3.5" />
                                                   </button>
                                                 </div>
                                                 <div
                                                   onContextMenu={(e) => { e.preventDefault(); setG02SectionPopup({ x: e.clientX, y: e.clientY, colIdx, secIdx }); }}
                                                   title="Right-click to edit"
-                                                  className="w-full bg-slate-900/60 border border-slate-800 px-3 py-2 rounded-lg text-slate-300 text-xs font-mono min-h-[54px] whitespace-pre-wrap select-none cursor-default"
+                                                  className="w-full bg-surface-2/60 border border-border px-3 py-2 rounded-lg text-ink text-xs font-mono min-h-[54px] whitespace-pre-wrap select-none cursor-default"
                                                 >
-                                                  {(isCec ? sec.textContentCec : sec.textContentNec) || <span className="text-slate-600 italic">Empty ({isCec ? "CEC" : "NEC"}) — right-click to edit</span>}
+                                                  {(isCec ? sec.textContentCec : sec.textContentNec) || <span className="text-ink-muted italic">Empty ({isCec ? "CEC" : "NEC"}) — right-click to edit</span>}
                                                 </div>
                                               </div>
                                             );
@@ -2470,7 +3119,7 @@ export default function App() {
                                           <button
                                             type="button"
                                             onClick={() => addSection(colIdx)}
-                                            className="flex items-center justify-center gap-1 py-1.5 border border-dashed border-slate-700 text-slate-400 hover:text-emerald-400 hover:border-emerald-500/50 rounded-lg text-[10px] font-mono font-bold transition-all"
+                                            className="flex items-center justify-center gap-1 py-1.5 border border-dashed border-border text-ink-muted hover:text-ok hover:border-ok/50 rounded-lg text-[10px] font-mono font-bold transition-all"
                                           >
                                             <Plus className="w-3 h-3" /> Add Section
                                           </button>
@@ -2481,42 +3130,42 @@ export default function App() {
                                         <>
                                           <div className="fixed inset-0 z-40" onClick={() => setG02SectionPopup(null)} />
                                           <div
-                                            className="fixed z-50 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-96 font-mono"
+                                            className="fixed z-50 bg-surface-2 border border-border rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-96 font-mono"
                                             style={{ top: g02SectionPopup.y, left: g02SectionPopup.x }}
                                           >
-                                            <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                                              <span className="text-[10px] font-mono font-bold text-emerald-400 uppercase">{popupSection.title}</span>
-                                              <button type="button" onClick={() => setG02SectionPopup(null)} className="text-slate-500 hover:text-slate-200">
+                                            <div className="flex items-center justify-between border-b border-border pb-1.5">
+                                              <span className="text-[10px] font-mono font-bold text-ok uppercase">{popupSection.title}</span>
+                                              <button type="button" onClick={() => setG02SectionPopup(null)} className="text-ink-muted hover:text-ink">
                                                 <X className="w-3.5 h-3.5" />
                                               </button>
                                             </div>
                                             <div>
-                                              <label className="flex items-center gap-1.5 text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">
+                                              <label className="flex items-center gap-1.5 text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">
                                                 NEC Version
-                                                {!isCec && <span className="text-[8px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-1 rounded">ACTIVE</span>}
+                                                {!isCec && <span className="text-[8px] text-ok bg-ok/10 border border-ok/20 px-1 rounded">ACTIVE</span>}
                                               </label>
                                               <textarea
                                                 autoFocus={!isCec}
                                                 rows={4}
                                                 value={popupSection.textContentNec || ""}
                                                 onChange={(e) => updateSection(g02SectionPopup.colIdx, g02SectionPopup.secIdx, { textContentNec: e.target.value })}
-                                                className={`w-full bg-slate-950 border focus:outline-none px-2.5 py-2 rounded text-slate-100 text-xs font-mono resize-y ${!isCec ? "border-emerald-500/60" : "border-slate-800 focus:border-emerald-500"}`}
+                                                className={`w-full bg-surface-2 border focus:outline-none px-2.5 py-2 rounded text-ink text-xs font-mono resize-y ${!isCec ? "border-ok/60" : "border-border focus:border-ok"}`}
                                               />
                                             </div>
                                             <div>
-                                              <label className="flex items-center gap-1.5 text-[9px] uppercase font-mono font-semibold text-slate-400 mb-1">
+                                              <label className="flex items-center gap-1.5 text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">
                                                 CEC Version
-                                                {isCec && <span className="text-[8px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-1 rounded">ACTIVE</span>}
+                                                {isCec && <span className="text-[8px] text-ok bg-ok/10 border border-ok/20 px-1 rounded">ACTIVE</span>}
                                               </label>
                                               <textarea
                                                 autoFocus={isCec}
                                                 rows={4}
                                                 value={popupSection.textContentCec || ""}
                                                 onChange={(e) => updateSection(g02SectionPopup.colIdx, g02SectionPopup.secIdx, { textContentCec: e.target.value })}
-                                                className={`w-full bg-slate-950 border focus:outline-none px-2.5 py-2 rounded text-slate-100 text-xs font-mono resize-y ${isCec ? "border-emerald-500/60" : "border-slate-800 focus:border-emerald-500"}`}
+                                                className={`w-full bg-surface-2 border focus:outline-none px-2.5 py-2 rounded text-ink text-xs font-mono resize-y ${isCec ? "border-ok/60" : "border-border focus:border-ok"}`}
                                               />
                                             </div>
-                                            <p className="text-[9px] text-slate-500 leading-relaxed">Active version is set by Template Details &gt; Code Reference.</p>
+                                            <p className="text-[9px] text-ink-muted leading-relaxed">Active version is set by Template Details &gt; Code Reference.</p>
                                           </div>
                                         </>
                                       )}
@@ -2536,13 +3185,13 @@ export default function App() {
               ) : activeWorkspaceTab === "general" ? (
                 <div className="flex flex-col flex-1 min-h-0 overflow-y-auto">
                   {/* INPUT TAB SUB-NAVIGATION BAR */}
-                  <div className="flex items-center gap-2 p-2 bg-slate-950/90 border-b border-slate-800 shrink-0">
+                  <div className="flex items-center gap-2 p-2 bg-surface-2/90 border-b border-border shrink-0">
                     <button
                       type="button"
                       onClick={() => setActiveInputSubTab("general")}
                       className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeInputSubTab === "general"
-                        ? "bg-emerald-600 text-white shadow-sm shadow-emerald-600/30"
-                        : "bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800"
+                        ? "bg-ok text-white shadow-sm "
+                        : "bg-surface-2 text-ink-muted hover:text-ink border border-border"
                       }`}
                     >
                       <ClipboardList className="w-3.5 h-3.5" />
@@ -2550,21 +3199,21 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setActiveInputSubTab("electrical")}
-                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeInputSubTab === "electrical"
-                        ? "bg-emerald-600 text-white shadow-sm shadow-emerald-600/30"
-                        : "bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800"
+                      onClick={() => setActiveInputSubTab("library")}
+                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeInputSubTab === "library"
+                        ? "bg-ok text-white shadow-sm "
+                        : "bg-surface-2 text-ink-muted hover:text-ink border border-border"
                       }`}
                     >
-                      <Cpu className="w-3.5 h-3.5" />
-                      ELECTRICAL INPUTS
+                      <BookOpen className="w-3.5 h-3.5" />
+                      LIBRARY
                     </button>
                     <button
                       type="button"
                       onClick={() => setActiveInputSubTab("specs")}
                       className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeInputSubTab === "specs"
-                        ? "bg-emerald-600 text-white shadow-sm shadow-emerald-600/30"
-                        : "bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800"
+                        ? "bg-ok text-white shadow-sm "
+                        : "bg-surface-2 text-ink-muted hover:text-ink border border-border"
                       }`}
                     >
                       <FileCode2 className="w-3.5 h-3.5" />
@@ -2574,8 +3223,8 @@ export default function App() {
                       type="button"
                       onClick={() => setActiveInputSubTab("nectables")}
                       className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeInputSubTab === "nectables"
-                        ? "bg-emerald-600 text-white shadow-sm shadow-emerald-600/30"
-                        : "bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800"
+                        ? "bg-ok text-white shadow-sm "
+                        : "bg-surface-2 text-ink-muted hover:text-ink border border-border"
                       }`}
                     >
                       <BookOpen className="w-3.5 h-3.5" />
@@ -2584,64 +3233,44 @@ export default function App() {
                   </div>
 
                   {activeInputSubTab === "general" ? (
-                    <div className="flex flex-col flex-1 min-h-0 overflow-y-auto">
-                      {/* GENERAL INPUTS vs NOTES SWITCHER */}
-                      <div className="flex items-center gap-1.5 px-4 py-2 bg-slate-900/40 border-b border-slate-800/60 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => setActiveGeneralSection("template")}
-                          className={`px-2.5 py-1 text-[11px] font-mono font-bold rounded transition-all flex items-center gap-1 ${activeGeneralSection === "template"
-                            ? "bg-emerald-600 text-white shadow-sm shadow-emerald-600/30"
-                            : "bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800"
-                          }`}
-                        >
-                          TEMPLATE DETAILS
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setActiveGeneralSection("inputs")}
-                          className={`px-2.5 py-1 text-[11px] font-mono font-bold rounded transition-all flex items-center gap-1 ${activeGeneralSection === "inputs"
-                            ? "bg-emerald-600 text-white shadow-sm shadow-emerald-600/30"
-                            : "bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800"
-                          }`}
-                        >
-                          GENERAL INPUTS
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setActiveGeneralSection("library")}
-                          className={`px-2.5 py-1 text-[11px] font-mono font-bold rounded transition-all flex items-center gap-1 ${activeGeneralSection === "library"
-                            ? "bg-emerald-600 text-white shadow-sm shadow-emerald-600/30"
-                            : "bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800"
-                          }`}
-                        >
-                          NOTES LIBRARY
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setActiveGeneralSection("notes")}
-                          className={`px-2.5 py-1 text-[11px] font-mono font-bold rounded transition-all flex items-center gap-1 ${activeGeneralSection === "notes"
-                            ? "bg-emerald-600 text-white shadow-sm shadow-emerald-600/30"
-                            : "bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800"
-                          }`}
-                        >
-                          NOTES
-                        </button>
+                    <div className="flex flex-1 min-h-0 overflow-hidden">
+                      {/* GENERAL INPUTS vs NOTES SWITCHER — vertical nav */}
+                      <div className="w-40 shrink-0 flex flex-col gap-1.5 p-3 border-r border-border overflow-y-auto">
+                        {([
+                          ["template", "TEMPLATE DETAILS"],
+                          ["inputs", "GENERAL INPUTS"],
+                          ["mleaders", "M-LEADERS"],
+                          ["notes", "NOTES"],
+                        ] as const).map(([key, label]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => setActiveGeneralSection(key)}
+                            className={`px-2.5 py-1.5 pl-2 text-left text-[11px] font-mono font-bold rounded transition-all flex items-center gap-1 border border-border ${activeGeneralSection === key
+                              ? "bg-accent-tint text-accent"
+                              : "bg-surface-2 text-ink-muted hover:text-ink"
+                            }`}
+                            style={{ borderLeft: activeGeneralSection === key ? "3px solid var(--accent)" : undefined }}
+                          >
+                            {label}
+                          </button>
+                        ))}
                       </div>
 
+                      <div className="flex-1 min-h-0 overflow-y-auto">
                       {activeGeneralSection === "notes" ? (
                         /* GENERAL & SHEET NOTES */
                         <div className="flex-1 p-5 flex flex-col gap-4 overflow-y-auto font-mono">
-                          <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                          <div className="flex items-center justify-between border-b border-border pb-2.5">
                             <div>
-                              <h3 className="text-xs font-mono font-bold text-emerald-400 uppercase tracking-wider flex items-center gap-2">
+                              <h3 className="text-xs font-mono font-bold text-ok uppercase tracking-wider flex items-center gap-2">
                                 <span>General & Sheet Notes (G-01, E-01, E-03)</span>
                               </h3>
-                              <p className="text-[11px] text-slate-400 mt-1 font-mono">
+                              <p className="text-[11px] text-ink-muted mt-1 font-mono">
                                 Select predefined notes or add custom notes. Only checked points populate into BricsCAD AutoLISP output.
                               </p>
                             </div>
-                            <span className="text-[10px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded font-mono shrink-0">
+                            <span className="text-[10px] text-ok bg-ok/10 border border-ok/20 px-2.5 py-1 rounded font-mono shrink-0">
                               ✓ Live Synced to LISP Output
                             </span>
                           </div>
@@ -2675,7 +3304,446 @@ export default function App() {
                             );
                           })()}
                         </div>
-                      ) : activeGeneralSection === "library" ? (
+                      ) : activeGeneralSection === "mleaders" ? (
+                        /* M-LEADERS — every MLeader + MText label (Location Map / Vicinity Map "Leader Label") across all sheets, editable centrally instead of right-clicking each block */
+                        <div className="flex-1 p-5 flex flex-col gap-4 overflow-y-auto font-mono">
+                          <div className="border-b border-border pb-2.5">
+                            <h3 className="text-xs font-mono font-bold text-ok uppercase tracking-wider flex items-center gap-2">
+                              <span>MLeader Labels (Location Map / Vicinity Map)</span>
+                            </h3>
+                            <p className="text-[11px] text-ink-muted mt-1 font-mono">
+                              Edit every MLeader + MText label placed on a map detail image, across all sheets, from one place.
+                            </p>
+                          </div>
+                          {(() => {
+                            const mleaderTargets = layouts.flatMap((l, layoutIdx) =>
+                              (l.blocks || []).flatMap((b, blockIdx) => {
+                                const n = b.name.toUpperCase();
+                                if (!n.includes("LOCATION MAP") && !n.includes("VICINITY MAP")) return [];
+                                return [{ layoutIdx, layoutName: l.name, blockIdx, blockName: displayBlockName(b.name) }];
+                              })
+                            );
+                            if (mleaderTargets.length === 0) {
+                              return (
+                                <div className="flex flex-col items-center justify-center text-ink-muted py-12 text-center bg-surface-2/20 border border-border rounded-lg">
+                                  <p className="italic text-xs font-mono text-ink-muted">No Location Map / Vicinity Map block found on any sheet.</p>
+                                </div>
+                              );
+                            }
+                            return (
+                              <div className="flex flex-col gap-2.5">
+                                {mleaderTargets.map(({ layoutIdx, layoutName, blockIdx, blockName }) => {
+                                  const targetLayout = layouts[layoutIdx];
+                                  const block = (targetLayout.blocks || [])[blockIdx];
+                                  const value = block.leaderText !== undefined ? block.leaderText : DEFAULT_LEADER_TEXT;
+                                  return (
+                                    <div key={`${layoutName}-${blockIdx}`} className="bg-surface-2/60 border border-border rounded-xl p-3 space-y-1.5">
+                                      <div className="flex items-center gap-2 text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">
+                                        <span className="text-accent">{layoutName}</span>
+                                        <span className="text-ink-muted">—</span>
+                                        <span>{blockName}</span>
+                                      </div>
+                                      <input
+                                        type="text"
+                                        value={value}
+                                        onChange={(e) => {
+                                          const updatedBlocks = [...(targetLayout.blocks || [])];
+                                          updatedBlocks[blockIdx] = { ...block, leaderText: e.target.value };
+                                          const updatedLayouts = [...layouts];
+                                          updatedLayouts[layoutIdx] = { ...targetLayout, blocks: updatedBlocks };
+                                          updateLayouts(updatedLayouts);
+                                        }}
+                                        className="w-full bg-surface-2 border border-border focus:border-ok px-3 py-1.5 rounded-lg text-ink focus:outline-none text-xs font-mono"
+                                      />
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })()}
+                        </div>
+                      ) : activeGeneralSection === "template" ? (
+                        /* TEMPLATE DETAILS — moved here from Template Manager so code standard/edition can be set without leaving Input Tab */
+                        <div className="flex-1 p-5 overflow-y-auto flex flex-wrap gap-5 items-start">
+                          <div className="w-full max-w-xs bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
+                            <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">Client Logo</h5>
+                            {projectInfo.clientLogoImage ? (
+                              <div className="relative">
+                                <img src={projectInfo.clientLogoImage} alt="Client Logo" className="w-full max-h-40 object-contain rounded-lg border border-border bg-white p-2" />
+                                <button
+                                  type="button"
+                                  onClick={() => updateProjectInfo({ ...projectInfo, clientLogoImage: undefined })}
+                                  className="absolute top-1.5 right-1.5 px-2 py-1 bg-surface-2/90 border border-border rounded text-[10px] text-danger hover:text-danger"
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            ) : (
+                              <label className="flex flex-col items-center justify-center gap-1.5 border border-dashed border-border rounded-lg py-7 cursor-pointer hover:border-accent/50 text-ink-muted hover:text-ink transition-all">
+                                <ImagePlus className="w-5 h-5" />
+                                <span className="text-[10px]">Click to upload the client logo</span>
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    if (!file) return;
+                                    const reader = new FileReader();
+                                    reader.onload = () => {
+                                      if (typeof reader.result === "string") updateProjectInfo({ ...projectInfo, clientLogoImage: reader.result });
+                                    };
+                                    reader.readAsDataURL(file);
+                                    e.target.value = "";
+                                  }}
+                                />
+                              </label>
+                            )}
+                          </div>
+                          <div className="max-w-xl bg-surface-2/60 border border-border rounded-xl p-4 space-y-4 font-mono">
+                            <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">
+                              Electrical Code Standard
+                            </h5>
+                            <div>
+                              <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5 tracking-wider">
+                                Code Reference
+                              </label>
+                              <select
+                                value={projectInfo.codeStandard || "NEC"}
+                                onChange={(e) => updateProjectInfoSynced({ ...projectInfo, codeStandard: e.target.value })}
+                                className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-2 rounded-lg text-ink focus:outline-none text-xs font-mono"
+                              >
+                                <option value="NEC">NEC — National Electrical Code</option>
+                                <option value="CEC">CEC — California Electrical Code</option>
+                              </select>
+                            </div>
+                            {(projectInfo.codeStandard || "NEC") === "NEC" && (
+                              <div>
+                                <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5 tracking-wider">
+                                  NEC Edition
+                                </label>
+                                <select
+                                  value={projectInfo.necYear || 2023}
+                                  onChange={(e) => updateProjectInfo({ ...projectInfo, necYear: Number(e.target.value) as 2014 | 2017 | 2020 | 2023 })}
+                                  className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-2 rounded-lg text-ink focus:outline-none text-xs font-mono"
+                                >
+                                  <option value={2023}>2023 Edition</option>
+                                  <option value={2020}>2020 Edition</option>
+                                  <option value={2017}>2017 Edition</option>
+                                  <option value={2014}>2014 Edition</option>
+                                </select>
+                              </div>
+                            )}
+                            <div>
+                              <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5 tracking-wider">
+                                ADA (Yes/No)
+                              </label>
+                              <select
+                                value={projectInfo.adaRequired || "No"}
+                                onChange={(e) => updateProjectInfo({ ...projectInfo, adaRequired: e.target.value as "Yes" | "No" })}
+                                className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-2 rounded-lg text-ink focus:outline-none text-xs font-mono"
+                              >
+                                <option value="No">No</option>
+                                <option value="Yes">Yes</option>
+                              </select>
+                            </div>
+                            <p className="text-[10px] text-ink-muted leading-relaxed">
+                              Determines which code standard and table references are used across all wire/OCPD calculations project-wide.
+                            </p>
+                          </div>
+                        </div>
+                      ) : (
+                        /* GENERAL INPUTS — responsive grid so wide screens aren't wasted on a single narrow column */
+                        <div className="flex-1 p-5 font-mono overflow-y-auto">
+                          <div className="max-w-7xl grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-x-8 gap-y-0.5 items-start">
+                            {(() => {
+                              const row = (label: string, input: React.ReactNode, wide = false) => (
+                                <div key={label} className={`flex flex-col gap-1.5 py-2.5 border-b border-border/60 ${wide ? "sm:col-span-2 xl:col-span-3" : ""}`}>
+                                  <label className="text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">{label}</label>
+                                  {input}
+                                </div>
+                              );
+                              const sectionHeader = (label: string) => (
+                                <h5 key={label} className="col-span-full text-xs font-bold text-ok uppercase tracking-wider pt-6 pb-1 first:pt-0">{label}</h5>
+                              );
+                              const inputCls = "w-full bg-surface-2 border border-border focus:border-ok px-3 py-1.5 rounded-lg text-ink focus:outline-none text-xs font-mono";
+
+                              return (
+                                <>
+                                  {sectionHeader("Site Conditions")}
+                                  {row("Minimum Temperature (°C)",
+                                    <input
+                                      type="number"
+                                      value={projectInfo.minAmbientTemp ?? ''}
+                                      onChange={(e) => updateProjectInfo({ ...projectInfo, minAmbientTemp: e.target.value === '' ? undefined : Number(e.target.value) })}
+                                      className={inputCls}
+                                    />
+                                  )}
+                                  {row("Maximum Temperature (°C)",
+                                    <input
+                                      type="number"
+                                      value={projectInfo.maxAmbientTemp ?? ''}
+                                      onChange={(e) => updateProjectInfo({ ...projectInfo, maxAmbientTemp: e.target.value === '' ? undefined : Number(e.target.value) })}
+                                      className={inputCls}
+                                    />
+                                  )}
+
+                                  {sectionHeader("Title Block (G-01)")}
+                                  {row("Project Number",
+                                    <input type="text" value={projectInfo.projectNum || ""} onChange={(e) => updateProjectInfo({ ...projectInfo, projectNum: e.target.value })} className={inputCls} />
+                                  )}
+                                  {row("Project Name",
+                                    <input type="text" value={projectInfo.projectName || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, projectName: e.target.value })} className={inputCls} />
+                                  )}
+                                  {row("Address",
+                                    <input type="text" value={projectInfo.address || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, address: e.target.value })} className={inputCls} />
+                                  )}
+                                  {row("City",
+                                    <input type="text" value={projectInfo.city || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, city: e.target.value })} className={inputCls} />
+                                  )}
+                                  {row("State",
+                                    <input type="text" value={projectInfo.state || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, state: e.target.value })} className={inputCls} />
+                                  )}
+                                  {row("Zip",
+                                    <input type="text" value={projectInfo.zip || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, zip: e.target.value })} className={inputCls} />
+                                  )}
+                                  {row("APN", (() => {
+                                    const apnList = (projectInfo.apn || "").split(",").map(s => s.trim()).filter(Boolean);
+                                    const displayList = apnList.length > 0 ? apnList : [""];
+                                    const updateApnList = (next: string[]) => updateProjectInfo({ ...projectInfo, apn: next.map(s => s.trim()).filter(Boolean).join(", ") });
+                                    return (
+                                      <div className="flex flex-col gap-1.5">
+                                        {displayList.map((val, i) => (
+                                          <div key={i} className="flex items-center gap-1.5">
+                                            <input
+                                              type="text"
+                                              value={val}
+                                              onChange={(e) => {
+                                                const next = [...displayList];
+                                                next[i] = e.target.value;
+                                                updateApnList(next);
+                                              }}
+                                              className={inputCls}
+                                            />
+                                            {displayList.length > 1 && (
+                                              <button
+                                                type="button"
+                                                onClick={() => updateApnList(displayList.filter((_, idx) => idx !== i))}
+                                                className="text-ink-muted hover:text-danger shrink-0"
+                                              >
+                                                <X className="w-3.5 h-3.5" />
+                                              </button>
+                                            )}
+                                          </div>
+                                        ))}
+                                        <button
+                                          type="button"
+                                          onClick={() => updateApnList([...displayList, ""])}
+                                          className="flex items-center gap-1 text-[10px] text-ok hover:text-ok font-mono font-semibold w-fit"
+                                        >
+                                          <Plus className="w-3 h-3" /> Add APN
+                                        </button>
+                                      </div>
+                                    );
+                                  })(), true)}
+
+                                  {sectionHeader("Sheet Information")}
+                                  {row("Designer Name",
+                                    <>
+                                      <input type="text" list="designer-name-presets" value={projectInfo.designerName || ""} onChange={(e) => updateProjectInfo({ ...projectInfo, designerName: e.target.value })} className={inputCls} />
+                                      <datalist id="designer-name-presets">
+                                        {(projectInfo.defaultsLibrary?.designerName || []).filter(v => v && !(projectInfo.defaultsLibraryHidden?.designerName || []).includes(v)).map(v => <option key={v} value={v} />)}
+                                      </datalist>
+                                    </>
+                                  )}
+                                  {row("Reviewer / QC Name",
+                                    <>
+                                      <input type="text" list="reviewer-name-presets" value={projectInfo.reviewerName || ""} onChange={(e) => updateProjectInfo({ ...projectInfo, reviewerName: e.target.value })} className={inputCls} />
+                                      <datalist id="reviewer-name-presets">
+                                        {(projectInfo.defaultsLibrary?.reviewerName || []).filter(v => v && !(projectInfo.defaultsLibraryHidden?.reviewerName || []).includes(v)).map(v => <option key={v} value={v} />)}
+                                      </datalist>
+                                    </>
+                                  )}
+                                  {row("Revision Type",
+                                    <input type="text" value={projectInfo.revType || ""} onChange={(e) => updateProjectInfo({ ...projectInfo, revType: e.target.value })} className={inputCls} />
+                                  )}
+
+                                  {sectionHeader("Applicable Codes (G-01)")}
+                                  {(projectInfo.codeStandard || "NEC") === "CEC" ? (
+                                    <>
+                                      {row("CA Electrical Code Year",
+                                        <select value={projectInfo.cecYear || 2025} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, cecYear: Number(e.target.value) as 2016 | 2019 | 2022 | 2025 })} className={inputCls}>
+                                          {[2025, 2022, 2019, 2016].map((y) => <option key={y} value={y}>{y}</option>)}
+                                        </select>
+                                      )}
+                                      {row("CA Building Code Year",
+                                        <select value={projectInfo.cbcYear || 2025} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, cbcYear: Number(e.target.value) as 2016 | 2019 | 2022 | 2025 })} className={inputCls}>
+                                          {[2025, 2022, 2019, 2016].map((y) => <option key={y} value={y}>{y}</option>)}
+                                        </select>
+                                      )}
+                                      {row("CA Fire Code Year",
+                                        <select value={projectInfo.cfcYear || 2025} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, cfcYear: Number(e.target.value) as 2016 | 2019 | 2022 | 2025 })} className={inputCls}>
+                                          {[2025, 2022, 2019, 2016].map((y) => <option key={y} value={y}>{y}</option>)}
+                                        </select>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <>
+                                      {row("NEC Edition",
+                                        <select value={projectInfo.necYear || 2023} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, necYear: Number(e.target.value) as 2014 | 2017 | 2020 | 2023 })} className={inputCls}>
+                                          {[2023, 2020, 2017, 2014].map((y) => <option key={y} value={y}>{y}</option>)}
+                                        </select>
+                                      )}
+                                      {row("IBC Edition",
+                                        <select value={projectInfo.ibcYear || 2021} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, ibcYear: Number(e.target.value) as 2015 | 2018 | 2021 | 2024 })} className={inputCls}>
+                                          {[2024, 2021, 2018, 2015].map((y) => <option key={y} value={y}>{y}</option>)}
+                                        </select>
+                                      )}
+                                      {row("IFC Edition",
+                                        <select value={projectInfo.ifcYear || 2021} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, ifcYear: Number(e.target.value) as 2015 | 2018 | 2021 | 2024 })} className={inputCls}>
+                                          {[2024, 2021, 2018, 2015].map((y) => <option key={y} value={y}>{y}</option>)}
+                                        </select>
+                                      )}
+                                    </>
+                                  )}
+
+                                  {row("Additional Code Notes",
+                                    <textarea
+                                      value={projectInfo.additionalCodeNotes ?? DEFAULT_ADDITIONAL_CODE_NOTES}
+                                      onChange={(e) => updateProjectInfoSynced({ ...projectInfo, additionalCodeNotes: e.target.value })}
+                                      rows={2}
+                                      className={inputCls + " resize-y"}
+                                    />, true
+                                  )}
+
+                                  {sectionHeader("Project Scope of Work (G-01)")}
+                                  {row("No. of EVCS",
+                                    <input type="number" min={0} value={projectInfo.numEvcs || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, numEvcs: e.target.value })} className={inputCls} />
+                                  )}
+                                  {row("EVCS Mfg. & Model",
+                                    <input type="text" value={projectInfo.evcsMfgModel || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, evcsMfgModel: e.target.value })} className={inputCls} />
+                                  )}
+                                  {row("EVCS Mounting",
+                                    <select value={projectInfo.evcsMounting || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, evcsMounting: e.target.value })} className={inputCls + " font-bold"}>
+                                      <option value="">Select…</option>
+                                      <option value="PEDESTAL MOUNTED">PEDESTAL MOUNTED</option>
+                                      <option value="WALL MOUNTED">WALL MOUNTED</option>
+                                      <option value="FLOOR MOUNTED">FLOOR MOUNTED</option>
+                                    </select>
+                                  )}
+                                  {(projectInfo.evcsMounting || "").toUpperCase() === "PEDESTAL MOUNTED" && row("Pedestal Qty.",
+                                    <input type="number" min={0} value={projectInfo.pedestalQty || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, pedestalQty: e.target.value })} className={inputCls} />
+                                  )}
+                                  {row("Bollard Qty",
+                                    <input type="number" min={0} value={projectInfo.bollardQty || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, bollardQty: e.target.value })} className={inputCls} />
+                                  )}
+                                  {row("Signage Qty",
+                                    <input type="number" min={0} value={projectInfo.signageQty || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, signageQty: e.target.value })} className={inputCls} />
+                                  )}
+                                  {(projectInfo.adaRequired || "No") === "Yes" && row("No. of Accessible EVCS",
+                                    <input type="text" value={projectInfo.numAccessibleEvcs || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, numAccessibleEvcs: e.target.value })} className={inputCls} />
+                                  )}
+                                  {row(`ASCE${(projectInfo.asceAuto !== false) ? " (auto)" : ""}`,
+                                    <select
+                                      value={projectInfo.asce || ""}
+                                      onChange={(e) => updateProjectInfoSynced({ ...projectInfo, asce: e.target.value, asceAuto: false })}
+                                      className={inputCls + " font-bold"}
+                                    >
+                                      <option value="">Select…</option>
+                                      <option value="ASCE/SEI 7-22">ASCE/SEI 7-22</option>
+                                      <option value="ASCE/SEI 7-16">ASCE/SEI 7-16</option>
+                                      <option value="ASCE/SEI 7-10">ASCE/SEI 7-10</option>
+                                    </select>
+                                  )}
+                                  {row("Wind Speed",
+                                    <div className="relative">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        value={(projectInfo.windSpeed || "").match(/^[\d.]+/)?.[0] || ""}
+                                        onChange={(e) => updateProjectInfoSynced({ ...projectInfo, windSpeed: e.target.value ? `${e.target.value}MPH` : "" })}
+                                        className={inputCls + " pr-12"}
+                                      />
+                                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-ink-muted font-mono pointer-events-none">MPH</span>
+                                    </div>
+                                  )}
+                                  {row("Snow Load",
+                                    <div className="relative">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        value={(projectInfo.snowLoad || "").match(/^[\d.]+/)?.[0] || ""}
+                                        onChange={(e) => updateProjectInfoSynced({ ...projectInfo, snowLoad: e.target.value ? `${e.target.value}PSF` : "" })}
+                                        className={inputCls + " pr-12"}
+                                      />
+                                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-ink-muted font-mono pointer-events-none">PSF</span>
+                                    </div>
+                                  )}
+                                  {row("Wind Exposure Cat.",
+                                    <select value={projectInfo.windExposureCat || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, windExposureCat: e.target.value })} className={inputCls + " font-bold"}>
+                                      <option value="">Select…</option>
+                                      <option value="B">B</option>
+                                      <option value="C">C</option>
+                                      <option value="D">D</option>
+                                    </select>
+                                  )}
+                                  {row("Risk Category",
+                                    <select value={projectInfo.riskCategory || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, riskCategory: e.target.value })} className={inputCls + " font-bold"}>
+                                      <option value="">Select…</option>
+                                      <option value="I">I</option>
+                                      <option value="II">II</option>
+                                      <option value="III">III</option>
+                                      <option value="IV">IV</option>
+                                    </select>
+                                  )}
+
+                                  {sectionHeader("Revision History (G-01)")}
+                                  <div key="revision-history-table" className="col-span-full flex flex-col gap-2 pb-3">
+                                    {renderRevisionHistoryEditor()}
+                                  </div>
+                                  {row("Default Revision Description",
+                                    <input
+                                      type="text"
+                                      value={projectInfo.defaultRevisionDescription ?? ""}
+                                      onChange={(e) => updateProjectInfo({ ...projectInfo, defaultRevisionDescription: e.target.value })}
+                                      className={inputCls}
+                                    />,
+                                    true
+                                  )}
+                                </>
+                              );
+                            })()}
+                          </div>
+                        </div>
+                      )}
+                      </div>
+                    </div>
+                  ) : activeInputSubTab === "library" ? (
+                    <div className="flex flex-1 min-h-0 overflow-hidden">
+                      {/* NOTES LIBRARY vs M-LEADERS LIBRARY vs DEFAULTS LIBRARY SWITCHER — vertical nav */}
+                      <div className="w-40 shrink-0 flex flex-col gap-1.5 p-3 border-r border-border overflow-y-auto">
+                        {([
+                          ["notes", "NOTES LIBRARY"],
+                          ["mleaders", "M-LEADERS LIBRARY"],
+                          ["defaults", "DEFAULTS LIBRARY"],
+                        ] as const).map(([key, label]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => setActiveLibrarySection(key)}
+                            className={`px-2.5 py-1.5 pl-2 text-left text-[11px] font-mono font-bold rounded transition-all flex items-center gap-1 border border-border ${activeLibrarySection === key
+                              ? "bg-accent-tint text-accent"
+                              : "bg-surface-2 text-ink-muted hover:text-ink"
+                            }`}
+                            style={{ borderLeft: activeLibrarySection === key ? "3px solid var(--accent)" : undefined }}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex-1 min-h-0 overflow-y-auto">
+                      {activeLibrarySection === "notes" ? (
                         /* NOTES LIBRARY — reusable predefined note points, managed here and toggled per sheet without leaving Input Tab */
                         <div className="flex-1 p-5 overflow-y-auto">
                           {(() => {
@@ -2722,29 +3790,29 @@ export default function App() {
 
                             if (eligibleLayouts.length === 0) {
                               return (
-                                <div className="flex flex-col items-center justify-center text-slate-500 py-12 text-center bg-slate-950/20 border border-slate-850 rounded-lg">
-                                  <p className="italic text-xs font-mono text-slate-400">No sheet with a Notes block found.</p>
+                                <div className="flex flex-col items-center justify-center text-ink-muted py-12 text-center bg-surface-2/20 border border-border rounded-lg">
+                                  <p className="italic text-xs font-mono text-ink-muted">No sheet with a Notes block found.</p>
                                 </div>
                               );
                             }
 
                             return (
-                              <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3 font-mono">
+                              <div className="bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
                                 {/* Sheet selector */}
-                                <div className={`flex items-center justify-between gap-3 ${effectiveSheet ? "border-b border-slate-850 pb-2.5" : ""}`}>
+                                <div className={`flex items-center justify-between gap-3 ${effectiveSheet ? "border-b border-border pb-2.5" : ""}`}>
                                   <div className="flex items-center gap-2">
-                                    <label className="text-[10px] uppercase font-mono font-semibold text-slate-400 tracking-wider">Sheet</label>
+                                    <label className="text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">Sheet</label>
                                     <select
                                       value={effectiveSheet}
                                       onChange={(e) => setSelectedNotesLibrarySheet(e.target.value)}
-                                      className="bg-slate-900 border border-slate-800 focus:border-sky-500 px-2.5 py-1 rounded-lg text-slate-100 focus:outline-none text-xs font-mono font-bold"
+                                      className="bg-surface-2 border border-border focus:border-accent px-2.5 py-1 rounded-lg text-ink focus:outline-none text-xs font-mono font-bold"
                                     >
                                       <option value="">Select a sheet...</option>
                                       {eligibleLayouts.map(l => <option key={l.name} value={l.name}>{l.name}</option>)}
                                     </select>
                                   </div>
                                   {effectiveSheet && (
-                                    <span className="text-[10px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded font-mono shrink-0">
+                                    <span className="text-[10px] text-ok bg-ok/10 border border-ok/20 px-2 py-0.5 rounded font-mono shrink-0">
                                       {activeCountOnSheet} of {libraryList.length} active here
                                     </span>
                                   )}
@@ -2754,19 +3822,18 @@ export default function App() {
                                   <>
                                     {/* Search bar */}
                                     <div className="relative flex items-center">
-                                      <Search className="w-3.5 h-3.5 text-emerald-400 absolute left-2.5 pointer-events-none" />
+                                      <Search className="w-3.5 h-3.5 text-ok absolute left-2.5 pointer-events-none" />
                                       <input
                                         type="text"
                                         value={notesLibrarySearch}
                                         onChange={(e) => setNotesLibrarySearch(e.target.value)}
-                                        placeholder="Search library points..."
-                                        className="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500/70 text-slate-100 font-mono focus:outline-none transition-all placeholder-slate-500 text-[11px] pl-8 pr-7 py-1.5 rounded-lg"
+                                        className="w-full bg-surface-2 border border-border focus:border-ok/70 text-ink font-mono focus:outline-none transition-all placeholder-ink-muted text-[11px] pl-8 pr-7 py-1.5 rounded-lg"
                                       />
                                       {notesLibrarySearch && (
                                         <button
                                           type="button"
                                           onClick={() => setNotesLibrarySearch("")}
-                                          className="absolute right-2.5 text-slate-500 hover:text-slate-200 p-0.5 rounded transition-all"
+                                          className="absolute right-2.5 text-ink-muted hover:text-ink p-0.5 rounded transition-all"
                                         >
                                           <X className="w-3.5 h-3.5" />
                                         </button>
@@ -2778,12 +3845,12 @@ export default function App() {
                                       {filteredLibrary.map(({ text, idx }) => {
                                         const isActiveOnSheet = sheetItems.some(i => i.enabled && i.text.trim() === text.trim());
                                         return (
-                                          <div key={idx} className="flex items-start gap-1.5 p-1.5 rounded-xl border border-slate-800 bg-slate-900/60 hover:border-slate-750 transition-all">
+                                          <div key={idx} className="flex items-start gap-1.5 p-1.5 rounded-xl border border-border bg-surface-2/60 hover:border-border transition-all">
                                             <button
                                               type="button"
                                               onClick={() => toggleLibraryPointOnSheet(text)}
                                               title={isActiveOnSheet ? `Remove from ${effectiveSheet}'s Notes` : `Add to ${effectiveSheet}'s Notes`}
-                                              className={`pt-1 shrink-0 transition-all ${isActiveOnSheet ? "text-emerald-400 hover:text-emerald-300" : "text-slate-600 hover:text-slate-400"}`}
+                                              className={`pt-1 shrink-0 transition-all ${isActiveOnSheet ? "text-ok hover:text-ok" : "text-ink-muted hover:text-ink-muted"}`}
                                             >
                                               {isActiveOnSheet ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
                                             </button>
@@ -2791,14 +3858,13 @@ export default function App() {
                                               rows={1}
                                               value={text}
                                               onChange={(e) => handleEditLibraryPoint(idx, e.target.value)}
-                                              placeholder="Type note point..."
-                                              className="flex-1 bg-slate-950 border border-slate-800 focus:border-emerald-500 font-mono focus:outline-none transition-all resize-y text-[11px] p-1.5 rounded-lg min-h-[28px]"
+                                              className="flex-1 bg-surface-2 border border-border focus:border-ok font-mono focus:outline-none transition-all resize-y text-[11px] p-1.5 rounded-lg min-h-[28px]"
                                             />
                                             <button
                                               type="button"
                                               onClick={() => handleDeleteLibraryPoint(idx)}
                                               title="Delete from library"
-                                              className="text-slate-500 hover:text-red-400 hover:bg-slate-850 rounded-lg transition-all shrink-0 p-1"
+                                              className="text-ink-muted hover:text-danger hover:bg-surface-2 rounded-lg transition-all shrink-0 p-1"
                                             >
                                               <Trash2 className="w-3.5 h-3.5" />
                                             </button>
@@ -2806,7 +3872,7 @@ export default function App() {
                                         );
                                       })}
                                       {filteredLibrary.length === 0 && (
-                                        <div className="text-center text-slate-400 italic border border-dashed border-slate-800 rounded-xl p-3 text-[11px]">
+                                        <div className="text-center text-ink-muted italic border border-dashed border-border rounded-xl p-3 text-[11px]">
                                           {libraryList.length === 0 ? "No library points yet." : `No library points match "${notesLibrarySearch}".`}
                                         </div>
                                       )}
@@ -2815,7 +3881,7 @@ export default function App() {
                                     <button
                                       type="button"
                                       onClick={handleAddLibraryPoint}
-                                      className="flex items-center gap-1.5 bg-emerald-950 hover:bg-emerald-900 border border-emerald-800/60 text-emerald-300 rounded-xl font-mono font-bold transition-all px-2.5 py-1 text-[11px]"
+                                      className="flex items-center gap-1.5 bg-ok-tint hover:bg-ok/15 border border-ok/60 text-ok rounded-xl font-mono font-bold transition-all px-2.5 py-1 text-[11px]"
                                     >
                                       <Plus className="w-3.5 h-3.5" />
                                       <span>Add Library Point</span>
@@ -2826,555 +3892,265 @@ export default function App() {
                             );
                           })()}
                         </div>
-                      ) : activeGeneralSection === "template" ? (
-                        /* TEMPLATE DETAILS — moved here from Template Manager so code standard/edition can be set without leaving Input Tab */
+                      ) : activeLibrarySection === "mleaders" ? (
+                        /* M-LEADERS LIBRARY — reusable predefined MLeader label texts, applied to a chosen Location Map / Vicinity Map block */
                         <div className="flex-1 p-5 overflow-y-auto">
-                          <div className="max-w-xl bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-4 font-mono">
-                            <h5 className="text-xs font-bold text-sky-400 uppercase tracking-wider border-b border-slate-850 pb-2">
-                              Electrical Code Standard
-                            </h5>
-                            <div>
-                              <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-1.5 tracking-wider">
-                                Code Reference
-                              </label>
-                              <select
-                                value={projectInfo.codeStandard || "NEC"}
-                                onChange={(e) => updateProjectInfo({ ...projectInfo, codeStandard: e.target.value })}
-                                className="w-full bg-slate-900 border border-slate-800 focus:border-sky-500 px-3 py-2 rounded-lg text-slate-100 focus:outline-none text-xs font-mono"
-                              >
-                                <option value="NEC">NEC — National Electrical Code</option>
-                                <option value="CEC">CEC — California Electrical Code</option>
-                              </select>
-                            </div>
-                            {(projectInfo.codeStandard || "NEC") === "NEC" && (
-                              <div>
-                                <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-1.5 tracking-wider">
-                                  NEC Edition
-                                </label>
-                                <select
-                                  value={projectInfo.necYear || 2023}
-                                  onChange={(e) => updateProjectInfo({ ...projectInfo, necYear: Number(e.target.value) as 2014 | 2017 | 2020 | 2023 })}
-                                  className="w-full bg-slate-900 border border-slate-800 focus:border-sky-500 px-3 py-2 rounded-lg text-slate-100 focus:outline-none text-xs font-mono"
-                                >
-                                  <option value={2023}>2023 Edition</option>
-                                  <option value={2020}>2020 Edition</option>
-                                  <option value={2017}>2017 Edition</option>
-                                  <option value={2014}>2014 Edition</option>
-                                </select>
-                              </div>
-                            )}
-                            <div>
-                              <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-1.5 tracking-wider">
-                                ADA (Yes/No)
-                              </label>
-                              <select
-                                value={projectInfo.adaRequired || "No"}
-                                onChange={(e) => updateProjectInfo({ ...projectInfo, adaRequired: e.target.value as "Yes" | "No" })}
-                                className="w-full bg-slate-900 border border-slate-800 focus:border-sky-500 px-3 py-2 rounded-lg text-slate-100 focus:outline-none text-xs font-mono"
-                              >
-                                <option value="No">No</option>
-                                <option value="Yes">Yes</option>
-                              </select>
-                            </div>
-                            <p className="text-[10px] text-slate-500 leading-relaxed">
-                              Determines which code standard and table references are used across all wire/OCPD calculations project-wide.
-                            </p>
-                          </div>
-                        </div>
-                      ) : (
-                        /* GENERAL INPUTS — single flowing list, not separate cards */
-                        <div className="flex-1 p-5 font-mono overflow-y-auto">
-                          <div className="max-w-2xl flex flex-col">
+                          <div className="bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
                             {(() => {
-                              const row = (label: string, input: React.ReactNode) => (
-                                <div key={label} className="flex items-center gap-4 py-2 border-b border-slate-900/60">
-                                  <label className="w-56 shrink-0 text-[10px] uppercase font-mono font-semibold text-slate-400 tracking-wider">{label}</label>
-                                  <div className="flex-1">{input}</div>
-                                </div>
+                              const mleaderTargets = layouts.flatMap((l, layoutIdx) =>
+                                (l.blocks || []).flatMap((b, blockIdx) => {
+                                  const n = b.name.toUpperCase();
+                                  if (!n.includes("LOCATION MAP") && !n.includes("VICINITY MAP")) return [];
+                                  return [{ layoutIdx, layoutName: l.name, blockIdx, blockName: displayBlockName(b.name) }];
+                                })
                               );
-                              const sectionHeader = (label: string) => (
-                                <h5 key={label} className="text-xs font-bold text-emerald-400 uppercase tracking-wider pt-6 pb-1 first:pt-0">{label}</h5>
-                              );
-                              const inputCls = "w-full bg-slate-900 border border-slate-800 focus:border-emerald-500 px-3 py-1.5 rounded-lg text-slate-100 focus:outline-none text-xs font-mono";
+                              // Sheet dropdown first (mirrors Notes Library), then a Block dropdown scoped to
+                              // that sheet — a sheet can have both a Location Map and a Vicinity Map block.
+                              const eligibleSheetNames = Array.from(new Set(mleaderTargets.map(t => t.layoutName)));
+                              const blocksOnSheet = mleaderTargets.filter(t => t.layoutName === selectedMleaderLibrarySheet);
+                              const effectiveTarget = blocksOnSheet.find(t => t.blockName === selectedMleaderLibraryBlock) || blocksOnSheet[0];
+                              const libraryList = projectInfo.mleaderLibrary || [];
+                              const filteredLibrary = libraryList
+                                .map((text, idx) => ({ text, idx }))
+                                .filter(({ text }) => !mleaderLibrarySearch.trim() || text.toLowerCase().includes(mleaderLibrarySearch.toLowerCase().trim()));
+
+                              const updateLibrary = (nextList: string[]) => {
+                                updateProjectInfo({ ...projectInfo, mleaderLibrary: nextList });
+                              };
+                              const handleEditLibraryPoint = (idx: number, newText: string) => {
+                                const next = [...libraryList];
+                                next[idx] = newText;
+                                updateLibrary(next);
+                              };
+                              const handleDeleteLibraryPoint = (idx: number) => {
+                                updateLibrary(libraryList.filter((_, i) => i !== idx));
+                              };
+                              const handleAddLibraryPoint = () => {
+                                updateLibrary([...libraryList, ""]);
+                              };
+                              const applyLibraryTextToTarget = (text: string) => {
+                                if (!effectiveTarget) return;
+                                const targetLayout = layouts[effectiveTarget.layoutIdx];
+                                const updatedBlocks = [...(targetLayout.blocks || [])];
+                                updatedBlocks[effectiveTarget.blockIdx] = { ...updatedBlocks[effectiveTarget.blockIdx], leaderText: text };
+                                const updatedLayouts = [...layouts];
+                                updatedLayouts[effectiveTarget.layoutIdx] = { ...targetLayout, blocks: updatedBlocks };
+                                updateLayouts(updatedLayouts);
+                              };
+
+                              if (mleaderTargets.length === 0) {
+                                return (
+                                  <div className="flex flex-col items-center justify-center text-ink-muted py-12 text-center bg-surface-2/20 border border-border rounded-lg">
+                                    <p className="italic text-xs font-mono text-ink-muted">No Location Map / Vicinity Map block found on any sheet.</p>
+                                  </div>
+                                );
+                              }
+
+                              const currentTargetValue = effectiveTarget
+                                ? ((layouts[effectiveTarget.layoutIdx].blocks || [])[effectiveTarget.blockIdx]?.leaderText ?? DEFAULT_LEADER_TEXT)
+                                : "";
 
                               return (
                                 <>
-                                  {sectionHeader("Site Conditions")}
-                                  {row("Minimum Temperature (°C)",
-                                    <input
-                                      type="number"
-                                      value={projectInfo.minAmbientTemp ?? ''}
-                                      onChange={(e) => updateProjectInfo({ ...projectInfo, minAmbientTemp: e.target.value === '' ? undefined : Number(e.target.value) })}
-                                      placeholder="-5"
-                                      className={inputCls}
-                                    />
-                                  )}
-                                  {row("Maximum Temperature (°C)",
-                                    <input
-                                      type="number"
-                                      value={projectInfo.maxAmbientTemp ?? ''}
-                                      onChange={(e) => updateProjectInfo({ ...projectInfo, maxAmbientTemp: e.target.value === '' ? undefined : Number(e.target.value) })}
-                                      placeholder="40"
-                                      className={inputCls}
-                                    />
-                                  )}
-
-                                  {sectionHeader("Title Block (G-01)")}
-                                  {row("Project Number",
-                                    <input type="text" value={projectInfo.projectNum || ""} onChange={(e) => updateProjectInfo({ ...projectInfo, projectNum: e.target.value })} placeholder="e.g. 2026-0142" className={inputCls} />
-                                  )}
-                                  {row("Project Name",
-                                    <input type="text" value={projectInfo.projectName || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, projectName: e.target.value })} placeholder="e.g. ACME LOGISTICS DEPOT" className={inputCls} />
-                                  )}
-                                  {row("Address",
-                                    <input type="text" value={projectInfo.address || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, address: e.target.value })} placeholder="e.g. 123 MAIN ST" className={inputCls} />
-                                  )}
-                                  {row("City",
-                                    <input type="text" value={projectInfo.city || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, city: e.target.value })} className={inputCls} />
-                                  )}
-                                  {row("State",
-                                    <input type="text" value={projectInfo.state || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, state: e.target.value })} className={inputCls} />
-                                  )}
-                                  {row("Zip",
-                                    <input type="text" value={projectInfo.zip || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, zip: e.target.value })} className={inputCls} />
-                                  )}
-                                  {row("APN",
-                                    <input type="text" value={projectInfo.apn || ""} onChange={(e) => updateProjectInfo({ ...projectInfo, apn: e.target.value })} placeholder="e.g. 123-456-789" className={inputCls} />
-                                  )}
-
-                                  {sectionHeader("Sheet Information")}
-                                  {row("Designer Name",
-                                    <input type="text" value={projectInfo.designerName || ""} onChange={(e) => updateProjectInfo({ ...projectInfo, designerName: e.target.value })} className={inputCls} />
-                                  )}
-                                  {row("Reviewer / QC Name",
-                                    <input type="text" value={projectInfo.reviewerName || ""} onChange={(e) => updateProjectInfo({ ...projectInfo, reviewerName: e.target.value })} className={inputCls} />
-                                  )}
-                                  {row("Revision Type",
-                                    <input type="text" value={projectInfo.revType || ""} onChange={(e) => updateProjectInfo({ ...projectInfo, revType: e.target.value })} placeholder="e.g. Issued for Permit" className={inputCls} />
-                                  )}
-
-                                  {sectionHeader("Applicable Codes (G-01)")}
-                                  {(projectInfo.codeStandard || "NEC") === "CEC" ? (
-                                    <>
-                                      {row("CA Electrical Code Year",
-                                        <select value={projectInfo.cecYear || 2025} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, cecYear: Number(e.target.value) as 2016 | 2019 | 2022 | 2025 })} className={inputCls}>
-                                          {[2025, 2022, 2019, 2016].map((y) => <option key={y} value={y}>{y}</option>)}
-                                        </select>
-                                      )}
-                                      {row("CA Building Code Year",
-                                        <select value={projectInfo.cbcYear || 2025} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, cbcYear: Number(e.target.value) as 2016 | 2019 | 2022 | 2025 })} className={inputCls}>
-                                          {[2025, 2022, 2019, 2016].map((y) => <option key={y} value={y}>{y}</option>)}
-                                        </select>
-                                      )}
-                                      {row("CA Fire Code Year",
-                                        <select value={projectInfo.cfcYear || 2025} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, cfcYear: Number(e.target.value) as 2016 | 2019 | 2022 | 2025 })} className={inputCls}>
-                                          {[2025, 2022, 2019, 2016].map((y) => <option key={y} value={y}>{y}</option>)}
-                                        </select>
-                                      )}
-                                    </>
-                                  ) : (
-                                    <>
-                                      {row("NEC Edition",
-                                        <select value={projectInfo.necYear || 2023} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, necYear: Number(e.target.value) as 2014 | 2017 | 2020 | 2023 })} className={inputCls}>
-                                          {[2023, 2020, 2017, 2014].map((y) => <option key={y} value={y}>{y}</option>)}
-                                        </select>
-                                      )}
-                                      {row("IBC Edition",
-                                        <select value={projectInfo.ibcYear || 2021} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, ibcYear: Number(e.target.value) as 2015 | 2018 | 2021 | 2024 })} className={inputCls}>
-                                          {[2024, 2021, 2018, 2015].map((y) => <option key={y} value={y}>{y}</option>)}
-                                        </select>
-                                      )}
-                                      {row("IFC Edition",
-                                        <select value={projectInfo.ifcYear || 2021} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, ifcYear: Number(e.target.value) as 2015 | 2018 | 2021 | 2024 })} className={inputCls}>
-                                          {[2024, 2021, 2018, 2015].map((y) => <option key={y} value={y}>{y}</option>)}
-                                        </select>
-                                      )}
-                                    </>
-                                  )}
-
-                                  {sectionHeader("Project Scope of Work (G-01)")}
-                                  {row("No. of EVCS",
-                                    <input type="number" min={0} placeholder="20" value={projectInfo.numEvcs || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, numEvcs: e.target.value })} className={inputCls} />
-                                  )}
-                                  {row("EVCS Mfg. & Model",
-                                    <input type="text" placeholder="e.g. LOOP EV-FLEX LITE" value={projectInfo.evcsMfgModel || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, evcsMfgModel: e.target.value })} className={inputCls} />
-                                  )}
-                                  {row("EVCS Mounting",
-                                    <>
-                                      <input type="text" list="general-evcs-mounting-options" placeholder="e.g. PEDESTAL MOUNTED" value={projectInfo.evcsMounting || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, evcsMounting: e.target.value })} className={inputCls} />
-                                      <datalist id="general-evcs-mounting-options">
-                                        <option value="PEDESTAL MOUNTED" />
-                                        <option value="WALL MOUNTED" />
-                                        <option value="PAD MOUNTED" />
-                                        <option value="CEILING MOUNTED" />
-                                      </datalist>
-                                    </>
-                                  )}
-                                  {row("Pedestal Qty.",
-                                    <input type="number" min={0} placeholder="10" value={projectInfo.pedestalQty || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, pedestalQty: e.target.value })} className={inputCls} />
-                                  )}
-                                  {row("Bollard Qty",
-                                    <input type="number" min={0} placeholder="20" value={projectInfo.bollardQty || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, bollardQty: e.target.value })} className={inputCls} />
-                                  )}
-                                  {row("Signage Qty",
-                                    <input type="number" min={0} placeholder="20" value={projectInfo.signageQty || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, signageQty: e.target.value })} className={inputCls} />
-                                  )}
-                                  {row("No. of Accessible EVCS",
-                                    <input type="text" placeholder="e.g. 2 or -" value={projectInfo.numAccessibleEvcs || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, numAccessibleEvcs: e.target.value })} className={inputCls} />
-                                  )}
-                                  {row("ASCE",
-                                    <select value={projectInfo.asce || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, asce: e.target.value })} className={inputCls + " font-bold"}>
-                                      <option value="">Select…</option>
-                                      <option value="ASCE/SEI 7-22">ASCE/SEI 7-22</option>
-                                      <option value="ASCE/SEI 7-16">ASCE/SEI 7-16</option>
-                                      <option value="ASCE/SEI 7-10">ASCE/SEI 7-10</option>
-                                    </select>
-                                  )}
-                                  {row("Wind Speed",
-                                    <div className="relative">
-                                      <input
-                                        type="number"
-                                        min={0}
-                                        placeholder="96"
-                                        value={(projectInfo.windSpeed || "").match(/^[\d.]+/)?.[0] || ""}
-                                        onChange={(e) => updateProjectInfoSynced({ ...projectInfo, windSpeed: e.target.value ? `${e.target.value}MPH` : "" })}
-                                        className={inputCls + " pr-12"}
-                                      />
-                                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-slate-500 font-mono pointer-events-none">MPH</span>
+                                  {/* Sheet + Block selectors — mirrors Notes Library's Sheet dropdown, plus a
+                                      second Block dropdown since a sheet can have both a Location Map and a
+                                      Vicinity Map block. */}
+                                  <div className={`flex items-center gap-3 flex-wrap ${effectiveTarget ? "border-b border-border pb-2.5" : ""}`}>
+                                    <div className="flex items-center gap-2">
+                                      <label className="text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">Sheet</label>
+                                      <select
+                                        value={selectedMleaderLibrarySheet}
+                                        onChange={(e) => {
+                                          setSelectedMleaderLibrarySheet(e.target.value);
+                                          setSelectedMleaderLibraryBlock("");
+                                        }}
+                                        className="bg-surface-2 border border-border focus:border-accent px-2.5 py-1 rounded-lg text-ink focus:outline-none text-xs font-mono font-bold"
+                                      >
+                                        <option value="">Select a sheet...</option>
+                                        {eligibleSheetNames.map(name => <option key={name} value={name}>{name}</option>)}
+                                      </select>
                                     </div>
-                                  )}
-                                  {row("Snow Load",
-                                    <div className="relative">
-                                      <input
-                                        type="number"
-                                        min={0}
-                                        placeholder="8"
-                                        value={(projectInfo.snowLoad || "").match(/^[\d.]+/)?.[0] || ""}
-                                        onChange={(e) => updateProjectInfoSynced({ ...projectInfo, snowLoad: e.target.value ? `${e.target.value}PSF` : "" })}
-                                        className={inputCls + " pr-12"}
-                                      />
-                                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-slate-500 font-mono pointer-events-none">PSF</span>
-                                    </div>
-                                  )}
-                                  {row("Wind Exposure Cat.",
-                                    <select value={projectInfo.windExposureCat || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, windExposureCat: e.target.value })} className={inputCls + " font-bold"}>
-                                      <option value="">Select…</option>
-                                      <option value="B">B</option>
-                                      <option value="C">C</option>
-                                      <option value="D">D</option>
-                                    </select>
-                                  )}
-                                  {row("Risk Category",
-                                    <select value={projectInfo.riskCategory || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, riskCategory: e.target.value })} className={inputCls + " font-bold"}>
-                                      <option value="">Select…</option>
-                                      <option value="I">I</option>
-                                      <option value="II">II</option>
-                                      <option value="III">III</option>
-                                      <option value="IV">IV</option>
-                                    </select>
+                                    {selectedMleaderLibrarySheet && (
+                                      <div className="flex items-center gap-2">
+                                        <label className="text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">Block</label>
+                                        <select
+                                          value={effectiveTarget?.blockName || ""}
+                                          onChange={(e) => setSelectedMleaderLibraryBlock(e.target.value)}
+                                          className="bg-surface-2 border border-border focus:border-accent px-2.5 py-1 rounded-lg text-ink focus:outline-none text-xs font-mono font-bold"
+                                        >
+                                          {blocksOnSheet.map(t => <option key={t.blockName} value={t.blockName}>{t.blockName}</option>)}
+                                        </select>
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  {effectiveTarget && (
+                                    <>
+                                      {/* Search bar */}
+                                      <div className="relative flex items-center">
+                                        <Search className="w-3.5 h-3.5 text-ok absolute left-2.5 pointer-events-none" />
+                                        <input
+                                          type="text"
+                                          value={mleaderLibrarySearch}
+                                          onChange={(e) => setMleaderLibrarySearch(e.target.value)}
+                                          className="w-full bg-surface-2 border border-border focus:border-ok/70 text-ink font-mono focus:outline-none transition-all placeholder-ink-muted text-[11px] pl-8 pr-7 py-1.5 rounded-lg"
+                                        />
+                                        {mleaderLibrarySearch && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setMleaderLibrarySearch("")}
+                                            className="absolute right-2.5 text-ink-muted hover:text-ink p-0.5 rounded transition-all"
+                                          >
+                                            <X className="w-3.5 h-3.5" />
+                                          </button>
+                                        )}
+                                      </div>
+
+                                      {/* Library rows */}
+                                      <div className="space-y-1">
+                                        {filteredLibrary.map(({ text, idx }) => {
+                                          const isActive = currentTargetValue.trim() === text.trim();
+                                          return (
+                                            <div key={idx} className="flex items-start gap-1.5 p-1.5 rounded-xl border border-border bg-surface-2/60 hover:border-border transition-all">
+                                              <button
+                                                type="button"
+                                                onClick={() => applyLibraryTextToTarget(text)}
+                                                title={isActive ? "Currently applied" : `Apply to ${effectiveTarget.layoutName} — ${effectiveTarget.blockName}`}
+                                                className={`pt-1 shrink-0 transition-all ${isActive ? "text-ok hover:text-ok" : "text-ink-muted hover:text-ink-muted"}`}
+                                              >
+                                                {isActive ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
+                                              </button>
+                                              <textarea
+                                                rows={1}
+                                                value={text}
+                                                onChange={(e) => handleEditLibraryPoint(idx, e.target.value)}
+                                                className="flex-1 bg-surface-2 border border-border focus:border-ok font-mono focus:outline-none transition-all resize-y text-[11px] p-1.5 rounded-lg min-h-[28px]"
+                                              />
+                                              <button
+                                                type="button"
+                                                onClick={() => handleDeleteLibraryPoint(idx)}
+                                                title="Delete from library"
+                                                className="text-ink-muted hover:text-danger hover:bg-surface-2 rounded-lg transition-all shrink-0 p-1"
+                                              >
+                                                <Trash2 className="w-3.5 h-3.5" />
+                                              </button>
+                                            </div>
+                                          );
+                                        })}
+                                        {filteredLibrary.length === 0 && (
+                                          <div className="text-center text-ink-muted italic border border-dashed border-border rounded-xl p-3 text-[11px]">
+                                            {libraryList.length === 0 ? "No library labels yet." : `No library labels match "${mleaderLibrarySearch}".`}
+                                          </div>
+                                        )}
+                                      </div>
+
+                                      <button
+                                        type="button"
+                                        onClick={handleAddLibraryPoint}
+                                        className="flex items-center gap-1.5 bg-ok-tint hover:bg-ok/15 border border-ok/60 text-ok rounded-xl font-mono font-bold transition-all px-2.5 py-1 text-[11px]"
+                                      >
+                                        <Plus className="w-3.5 h-3.5" />
+                                        <span>Add Library Label</span>
+                                      </button>
+                                    </>
                                   )}
                                 </>
                               );
                             })()}
                           </div>
                         </div>
-                      )}
-                    </div>
-                  ) : activeInputSubTab === "electrical" ? (
-                    <div className="flex-1 p-4 flex flex-col gap-3 overflow-y-auto">
-                      {(() => {
-                        const e03Idx = layouts.findIndex(l => l.name === "E-03");
-                        const targetIdx = e03Idx !== -1 ? e03Idx : 0;
-                        const e03Layout = layouts[targetIdx] || layouts[0];
+                      ) : (
+                        /* DEFAULTS LIBRARY — reusable preset values (Designer Name, Reviewer/QC Name, EVCS
+                           Mounting, ...) for fields that may want a dropdown/datalist later. Categories come
+                           from src/config/defaultsLibraryCategories.json — add a category there, no code
+                           change needed here. One block per category, all shown together — no switcher. */
+                        <div className="flex-1 p-5 overflow-y-auto grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start">
+                          {defaultsLibraryCategoriesConfig.categories.map((category) => {
+                            const library = projectInfo.defaultsLibrary || {};
+                            // Falls back to the config's seed list at render time (not just via the
+                            // one-time backfill effect) so values show up immediately even before that
+                            // effect has run — e.g. a tab left open across a hot-reload. Editing/adding
+                            // still persists a real entry into defaultsLibrary via updateValueList below.
+                            const valueList = library[category.key]?.length ? library[category.key] : category.seed;
+                            const hiddenLibrary = projectInfo.defaultsLibraryHidden || {};
+                            const hiddenList = hiddenLibrary[category.key] || [];
 
-                        const TOOLS: [typeof activeElectricalTool, string, typeof Cpu][] = [
-                          ["ocpd", "OCPD", Cpu],
-                          ["wiresize", "Wire Size", FileCode2],
-                          ["conduit", "Conduit Schedule", Table],
-                          ["equipment", "Equipment", Zap],
-                        ];
+                            const updateValueList = (nextList: string[]) => {
+                              updateProjectInfo({ ...projectInfo, defaultsLibrary: { ...library, [category.key]: nextList } });
+                            };
+                            const handleEditValue = (idx: number, newText: string) => {
+                              const next = [...valueList];
+                              next[idx] = newText;
+                              updateValueList(next);
+                            };
+                            const handleDeleteValue = (idx: number) => {
+                              if (!window.confirm("Delete this preset value?")) return;
+                              updateValueList(valueList.filter((_, i) => i !== idx));
+                            };
+                            const handleAddValue = () => {
+                              updateValueList([...valueList, ""]);
+                            };
+                            const toggleValueHidden = (text: string) => {
+                              const isHidden = hiddenList.includes(text);
+                              const nextHidden = isHidden ? hiddenList.filter(t => t !== text) : [...hiddenList, text];
+                              updateProjectInfo({ ...projectInfo, defaultsLibraryHidden: { ...hiddenLibrary, [category.key]: nextHidden } });
+                            };
 
-                        return (
-                          <>
-                            <div className="flex items-center gap-2 shrink-0">
-                              {TOOLS.map(([key, label, Icon]) => (
-                                <button
-                                  key={key}
-                                  type="button"
-                                  onClick={() => setActiveElectricalTool(key)}
-                                  onContextMenu={(e) => {
-                                    e.preventDefault();
-                                    setRevealedElectricalPreviews(prev => ({ ...prev, [key]: !prev[key] }));
-                                  }}
-                                  title="Right-click to preview"
-                                  className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg border transition-all flex items-center gap-1.5 ${
-                                    activeElectricalTool === key
-                                      ? "bg-sky-950/40 text-sky-400 border-sky-500/25 shadow-md shadow-sky-500/5"
-                                      : "bg-slate-950/40 border-slate-850 text-slate-500 hover:text-slate-300 hover:bg-slate-900"
-                                  }`}
-                                >
-                                  <Icon className="w-3.5 h-3.5" />
-                                  {label}
-                                  {revealedElectricalPreviews[key] && <Eye className="w-3 h-3 text-emerald-400 ml-0.5" />}
-                                </button>
-                              ))}
-                            </div>
+                            return (
+                              <div key={category.key} className="bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
+                                <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">{category.label}</h5>
 
-                            {activeElectricalTool === "ocpd" ? (
-                              <OcpdSizer
-                                layout={e03Layout}
-                                layouts={layouts}
-                                selectedLayoutIndex={targetIdx}
-                                updateLayouts={updateLayouts}
-                                saveLispToDisk={saveLispToDisk}
-                                projectInfo={projectInfo}
-                                updateProjectInfo={updateProjectInfo}
-                                compact
-                                hidePreview={!revealedElectricalPreviews.ocpd}
-                              />
-                            ) : activeElectricalTool === "wiresize" ? (
-                              <WireSizer
-                                layout={e03Layout}
-                                layouts={layouts}
-                                selectedLayoutIndex={targetIdx}
-                                updateLayouts={updateLayouts}
-                                saveLispToDisk={saveLispToDisk}
-                                codeStandard={projectInfo.codeStandard || "NEC"}
-                                necYear={projectInfo.necYear || 2023}
-                                maxAmbientTemp={projectInfo.maxAmbientTemp}
-                                compact
-                                hidePreview={!revealedElectricalPreviews.wiresize}
-                              />
-                            ) : activeElectricalTool === "conduit" ? (
-                              <div className="bg-slate-950/90 border border-slate-800 rounded-2xl p-3 shadow-2xl">
-                                <ConduitSchedule
-                                  layout={e03Layout}
-                                  layouts={layouts}
-                                  selectedLayoutIndex={targetIdx}
-                                  updateLayouts={updateLayouts}
-                                  saveLispToDisk={saveLispToDisk}
-                                  compact
-                                  hidePreview={!revealedElectricalPreviews.conduit}
-                                />
-                              </div>
-                            ) : (() => {
-                              const e03xAll = layouts.filter(l => /^E-03\.\d+$/.test(l.name));
-                              const panelSheets = e03xAll.filter(l => l.loadSchedulePanel);
-                              const rootPanelSheet = panelSheets.find(l => buildSldTree(l, layouts).isRootSheet);
-                              const defaultPanelSheet = rootPanelSheet?.name || panelSheets[0]?.name || "";
-                              const effectivePanelSheet = panelSheets.some(l => l.name === selectedEquipmentPanelSheet) ? selectedEquipmentPanelSheet : defaultPanelSheet;
-                              const panelIdx = layouts.findIndex(l => l.name === effectivePanelSheet);
-                              const panelLayout = layouts[panelIdx];
-                              const panel = panelLayout?.loadSchedulePanel;
-
-                              const patchPanelHeader = (patch: Partial<PanelHeaderInfo>) => {
-                                if (!panel || panelIdx === -1) return;
-                                const updatedLayouts = [...layouts];
-                                updatedLayouts[panelIdx] = { ...panelLayout, loadSchedulePanel: { ...panel, header: { ...panel.header, ...patch } } };
-                                updateLayouts(updatedLayouts, false);
-                                saveLispToDisk(updatedLayouts);
-                              };
-
-                              const handleAddSubPanel = () => {
-                                const suffixes = layouts
-                                  .map(l => l.name.match(/^E-03\.(\d+)$/))
-                                  .filter((m): m is RegExpMatchArray => m !== null)
-                                  .map(m => parseInt(m[1], 10));
-                                const nextNum = suffixes.length > 0 ? Math.max(...suffixes) + 1 : 1;
-                                const newName = `E-03.${nextNum}`;
-                                const sourceLayout = panelSheets[0] || e03xAll[0];
-                                const clonedBlocks = (sourceLayout?.blocks || []).map(b => ({
-                                  ...b,
-                                  textContent: b.name.toUpperCase().includes("RIGHT SIDE TITLE BLOCK") ? b.textContent : undefined
-                                }));
-                                const newPanel: SavedPanel = {
-                                  id: `panel-${Date.now()}`,
-                                  header: {
-                                    panelName: newSubPanelName.trim() || "SUB PANEL",
-                                    isNew: true,
-                                    ratingAmps: 400,
-                                    voltageLL: 208,
-                                    voltageLN: 120,
-                                    phaseConfig: "3PH 4W",
-                                    enclosureType: "NEMA 3R",
-                                    continuousFactor: 1.25
-                                  },
-                                  circuits: [],
-                                  createdAt: new Date().toISOString()
-                                };
-                                const newLayout: LayoutConfig = {
-                                  name: newName,
-                                  title: sourceLayout?.title || "LOAD SCHEDULE AND VOLTAGE DROP CALCULATIONS",
-                                  scale: sourceLayout?.scale || "N.T.S.",
-                                  blocks: clonedBlocks,
-                                  loadSchedulePanel: newPanel
-                                };
-                                const insertAt = sourceLayout ? layouts.findIndex(l => l.name === sourceLayout.name) + 1 : layouts.length;
-                                const updated = [...layouts];
-                                updated.splice(insertAt, 0, newLayout);
-                                updateLayouts(updated);
-                                setSelectedEquipmentPanelSheet(newName);
-                                setNewSubPanelName("");
-                              };
-
-                              const equipInputCls = "w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-lg text-slate-100 text-xs font-mono px-2.5 py-1.5";
-                              const statusToggle = (status: "New" | "Existing" | undefined, onSet: (s: "New" | "Existing") => void) => (
-                                <div className="grid grid-cols-2 gap-1.5 bg-slate-950 p-1 rounded-lg border border-slate-800">
-                                  {(["New", "Existing"] as const).map(s => (
-                                    <button
-                                      key={s}
-                                      type="button"
-                                      onClick={() => onSet(s)}
-                                      className={`py-1 rounded font-mono font-bold text-[11px] transition-all ${
-                                        (status || "New") === s ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-slate-200"
-                                      }`}
-                                    >
-                                      {s}
-                                    </button>
-                                  ))}
-                                </div>
-                              );
-                              const PHASE_OPTIONS: ("1PH" | "3PH")[] = ["1PH", "3PH"];
-                              const VOLTAGE_OPTIONS = ["120/208V", "120/240V", "277/480V", "347/600V"];
-                              const PANEL_PHASE_CONFIGS: PanelPhaseConfig[] = ["1PH 2W", "1PH 3W", "3PH 3W", "3PH 4W"];
-                              const PANEL_VOLTAGE_PRESETS: [string, number, number][] = [
-                                ["120/208V", 208, 120],
-                                ["120/240V", 240, 120],
-                                ["277/480V", 480, 277],
-                                ["347/600V", 600, 347],
-                              ];
-                              const panelVoltageLabel = panel ? `${panel.header.voltageLL || ""}/${panel.header.voltageLN || ""}V` : "";
-
-                              return (
-                                <div className="flex flex-col gap-3 overflow-y-auto">
-                                  {/* TRANSFORMER */}
-                                  <div className="bg-slate-950/90 border border-slate-800 rounded-2xl p-3 shadow-2xl flex flex-col gap-2.5">
-                                    <h4 className="text-xs font-mono font-bold text-emerald-400 uppercase tracking-wider">Transformer</h4>
-                                    {statusToggle(projectInfo.transformerStatus, (s) => updateProjectInfo({ ...projectInfo, transformerStatus: s }))}
-                                    <div className="grid grid-cols-3 gap-2">
-                                      <div>
-                                        <label className="block text-[10px] font-mono text-slate-400 mb-1">RATING</label>
-                                        <input type="text" value={projectInfo.transformerRating || ""} onChange={e => updateProjectInfo({ ...projectInfo, transformerRating: e.target.value })} placeholder="e.g. 1000 KVA" className={equipInputCls} />
-                                      </div>
-                                      <div>
-                                        <label className="block text-[10px] font-mono text-slate-400 mb-1">PHASE</label>
-                                        <select value={projectInfo.transformerPhase || "3PH"} onChange={e => updateProjectInfo({ ...projectInfo, transformerPhase: e.target.value as "1PH" | "3PH" })} className={equipInputCls + " font-bold"}>
-                                          {PHASE_OPTIONS.map(p => <option key={p} value={p}>{p}</option>)}
-                                        </select>
-                                      </div>
-                                      <div>
-                                        <label className="block text-[10px] font-mono text-slate-400 mb-1">VOLTAGE</label>
-                                        <select value={projectInfo.transformerVoltage || VOLTAGE_OPTIONS[2]} onChange={e => updateProjectInfo({ ...projectInfo, transformerVoltage: e.target.value })} className={equipInputCls + " font-bold"}>
-                                          {VOLTAGE_OPTIONS.map(v => <option key={v} value={v}>{v}</option>)}
-                                        </select>
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  {/* UTILITY METER */}
-                                  <div className="bg-slate-950/90 border border-slate-800 rounded-2xl p-3 shadow-2xl flex flex-col gap-2.5">
-                                    <h4 className="text-xs font-mono font-bold text-emerald-400 uppercase tracking-wider">Utility Meter</h4>
-                                    {statusToggle(projectInfo.meterStatus, (s) => updateProjectInfo({ ...projectInfo, meterStatus: s }))}
-                                    <div className="grid grid-cols-3 gap-2">
-                                      <div>
-                                        <label className="block text-[10px] font-mono text-slate-400 mb-1">RATING</label>
-                                        <input type="text" value={projectInfo.meterRating || ""} onChange={e => updateProjectInfo({ ...projectInfo, meterRating: e.target.value })} placeholder="e.g. 800A" className={equipInputCls} />
-                                      </div>
-                                      <div>
-                                        <label className="block text-[10px] font-mono text-slate-400 mb-1">PHASE</label>
-                                        <select value={projectInfo.meterPhase || "3PH"} onChange={e => updateProjectInfo({ ...projectInfo, meterPhase: e.target.value as "1PH" | "3PH" })} className={equipInputCls + " font-bold"}>
-                                          {PHASE_OPTIONS.map(p => <option key={p} value={p}>{p}</option>)}
-                                        </select>
-                                      </div>
-                                      <div>
-                                        <label className="block text-[10px] font-mono text-slate-400 mb-1">VOLTAGE</label>
-                                        <select value={projectInfo.meterVoltage || VOLTAGE_OPTIONS[2]} onChange={e => updateProjectInfo({ ...projectInfo, meterVoltage: e.target.value })} className={equipInputCls + " font-bold"}>
-                                          {VOLTAGE_OPTIONS.map(v => <option key={v} value={v}>{v}</option>)}
-                                        </select>
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  {/* PANEL */}
-                                  <div className="bg-slate-950/90 border border-slate-800 rounded-2xl p-3 shadow-2xl flex flex-col gap-2.5">
-                                    <div className="flex items-center justify-between">
-                                      <h4 className="text-xs font-mono font-bold text-emerald-400 uppercase tracking-wider">Panel</h4>
-                                      {panelSheets.length > 0 && (
-                                        <select
-                                          value={effectivePanelSheet}
-                                          onChange={e => setSelectedEquipmentPanelSheet(e.target.value)}
-                                          className="bg-slate-950 border border-slate-800 rounded-lg text-slate-200 text-[11px] font-mono px-2 py-1"
-                                        >
-                                          {panelSheets.map(l => (
-                                            <option key={l.name} value={l.name}>{l.loadSchedulePanel?.header.panelName || l.name} ({l.name})</option>
-                                          ))}
-                                        </select>
-                                      )}
-                                    </div>
-
-                                    {!panel ? (
-                                      <div className="flex flex-col items-center justify-center text-slate-500 py-6 text-center gap-2">
-                                        <p className="italic text-xs font-mono text-slate-400">No panel yet — Add Sub Panel below creates the first one.</p>
-                                      </div>
-                                    ) : (
-                                      <>
-                                        {statusToggle(panel.header.isNew ? "New" : "Existing", (s) => patchPanelHeader({ isNew: s === "New" }))}
-                                        <div>
-                                          <label className="block text-[10px] font-mono text-slate-400 mb-1">NAME</label>
-                                          <input type="text" value={panel.header.panelName} onChange={e => patchPanelHeader({ panelName: e.target.value })} className={equipInputCls} />
-                                        </div>
-                                        <div className="grid grid-cols-3 gap-2">
-                                          <div>
-                                            <label className="block text-[10px] font-mono text-slate-400 mb-1">PHASE</label>
-                                            <select value={panel.header.phaseConfig || "3PH 4W"} onChange={e => patchPanelHeader({ phaseConfig: e.target.value as PanelPhaseConfig })} className={equipInputCls + " font-bold"}>
-                                              {PANEL_PHASE_CONFIGS.map(p => <option key={p} value={p}>{p}</option>)}
-                                            </select>
-                                          </div>
-                                          <div>
-                                            <label className="block text-[10px] font-mono text-slate-400 mb-1">VOLTAGE</label>
-                                            <select
-                                              value={panelVoltageLabel}
-                                              onChange={e => {
-                                                const preset = PANEL_VOLTAGE_PRESETS.find(([label]) => label === e.target.value);
-                                                if (preset) patchPanelHeader({ voltageLL: preset[1], voltageLN: preset[2] });
-                                              }}
-                                              className={equipInputCls + " font-bold"}
-                                            >
-                                              {PANEL_VOLTAGE_PRESETS.map(([label]) => <option key={label} value={label}>{label}</option>)}
-                                            </select>
-                                          </div>
-                                          <div>
-                                            <label className="block text-[10px] font-mono text-slate-400 mb-1">RATING (A)</label>
-                                            <input type="number" value={panel.header.ratingAmps ?? ""} onChange={e => patchPanelHeader({ ratingAmps: e.target.value === "" ? undefined : Number(e.target.value) })} className={equipInputCls} />
-                                          </div>
-                                        </div>
-                                      </>
-                                    )}
-
-                                    <div className="flex items-center gap-2 pt-2 border-t border-slate-800/60">
+                                <div className="space-y-1">
+                                  {valueList.map((text, idx) => {
+                                    const isHidden = hiddenList.includes(text);
+                                    return (
+                                    <div key={idx} className={`flex items-start gap-1.5 p-1.5 rounded-xl border border-border bg-surface-2/60 hover:border-border transition-all ${isHidden ? "opacity-50" : ""}`}>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleValueHidden(text)}
+                                        title={isHidden ? "Hidden from dropdown (click to show)" : "Visible in dropdown (click to hide)"}
+                                        className={`pt-1 shrink-0 transition-all ${isHidden ? "text-ink-muted hover:text-ink-muted" : "text-ok hover:text-ok"}`}
+                                      >
+                                        {isHidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                      </button>
                                       <input
                                         type="text"
-                                        value={newSubPanelName}
-                                        onChange={e => setNewSubPanelName(e.target.value)}
-                                        placeholder="Sub panel name"
-                                        className={equipInputCls + " flex-1"}
+                                        value={text}
+                                        onChange={(e) => handleEditValue(idx, e.target.value)}
+                                        className="flex-1 bg-surface-2 border border-border focus:border-ok font-mono focus:outline-none transition-all text-[11px] p-1.5 rounded-lg"
                                       />
                                       <button
                                         type="button"
-                                        onClick={handleAddSubPanel}
-                                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-mono font-bold text-[11px] uppercase tracking-wider flex items-center gap-1.5 transition-all shrink-0"
+                                        onClick={() => handleDeleteValue(idx)}
+                                        title="Delete from library"
+                                        className="text-ink-muted hover:text-danger hover:bg-surface-2 rounded-lg transition-all shrink-0 p-1"
                                       >
-                                        <Plus className="w-3.5 h-3.5" />
-                                        Add Sub Panel
+                                        <Trash2 className="w-3.5 h-3.5" />
                                       </button>
                                     </div>
-                                  </div>
+                                    );
+                                  })}
+                                  {valueList.length === 0 && (
+                                    <div className="text-center text-ink-muted italic border border-dashed border-border rounded-xl p-3 text-[11px]">
+                                      No preset values yet.
+                                    </div>
+                                  )}
                                 </div>
-                              );
-                            })()}
-                          </>
-                        );
-                      })()}
+
+                                <button
+                                  type="button"
+                                  onClick={handleAddValue}
+                                  className="flex items-center gap-1.5 bg-ok-tint hover:bg-ok/15 border border-ok/60 text-ok rounded-xl font-mono font-bold transition-all px-2.5 py-1 text-[11px]"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                  <span>Add Preset Value</span>
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                      </div>
                     </div>
                   ) : activeInputSubTab === "nectables" ? (
                     <div className="flex-1 p-5 overflow-y-auto">
@@ -3382,223 +4158,357 @@ export default function App() {
                     </div>
                   ) : (
                     <div className="flex-1 p-5 flex flex-col gap-4 overflow-y-auto">
-                      <h3 className="text-xs font-mono font-bold text-emerald-400 uppercase tracking-wider">Specification Sheets & Documents</h3>
-                      <p className="text-xs text-slate-400 font-mono">Spec sheet cutsheets & EVSE technical documentation manager.</p>
+                      <h3 className="text-xs font-mono font-bold text-ok uppercase tracking-wider">Specification Sheets & Documents</h3>
+                      <p className="text-xs text-ink-muted font-mono">Spec sheet cutsheets & EVSE technical documentation manager.</p>
                     </div>
                   )}
                 </div>
-              ) : activeWorkspaceTab === "sld" ? (() => {
-                  const e03xLayouts = layouts.filter(l => /^E-03\.\d+$/.test(l.name) && l.loadSchedulePanel);
-                  const rootCandidate = e03xLayouts.find(l => buildSldTree(l, layouts).isRootSheet);
-                  const defaultSldSheet = rootCandidate?.name || e03xLayouts[0]?.name || "";
-                  const effectiveSldPreviewSheet = e03xLayouts.some(l => l.name === activeSldPreviewSheet) ? activeSldPreviewSheet : defaultSldSheet;
-                  const sldPreviewLayout = layouts.find(l => l.name === effectiveSldPreviewSheet);
-                  const sldPreviewIdx = layouts.findIndex(l => l.name === effectiveSldPreviewSheet);
+              ) : activeWorkspaceTab === "electrical" ? (() => {
+                  const e03xLayouts = layouts.filter(l => /^E-03\.\d+$/.test(l.name) && getLoadSchedulePanels(l).length > 0);
+                  const e03MainCandidate = e03xLayouts.find(l => l.name === "E-03.1");
+                  const defaultE03xSheet = e03MainCandidate?.name || e03xLayouts[0]?.name || "";
 
-                  const mapping = projectInfo.sldBlockMapping || {};
-                  const updateMappingEntry = (key: keyof SldBlockMapping, patch: Partial<SldBlockMappingEntry>) => {
-                    updateProjectInfo({ ...projectInfo, sldBlockMapping: { ...mapping, [key]: { ...mapping[key], ...patch } } });
-                  };
-                  const MAPPING_ROWS: [keyof SldBlockMapping, string, string][] = [
-                    ["transformer", "Utility Transformer", projectInfo.sldTransformerType || "STOP UP TRANSFORMER 120_208-480V"],
-                    ["meter", "Utility Meter", projectInfo.sldMeterType || "3P METER"],
-                    ["panel", "Distribution Panel", projectInfo.sldPanelType || "120/240V PANEL"],
-                    ["evseCharger", "EV Charger", projectInfo.sldChargerType || "LEVEL 2 CHARGER"],
-                    ["genericLoad", "Generic Load", "N/A — non-EV loads"],
+                  // Equipment Details editor (Transformer/Meter/Panel/Sub Panel/EV Charger + the
+                  // Single-Line Preview) always lives on E-03 — it's the one shared source of
+                  // truth for the equipment graph, not per-sheet like the calc tabs below.
+                  const equipmentLayout = layouts.find(l => l.name === "E-03");
+                  const equipmentIdx = layouts.findIndex(l => l.name === "E-03");
+
+                  // ELECTRICAL CALCULATIONS — sheets these tools operate on (E-03 + any E-03.x continuation)
+                  const calcSheetOptions = layouts.filter(l => /^E-03(\.\d+)?$/.test(l.name));
+                  const resolveCalcSheet = (selected: string, fallback: string) =>
+                    calcSheetOptions.some(l => l.name === selected)
+                      ? selected
+                      : calcSheetOptions.some(l => l.name === fallback)
+                      ? fallback
+                      : (calcSheetOptions[0]?.name || "");
+
+                  const ocpdSheetName = resolveCalcSheet(activeOcpdCalcSheet, "E-03");
+                  const ocpdLayout = layouts.find(l => l.name === ocpdSheetName);
+                  const ocpdIdx = layouts.findIndex(l => l.name === ocpdSheetName);
+
+                  const wiresizeSheetName = resolveCalcSheet(activeWiresizeCalcSheet, "E-03");
+                  const wiresizeLayout = layouts.find(l => l.name === wiresizeSheetName);
+                  const wiresizeIdx = layouts.findIndex(l => l.name === wiresizeSheetName);
+
+                  const conduitSheetName = resolveCalcSheet(activeConduitCalcSheet, "E-03");
+                  const conduitLayout = layouts.find(l => l.name === conduitSheetName);
+                  const conduitIdx = layouts.findIndex(l => l.name === conduitSheetName);
+
+                  // Load Schedule panels only exist on E-03.x continuation sheets (never on E-03 itself)
+                  const loadScheduleSheetOptions = layouts.filter(l => /^E-03\.\d+$/.test(l.name));
+                  const resolveLoadScheduleSheet = (selected: string) =>
+                    loadScheduleSheetOptions.some(l => l.name === selected)
+                      ? selected
+                      : loadScheduleSheetOptions.some(l => l.name === defaultE03xSheet)
+                      ? defaultE03xSheet
+                      : (loadScheduleSheetOptions[0]?.name || "");
+                  const loadScheduleSheetName = resolveLoadScheduleSheet(activeLoadScheduleCalcSheet);
+                  const loadScheduleLayout = layouts.find(l => l.name === loadScheduleSheetName);
+                  const loadScheduleIdx = layouts.findIndex(l => l.name === loadScheduleSheetName);
+
+                  const voltageDropSheetName = resolveCalcSheet(activeVoltageDropCalcSheet, defaultE03xSheet);
+                  const voltageDropLayout = layouts.find(l => l.name === voltageDropSheetName);
+                  const voltageDropIdx = layouts.findIndex(l => l.name === voltageDropSheetName);
+
+                  const ELECTRICAL_CALC_TABS: [typeof activeElectricalCalcTab, string, typeof Cpu][] = [
+                    ["inputs", "Inputs", ClipboardList],
+                    ["ocpd", "OCPD", Cpu],
+                    ["wiresize", "Wiresize", Cpu],
+                    ["conduit", "Conduit Schedule", Table],
+                    ["loadschedule", "Load Schedule", Table],
+                    ["voltagedrop", "Voltage Drop", Cpu],
                   ];
 
-                  return (
-                <div className="flex flex-1 min-h-0 bg-[#0d0d10] divide-x divide-slate-800/60 overflow-hidden">
-                  {/* LEFT COLUMN: SLD Configuration Controls */}
-                  <div className="w-1/2 flex flex-col min-h-0 p-5 overflow-y-auto">
-                    <div className="flex items-center justify-between mb-5 border-b border-slate-850 pb-3 shrink-0">
-                      <div>
-                        <h2 className="text-xs font-bold font-mono text-amber-500 uppercase tracking-wider flex items-center gap-2">
-                          <Cpu className="w-4 h-4" />
-                          Single Line Diagram Automation
-                        </h2>
-                        <p className="text-[10px] text-slate-500 mt-1">
-                          Dynamic property values, template block names, and a live preview driven by real project data.
-                        </p>
-                      </div>
-                    </div>
-
-                    {e03xLayouts.length > 0 && (
-                      <div className="mb-4">
-                        <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-1.5 tracking-wider">Preview Sheet</label>
-                        <select
-                          value={effectiveSldPreviewSheet}
-                          onChange={(e) => setActiveSldPreviewSheet(e.target.value)}
-                          className="w-full bg-slate-950/50 border border-slate-850 focus:border-amber-500/50 px-3.5 py-2 rounded-lg text-slate-100 focus:outline-none text-xs font-mono transition-all"
-                        >
-                          {e03xLayouts.map(l => (
-                            <option key={l.name} value={l.name}>{l.name} — {l.loadSchedulePanel?.header.panelName || "Untitled Panel"}</option>
+                  const renderCalcSheetPicker = (value: string, onChange: (v: string) => void, options: LayoutConfig[] = calcSheetOptions) =>
+                    options.length > 0 && (
+                      <div className="px-4 pt-4 pb-3 border-b border-border/60 shrink-0">
+                        <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5 tracking-wider">Sheet</label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {options.map(l => (
+                            <button
+                              key={l.name}
+                              type="button"
+                              onClick={() => {
+                                onChange(l.name);
+                                setActiveTab(l.name);
+                              }}
+                              className={`px-3.5 py-1.5 rounded-lg text-xs font-mono font-bold border transition-all ${
+                                value === l.name
+                                  ? "bg-gold-tint/40 text-gold border-gold/40 shadow-md "
+                                  : "bg-surface-2/50 border-border text-ink-muted hover:text-ink hover:bg-surface-2"
+                              }`}
+                            >
+                              {l.name}
+                            </button>
                           ))}
-                        </select>
+                        </div>
                       </div>
-                    )}
+                    );
 
-                    <div className="space-y-4">
-                      {/* UTILITY TRANSFORMER */}
-                      <div>
-                        <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-1.5 tracking-wider">Utility Transformer Type</label>
-                        <select
-                          value={projectInfo.sldTransformerType || "STOP UP TRANSFORMER 120_208-480V"}
-                          onChange={(e) => updateProjectInfo({ ...projectInfo, sldTransformerType: e.target.value })}
-                          className="w-full bg-slate-950/50 border border-slate-850 focus:border-amber-500/50 px-3.5 py-2 rounded-lg text-slate-100 focus:outline-none text-xs font-mono transition-all"
-                        >
-                          <option value="STOP UP TRANSFORMER 120_208-480V">STOP UP TRANSFORMER 120_208-480V</option>
-                          <option value="120/240V Transformer">120/240V Transformer</option>
-                          <option value="120/208V Transformer">120/208V Transformer</option>
-                          <option value="277/480V Transformer">277/480V Transformer</option>
-                        </select>
-                      </div>
+                  const emptySheetState = (message: string) => (
+                    <div className="flex flex-col items-center justify-center text-ink-muted py-10 text-center bg-surface-2/20 border border-border rounded-lg">
+                      <Cpu className="w-8 h-8 opacity-20 mb-2 text-accent" />
+                      <p className="italic text-xs font-mono text-ink-muted">{message}</p>
+                    </div>
+                  );
 
-                      {/* UTILITY METER */}
-                      <div>
-                        <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-1.5 tracking-wider">Utility Meter Type</label>
-                        <select
-                          value={projectInfo.sldMeterType || "3P METER"}
-                          onChange={(e) => updateProjectInfo({ ...projectInfo, sldMeterType: e.target.value })}
-                          className="w-full bg-slate-950/50 border border-slate-850 focus:border-amber-500/50 px-3.5 py-2 rounded-lg text-slate-100 focus:outline-none text-xs font-mono transition-all"
-                        >
-                          <option value="3P METER">3P METER (120/208V 3-Phase)</option>
-                          <option value="UTILITY METER 240V">UTILITY METER 240V (120/240V Single Phase)</option>
-                          <option value="3P 480V METER">3P 480V METER (277/480V 3-Phase)</option>
-                        </select>
-                      </div>
-
-                      {/* MAIN DISTRIBUTION PANEL */}
-                      <div>
-                        <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-1.5 tracking-wider">Main Distribution Panel Type</label>
-                        <select
-                          value={projectInfo.sldPanelType || "120/240V PANEL"}
-                          onChange={(e) => updateProjectInfo({ ...projectInfo, sldPanelType: e.target.value })}
-                          className="w-full bg-slate-950/50 border border-slate-850 focus:border-amber-500/50 px-3.5 py-2 rounded-lg text-slate-100 focus:outline-none text-xs font-mono transition-all"
-                        >
-                          <option value="120/208V PANEL">120/208V PANEL</option>
-                          <option value="120/240V PANEL">120/240V PANEL</option>
-                          <option value="277/480V PANEL">277/480V PANEL</option>
-                        </select>
-                      </div>
-
-                      {/* EV CHARGER */}
-                      <div>
-                        <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-1.5 tracking-wider">EV Charger Type</label>
-                        <select
-                          value={projectInfo.sldChargerType || "LEVEL 2 CHARGER"}
-                          onChange={(e) => updateProjectInfo({ ...projectInfo, sldChargerType: e.target.value })}
-                          className="w-full bg-slate-950/50 border border-slate-850 focus:border-amber-500/50 px-3.5 py-2 rounded-lg text-slate-100 focus:outline-none text-xs font-mono transition-all"
-                        >
-                          <option value="LEVEL 2 CHARGER">LEVEL 2 CHARGER</option>
-                          <option value="DC FAST CHARGER">DC FAST CHARGER</option>
-                          <option value="EV CHARGER 240V">EV CHARGER 240V</option>
-                        </select>
-                      </div>
+                  return (
+                <div className="flex flex-1 min-h-0 bg-page overflow-hidden">
+                  {/* OUTER VERTICAL TABS: Electrical Calculations sub-tabs */}
+                  <div className="w-48 shrink-0 flex flex-col gap-1.5 p-3 border-r border-border overflow-y-auto">
+                    <div className="px-3 py-2 text-left text-xs font-mono font-bold rounded-lg border bg-accent-tint text-accent border-accent/30 shadow-md flex items-center gap-2">
+                      <Cpu className="w-3.5 h-3.5 shrink-0" />
+                      Electrical Calculations
                     </div>
 
-                    <div className="mt-6 pt-4 border-t border-slate-800/60">
-                      <h3 className="text-[10px] uppercase font-mono font-bold text-slate-400 tracking-wider mb-1">Block Library File Path</h3>
-                      <p className="text-[9px] font-mono text-slate-500 mb-2">
-                        Shared symbol-library .dwg (local or network path). Any block missing from the current drawing is auto-imported from here on generation — no need to start every project from a hand-kept master template.
-                      </p>
-                      <input
-                        type="text"
-                        value={projectInfo.sldBlockLibraryPath || ""}
-                        onChange={(e) => updateProjectInfo({ ...projectInfo, sldBlockLibraryPath: e.target.value })}
-                        placeholder={"e.g. \\\\SERVER\\CAD\\Standards\\SLD_Symbols.dwg"}
-                        className="w-full bg-slate-950/50 border border-slate-850 focus:border-amber-500/50 px-3.5 py-2 rounded-lg text-slate-100 focus:outline-none text-xs font-mono transition-all placeholder:text-slate-600"
-                      />
-                    </div>
-
-                    <div className="mt-6 pt-4 border-t border-slate-800/60">
-                      <h3 className="text-[10px] uppercase font-mono font-bold text-slate-400 tracking-wider mb-1">Template Block Names</h3>
-                      <p className="text-[9px] font-mono text-amber-500 mb-3">
-                        Enter the exact block name as saved in the block definition. Scale is a plain multiplier — direct paper-space inserts have no viewport to zoom them, so tune this once per symbol until it reads correctly on the sheet (same lever your title block insert already uses).
-                      </p>
-                      <div className="space-y-3">
-                        {MAPPING_ROWS.map(([key, label, typeHint]) => (
-                          <div key={key} className="flex gap-2 items-end">
-                            <div className="flex-1">
-                              <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-1.5 tracking-wider">{label} Block Name</label>
-                              <input
-                                type="text"
-                                value={mapping[key]?.blockName || ""}
-                                onChange={(e) => updateMappingEntry(key, { blockName: e.target.value })}
-                                placeholder={`Block name (type value: ${typeHint})`}
-                                className="w-full bg-slate-950/50 border border-slate-850 focus:border-amber-500/50 px-3.5 py-2 rounded-lg text-slate-100 focus:outline-none text-xs font-mono transition-all placeholder:text-slate-600"
-                              />
-                            </div>
-                            <div className="w-20 shrink-0">
-                              <label className="block text-[10px] uppercase font-mono font-semibold text-slate-400 mb-1.5 tracking-wider">Scale</label>
-                              <input
-                                type="number"
-                                step="0.1"
-                                value={mapping[key]?.scale ?? 1}
-                                onChange={(e) => updateMappingEntry(key, { scale: e.target.value === "" ? undefined : Number(e.target.value) })}
-                                className="w-full bg-slate-950/50 border border-slate-850 focus:border-amber-500/50 px-3 py-2 rounded-lg text-slate-100 focus:outline-none text-xs font-mono transition-all"
-                              />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="shrink-0 mt-6 pt-3 border-t border-slate-800/60 flex items-center justify-center gap-2 text-[10px] font-mono text-slate-500">
-                      <Save className="w-3 h-3" />
-                      Changes save to generate_sheets.lsp automatically
+                    <div className="ml-2 mt-1 flex flex-col gap-1 border-l border-border pl-2">
+                      {ELECTRICAL_CALC_TABS.map(([key, label, Icon]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setActiveElectricalCalcTab(key)}
+                          className={`px-2.5 py-1.5 pl-2 text-left text-[11px] font-mono font-semibold rounded-lg border border-border transition-all flex items-center gap-1.5 ${
+                            activeElectricalCalcTab === key
+                              ? "bg-accent-tint text-accent"
+                              : "bg-surface-2 text-ink-muted hover:text-ink hover:bg-surface"
+                          }`}
+                          style={{ borderLeft: activeElectricalCalcTab === key ? "3px solid var(--accent)" : undefined }}
+                        >
+                          <Icon className="w-3 h-3 shrink-0" />
+                          {label}
+                        </button>
+                      ))}
                     </div>
                   </div>
 
-                  {/* RIGHT COLUMN: Live diagram preview, driven by real Load Schedule data */}
-                  <div className="w-1/2 flex flex-col min-h-0 p-5 bg-[#0a0a0c] overflow-hidden">
-                    <div className="flex items-center justify-between mb-4 border-b border-slate-850 pb-3 shrink-0">
-                      <div>
-                        <h2 className="text-xs font-bold font-mono text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-                          <Cpu className="w-3.5 h-3.5 text-amber-500" />
-                          Live Diagram Preview{sldPreviewLayout ? ` (${sldPreviewLayout.name})` : ""}
-                        </h2>
-                        <p className="text-[10px] text-slate-500 mt-1">
-                          Reflects the selected sheet's real Load Schedule panel/circuits — same tree used everywhere else.
+                  {/* CONTENT */}
+                  <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+                  {activeElectricalCalcTab === "inputs" ? (
+                    <div className="flex-1 min-h-0 overflow-y-auto p-5 font-mono flex gap-6">
+                      <div className="flex flex-col gap-6 flex-1 min-w-[420px]">
+                      <div className="w-full bg-surface-2/60 border border-border rounded-xl p-4 space-y-4 shrink-0">
+                        <div className="flex items-center justify-between border-b border-border pb-2">
+                          <h5 className="text-xs font-bold text-accent uppercase tracking-wider">
+                            Equipment Details
+                          </h5>
+                          <button
+                            type="button"
+                            onClick={handleResetElectricalInputs}
+                            title="Clear all Equipment Details (electrical inputs)"
+                            className="flex items-center gap-1.5 px-2.5 py-1 border rounded-lg text-[10px] font-mono transition-all bg-surface-2 border-border text-ink-muted hover:bg-danger-tint hover:border-danger/40 hover:text-danger"
+                          >
+                            <RefreshCcw className="w-3 h-3" />
+                            <span>Reset Inputs</span>
+                          </button>
+                        </div>
+                        {equipmentLayout && (
+                          <EquipmentTagList
+                            layout={equipmentLayout}
+                            layouts={layouts}
+                            selectedLayoutIndex={equipmentIdx}
+                            updateLayouts={updateLayouts}
+                            saveLispToDisk={saveLispToDisk}
+                          />
+                        )}
+                        <p className="text-[10px] text-ink-muted -mt-2 pt-2 border-t border-border">
+                          Charger current/count come from the EV Charger entries above. Voltage for OCPD comes from the Panel entry's Voltage setting above — no separate entry.
                         </p>
                       </div>
-                    </div>
+                      </div>
 
-                    <div className="flex-1 overflow-auto">
-                      {sldPreviewLayout ? (
-                        <SldDiagram
-                          layout={sldPreviewLayout}
-                          layouts={layouts}
-                          selectedLayoutIndex={sldPreviewIdx}
-                          updateLayouts={updateLayouts}
-                          saveLispToDisk={saveLispToDisk}
-                        />
-                      ) : (
-                        <div className="flex flex-col items-center justify-center text-slate-500 py-12 text-center bg-slate-950/20 border border-slate-850 rounded-lg h-full">
-                          <Cpu className="w-8 h-8 opacity-20 mb-2 text-sky-400" />
-                          <p className="italic text-xs font-mono text-slate-400">No E-03.x sheet with a Load Schedule panel yet.</p>
-                          <p className="text-[10px] text-slate-500 mt-1">Add a panel in any E-03.x sheet's Load Schedule tab and it'll appear here.</p>
-                        </div>
-                      )}
+                      <div className="w-[420px] shrink-0 bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 self-start sticky top-0">
+                        <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">
+                          Single-Line Preview
+                        </h5>
+                        <SldMiniPreview nodes={equipmentLayout?.sldEquipment?.nodes || []} />
+                      </div>
                     </div>
+                  ) : activeElectricalCalcTab === "ocpd" ? (
+                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                      {renderCalcSheetPicker(ocpdSheetName, setActiveOcpdCalcSheet)}
+                      <div className="flex-1 min-h-0 overflow-y-auto p-4">
+                        {ocpdLayout ? (
+                          <OcpdSizer
+                            layout={ocpdLayout}
+                            layouts={layouts}
+                            selectedLayoutIndex={ocpdIdx}
+                            updateLayouts={updateLayouts}
+                            saveLispToDisk={saveLispToDisk}
+                            projectInfo={projectInfo}
+                            updateProjectInfo={updateProjectInfo}
+                          />
+                        ) : emptySheetState("No E-03 / E-03.x sheet available.")}
+                      </div>
+                    </div>
+                  ) : activeElectricalCalcTab === "wiresize" ? (
+                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                      {renderCalcSheetPicker(wiresizeSheetName, setActiveWiresizeCalcSheet)}
+                      <div className="flex-1 min-h-0 overflow-y-auto p-4">
+                        {wiresizeLayout ? (
+                          <WireSizer
+                            layout={wiresizeLayout}
+                            layouts={layouts}
+                            selectedLayoutIndex={wiresizeIdx}
+                            updateLayouts={updateLayouts}
+                            saveLispToDisk={saveLispToDisk}
+                            codeStandard={projectInfo.codeStandard || "NEC"}
+                            necYear={projectInfo.necYear || 2023}
+                            maxAmbientTemp={projectInfo.maxAmbientTemp}
+                          />
+                        ) : emptySheetState("No E-03 / E-03.x sheet available.")}
+                      </div>
+                    </div>
+                  ) : activeElectricalCalcTab === "conduit" ? (
+                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                      {renderCalcSheetPicker(conduitSheetName, setActiveConduitCalcSheet)}
+                      <div className="flex-1 min-h-0 overflow-y-auto p-4">
+                        {conduitLayout ? (
+                          <ConduitSchedule
+                            layout={conduitLayout}
+                            layouts={layouts}
+                            selectedLayoutIndex={conduitIdx}
+                            updateLayouts={updateLayouts}
+                            saveLispToDisk={saveLispToDisk}
+                          />
+                        ) : emptySheetState("No E-03 / E-03.x sheet available.")}
+                      </div>
+                    </div>
+                  ) : activeElectricalCalcTab === "loadschedule" ? (
+                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                      {renderCalcSheetPicker(loadScheduleSheetName, setActiveLoadScheduleCalcSheet, loadScheduleSheetOptions)}
+                      <div className="flex-1 min-h-0 overflow-y-auto p-4">
+                        {loadScheduleLayout ? (
+                          <PanelLoadSchedule
+                            layout={loadScheduleLayout}
+                            layouts={layouts}
+                            selectedLayoutIndex={loadScheduleIdx}
+                            updateLayouts={updateLayouts}
+                            saveLispToDisk={saveLispToDisk}
+                            onNavigateToSheet={setActiveLoadScheduleCalcSheet}
+                          />
+                        ) : emptySheetState("No E-03.x sheet available.")}
+                      </div>
+                    </div>
+                  ) : activeElectricalCalcTab === "voltagedrop" ? (
+                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                      {renderCalcSheetPicker(voltageDropSheetName, setActiveVoltageDropCalcSheet)}
+                      <div className="flex-1 min-h-0 overflow-y-auto p-4">
+                        {voltageDropLayout ? (
+                          <VoltageDropSchedule
+                            layout={voltageDropLayout}
+                            layouts={layouts}
+                            selectedLayoutIndex={voltageDropIdx}
+                            updateLayouts={updateLayouts}
+                            saveLispToDisk={saveLispToDisk}
+                            onNavigateToSheet={setActiveVoltageDropCalcSheet}
+                          />
+                        ) : emptySheetState("No E-03.x sheet available.")}
+                      </div>
+                    </div>
+                  ) : null}
                   </div>
                 </div>
                   );
                 })() : activeWorkspaceTab === "lisp" ? (
-                <div className="flex flex-col flex-1 min-h-0 bg-[#0f0f11]">
+                <div className="flex flex-col flex-1 min-h-0 bg-surface-2">
+                  {/* LISP / JSON sub-tab toggle */}
+                  <div className="border-b border-border bg-surface-2/90 flex items-center gap-1.5 px-4 pt-2 shrink-0">
+                    <button
+                      onClick={() => setLispSubTab("lisp")}
+                      className={`px-3 py-1.5 text-[11px] font-semibold rounded-t-lg font-mono tracking-wider flex items-center gap-1.5 transition-all ${
+                        lispSubTab === "lisp"
+                          ? "bg-surface-2 text-accent border border-b-0 border-border"
+                          : "text-ink-muted hover:text-ink"
+                      }`}
+                    >
+                      <FileCode2 className="w-3.5 h-3.5" />
+                      LISP CODE
+                    </button>
+                    <button
+                      onClick={() => setLispSubTab("json")}
+                      className={`px-3 py-1.5 text-[11px] font-semibold rounded-t-lg font-mono tracking-wider flex items-center gap-1.5 transition-all ${
+                        lispSubTab === "json"
+                          ? "bg-surface-2 text-accent border border-b-0 border-border"
+                          : "text-ink-muted hover:text-ink"
+                      }`}
+                    >
+                      <FileCode2 className="w-3.5 h-3.5" />
+                      JSON CONFIG
+                    </button>
+                  </div>
+
+                  {lispSubTab === "json" ? (
+                    <div className="flex flex-1 min-h-0">
+                      {/* File list */}
+                      <div className="w-48 shrink-0 border-r border-border bg-surface-2/60 overflow-y-auto">
+                        {configFiles.map(f => (
+                          <button
+                            key={f}
+                            onClick={() => setActiveConfigFile(f)}
+                            className={`w-full text-left px-3 py-2 text-[11px] font-mono border-b border-border transition-all ${
+                              activeConfigFile === f
+                                ? "bg-ok-tint/40 text-ok"
+                                : "text-ink-muted hover:bg-surface-2 hover:text-ink"
+                            }`}
+                          >
+                            {f}
+                          </button>
+                        ))}
+                        {configFiles.length === 0 && (
+                          <div className="p-3 text-[10px] text-ink-muted font-mono">Loading config files…</div>
+                        )}
+                      </div>
+                      {/* Raw JSON editor */}
+                      <div className="flex flex-col flex-1 min-h-0">
+                        <div className="border-b border-border bg-surface-2/90 flex items-center justify-between px-4 py-2.5 shrink-0">
+                          <span className="text-[11px] font-mono font-semibold text-ink">{activeConfigFile || "—"}</span>
+                          <div className="flex gap-2 items-center">
+                            {configSaveStatus !== "idle" && (
+                              <span className={`px-2 py-0.5 text-[9px] rounded font-mono ${
+                                configSaveStatus === "saving" ? "bg-gold/10 text-gold border border-gold/20" :
+                                configSaveStatus === "saved" ? "bg-ok/10 text-ok border border-ok/20" :
+                                "bg-danger/10 text-danger border-danger/20"
+                              }`}>
+                                {configSaveStatus === "saving" ? "Saving..." : configSaveStatus === "saved" ? "Saved!" : "Failed"}
+                              </span>
+                            )}
+                            <button
+                              onClick={saveConfigFileToDisk}
+                              disabled={!activeConfigFile}
+                              className="flex items-center gap-1.5 px-3 py-1.5 bg-accent hover:bg-accent-bright text-white rounded-lg font-medium text-xs font-mono transition-all active:scale-95 disabled:opacity-40"
+                            >
+                              <Save className="w-3.5 h-3.5" />
+                              <span>Save to Disk</span>
+                            </button>
+                          </div>
+                        </div>
+                        {configFileError && (
+                          <div className="px-4 py-2 text-[11px] font-mono text-danger bg-danger-tint border-b border-danger/40">{configFileError}</div>
+                        )}
+                        <textarea
+                          value={configFileContent}
+                          onChange={e => setConfigFileContent(e.target.value)}
+                          spellCheck={false}
+                          className="flex-1 min-h-0 p-4 font-mono text-[11px] bg-page text-ink leading-relaxed resize-none focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                <div className="flex flex-col flex-1 min-h-0 bg-surface-2">
                   {/* Editor Header / File Static Header */}
-                  <div className="border-b border-slate-800 bg-slate-950/90 flex items-center justify-between px-4 py-2.5 shrink-0">
-                    <div className="flex gap-1.5 items-center text-[11px] font-mono font-semibold text-slate-350">
-                      <FileCode2 className="w-4 h-4 text-indigo-400" />
+                  <div className="border-b border-border bg-surface-2/90 flex items-center justify-between px-4 py-2.5 shrink-0">
+                    <div className="flex gap-1.5 items-center text-[11px] font-mono font-semibold text-ink">
+                      <FileCode2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                       <span>generate_sheets.lsp</span>
                     </div>
-                    
+
                     <div className="flex gap-2 items-center">
                       {saveStatus !== "idle" && (
                         <span className={`px-2 py-0.5 text-[9px] rounded font-mono ${
-                          saveStatus === "saving" ? "bg-amber-500/10 text-amber-400 border border-amber-500/20" :
-                          saveStatus === "saved" ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" :
-                          "bg-red-500/10 text-red-400 border-red-500/20"
+                          saveStatus === "saving" ? "bg-gold/10 text-gold border border-gold/20" :
+                          saveStatus === "saved" ? "bg-ok/10 text-ok border border-ok/20" :
+                          "bg-danger/10 text-danger border-danger/20"
                         }`}>
                           {saveStatus === "saving" ? "Saving..." :
                            saveStatus === "saved" ? "Saved!" :
@@ -3607,20 +4517,20 @@ export default function App() {
                       )}
                       <button
                         onClick={() => saveLispToDisk(layouts)}
-                        className="flex items-center gap-1.5 px-3 py-1 bg-slate-850 hover:bg-slate-800 text-slate-300 rounded border border-slate-700/35 font-medium text-xs font-mono transition-all active:scale-95"
+                        className="flex items-center gap-1.5 px-3 py-1.5 bg-accent hover:bg-accent-bright text-white rounded-lg font-medium text-xs font-mono transition-all active:scale-95"
                         title="Save changes directly to generate_sheets.lsp on disk"
                       >
-                        <Save className="w-3.5 h-3.5 text-emerald-400" />
+                        <Save className="w-3.5 h-3.5" />
                         <span>Save to Disk</span>
                       </button>
                       <button
                         onClick={handleCopyCode}
-                        className="flex items-center gap-1.5 px-3 py-1 bg-slate-800 hover:bg-slate-750 text-slate-300 rounded border border-slate-700/40 font-medium text-xs font-mono transition-all active:scale-95"
+                        className="flex items-center gap-1.5 px-3 py-1 bg-surface-2 hover:bg-surface-2 text-ink rounded border border-border/40 font-medium text-xs font-mono transition-all active:scale-95"
                       >
                         {copied ? (
                           <>
-                            <Check className="w-3.5 h-3.5 text-emerald-450" />
-                            <span className="text-emerald-450 font-bold">Copied!</span>
+                            <Check className="w-3.5 h-3.5 text-ok" />
+                            <span className="text-ok font-bold">Copied!</span>
                           </>
                         ) : (
                           <>
@@ -3629,15 +4539,23 @@ export default function App() {
                           </>
                         )}
                       </button>
+                      <button
+                        onClick={handleDownloadLisp}
+                        className="flex items-center gap-1.5 px-3 py-1 bg-surface-2 hover:bg-surface-2 text-ink rounded border border-border/40 font-medium text-xs font-mono transition-all active:scale-95"
+                        title="Download generate_sheets.lsp"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Download</span>
+                      </button>
                     </div>
                   </div>
 
                   {/* Code Editor Body */}
-                  <div ref={codeEditorRef} className="flex-1 p-4 font-mono text-[11px] overflow-y-auto bg-black text-slate-300 leading-relaxed scrollbar-thin scrollbar-thumb-slate-800 select-text selection:bg-slate-800 min-h-0">
+                  <div ref={codeEditorRef} className="flex-1 p-4 font-mono text-[11px] overflow-y-auto bg-page text-ink leading-relaxed scrollbar-thin scrollbar-thumb-border select-text selection:bg-surface-2 min-h-0">
                     <div className="space-y-1">
                       {activeCode.split("\n").map((line, idx) => (
-                        <div key={idx} className="flex hover:bg-slate-900/40 px-1 rounded">
-                          <span className="w-8 opacity-25 select-none shrink-0 text-right pr-3 text-[10px] border-r border-slate-900 mr-3">{idx + 1}</span>
+                        <div key={idx} className="flex hover:bg-surface-2/40 px-1 rounded">
+                          <span className="w-8 opacity-25 select-none shrink-0 text-right pr-3 text-[10px] border-r border-border mr-3">{idx + 1}</span>
                           <span className="whitespace-pre">{line}</span>
                         </div>
                       ))}
@@ -3645,28 +4563,30 @@ export default function App() {
                   </div>
 
                   {/* Helpful Command Instructions Block */}
-                  <div className="p-3.5 bg-[#111114] border-t border-slate-800 text-[11px] text-slate-400 shrink-0">
+                  <div className="p-3.5 bg-surface border-t border-border text-[11px] text-ink-muted shrink-0">
                     <div>
-                      <p className="font-semibold text-slate-300 mb-1">To load this layout manager directly in BricsCAD:</p>
+                      <p className="font-semibold text-ink mb-1">To load this layout manager directly in BricsCAD:</p>
                       <ol className="list-decimal list-inside pl-1 space-y-1">
                         <li>Make sure the sheet sequence is correct in the panel.</li>
-                        <li>Click <span className="text-emerald-400 font-semibold">Save to Disk</span> (writes to generate_sheets.lsp).</li>
-                        <li>In BricsCAD, type <code className="text-indigo-400 font-mono">RL</code> to reload the file.</li>
-                        <li>Type <code className="text-indigo-400 font-mono">MAIN</code> to execute the drawings layout preparation.</li>
+                        <li>Click <span className="text-ok font-semibold">Save to Disk</span> (writes to generate_sheets.lsp).</li>
+                        <li>In BricsCAD, type <code className="text-indigo-600 dark:text-indigo-400 font-mono">RL</code> to reload the file.</li>
+                        <li>Type <code className="text-indigo-600 dark:text-indigo-400 font-mono">MAIN</code> to execute the drawings layout preparation.</li>
                       </ol>
                     </div>
                   </div>
                 </div>
+                  )}
+                </div>
               ) : activeWorkspaceTab === "settings" ? (
-                <div className="flex flex-col flex-1 min-h-0 bg-[#0f0f12] overflow-y-auto">
+                <div className="flex flex-col flex-1 min-h-0 bg-surface-2 overflow-y-auto">
                   {/* SETTINGS SUB-NAVIGATION BAR */}
-                  <div className="flex items-center gap-2 p-3 bg-slate-950/90 border-b border-slate-800 shrink-0">
+                  <div className="flex items-center gap-2 p-3 bg-surface-2/90 border-b border-border shrink-0">
                     <button
                       type="button"
                       onClick={() => setActiveSettingsSubTab("users")}
                       className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeSettingsSubTab === "users"
-                        ? "bg-purple-600 text-white shadow-sm shadow-purple-600/30"
-                        : "bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800"
+                        ? "bg-accent text-white shadow-sm shadow-accent/30"
+                        : "bg-surface-2 text-ink-muted hover:text-ink border border-border"
                       }`}
                     >
                       <Users className="w-3.5 h-3.5" />
@@ -3676,8 +4596,8 @@ export default function App() {
                       type="button"
                       onClick={() => setActiveSettingsSubTab("permissions")}
                       className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeSettingsSubTab === "permissions"
-                        ? "bg-purple-600 text-white shadow-sm shadow-purple-600/30"
-                        : "bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800"
+                        ? "bg-accent text-white shadow-sm shadow-accent/30"
+                        : "bg-surface-2 text-ink-muted hover:text-ink border border-border"
                       }`}
                     >
                       <Key className="w-3.5 h-3.5" />
@@ -3690,11 +4610,11 @@ export default function App() {
                     <div className="p-6 space-y-6">
                       <div className="flex items-center justify-between">
                         <div>
-                          <h3 className="text-sm font-mono font-bold text-slate-200 uppercase flex items-center gap-2">
-                            <UserPlus className="w-4 h-4 text-purple-400" />
+                          <h3 className="text-sm font-mono font-bold text-ink uppercase flex items-center gap-2">
+                            <UserPlus className="w-4 h-4 text-purple-600 dark:text-purple-400" />
                             User Access Directory
                           </h3>
-                          <p className="text-[11px] text-slate-500 font-sans">Configure authorized team members and user roles.</p>
+                          <p className="text-[11px] text-ink-muted font-sans">Configure authorized team members and user roles.</p>
                         </div>
                       </div>
 
@@ -3715,24 +4635,23 @@ export default function App() {
                           localStorage.setItem("bricscad_user_entries", JSON.stringify(updated));
                           setNewUsername("");
                         }}
-                        className="bg-slate-900/60 p-4 rounded-xl border border-slate-800 flex gap-3 items-end"
+                        className="bg-surface-2/60 p-4 rounded-xl border border-border flex gap-3 items-end"
                       >
                         <div className="flex-1">
-                          <label className="block text-[10px] font-mono text-slate-400 uppercase mb-1">User Email / Username</label>
+                          <label className="block text-[10px] font-mono text-ink-muted uppercase mb-1">User Email / Username</label>
                           <input
                             type="text"
                             value={newUsername}
                             onChange={(e) => setNewUsername(e.target.value)}
-                            placeholder="e.g. designer@company.com"
-                            className="w-full bg-slate-950 border border-slate-800 px-3 py-2 rounded-lg text-slate-100 font-mono text-xs focus:border-purple-500 focus:outline-none"
+                            className="w-full bg-surface-2 border border-border px-3 py-2 rounded-lg text-ink font-mono text-xs focus:border-purple-500 focus:outline-none"
                           />
                         </div>
                         <div className="w-40">
-                          <label className="block text-[10px] font-mono text-slate-400 uppercase mb-1">Assigned Role</label>
+                          <label className="block text-[10px] font-mono text-ink-muted uppercase mb-1">Assigned Role</label>
                           <select
                             value={newUserRole}
                             onChange={(e) => setNewUserRole(e.target.value as any)}
-                            className="w-full bg-slate-950 border border-slate-800 px-3 py-2 rounded-lg text-slate-100 font-mono text-xs focus:border-purple-500 focus:outline-none"
+                            className="w-full bg-surface-2 border border-border px-3 py-2 rounded-lg text-ink font-mono text-xs focus:border-purple-500 focus:outline-none"
                           >
                             <option value="CAD Designer">CAD Designer</option>
                             <option value="Engineer">Engineer</option>
@@ -3750,10 +4669,10 @@ export default function App() {
                       </form>
 
                       {/* User List Table */}
-                      <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950/40">
+                      <div className="border border-border rounded-xl overflow-hidden bg-surface-2/40">
                         <table className="w-full text-left font-mono text-xs">
                           <thead>
-                            <tr className="bg-slate-900 border-b border-slate-800 text-[10px] text-slate-500 uppercase font-bold">
+                            <tr className="bg-surface-2 border-b border-border text-[10px] text-ink-muted uppercase font-bold">
                               <th className="py-2.5 px-4">User</th>
                               <th className="py-2.5 px-4">Role</th>
                               <th className="py-2.5 px-4">Status</th>
@@ -3762,11 +4681,11 @@ export default function App() {
                           </thead>
                           <tbody>
                             {userList.map((user) => (
-                              <tr key={user.id} className="border-b border-slate-900/60 hover:bg-slate-900/40">
-                                <td className="py-2.5 px-4 text-slate-200">{user.username}</td>
-                                <td className="py-2.5 px-4 text-purple-400 font-bold">{user.role}</td>
+                              <tr key={user.id} className="border-b border-border/60 hover:bg-surface-2/40">
+                                <td className="py-2.5 px-4 text-ink">{user.username}</td>
+                                <td className="py-2.5 px-4 text-purple-600 dark:text-purple-400 font-bold">{user.role}</td>
                                 <td className="py-2.5 px-4">
-                                  <span className="px-2 py-0.5 text-[9px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded">
+                                  <span className="px-2 py-0.5 text-[9px] bg-ok/10 text-ok border border-ok/20 rounded">
                                     {user.status}
                                   </span>
                                 </td>
@@ -3777,7 +4696,7 @@ export default function App() {
                                       setUserList(updated);
                                       localStorage.setItem("bricscad_user_entries", JSON.stringify(updated));
                                     }}
-                                    className="p-1 text-slate-500 hover:text-red-400 rounded"
+                                    className="p-1 text-ink-muted hover:text-danger rounded"
                                     title="Remove User"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
@@ -3792,22 +4711,22 @@ export default function App() {
                   ) : (
                     /* SUB-SECTION 3: ROLE PERMISSIONS */
                     <div className="p-6 space-y-4">
-                      <h3 className="text-sm font-mono font-bold text-slate-200 uppercase flex items-center gap-2">
-                        <Key className="w-4 h-4 text-purple-400" />
+                      <h3 className="text-sm font-mono font-bold text-ink uppercase flex items-center gap-2">
+                        <Key className="w-4 h-4 text-purple-600 dark:text-purple-400" />
                         Role-Based Access Matrix
                       </h3>
-                      <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950/40 p-4 font-mono text-xs space-y-3">
-                        <div className="flex justify-between items-center py-2 border-b border-slate-900">
-                          <span className="text-slate-300">Admin Role</span>
-                          <span className="text-emerald-400">Full Template Manager & Settings Control</span>
+                      <div className="border border-border rounded-xl overflow-hidden bg-surface-2/40 p-4 font-mono text-xs space-y-3">
+                        <div className="flex justify-between items-center py-2 border-b border-border">
+                          <span className="text-ink">Admin Role</span>
+                          <span className="text-ok">Full Template Manager & Settings Control</span>
                         </div>
-                        <div className="flex justify-between items-center py-2 border-b border-slate-900">
-                          <span className="text-slate-300">CAD Designer Role</span>
-                          <span className="text-sky-400">Standard User Interface & Sheet Generator</span>
+                        <div className="flex justify-between items-center py-2 border-b border-border">
+                          <span className="text-ink">CAD Designer Role</span>
+                          <span className="text-accent">Standard User Interface & Sheet Generator</span>
                         </div>
                         <div className="flex justify-between items-center py-2">
-                          <span className="text-slate-300">Viewer Role</span>
-                          <span className="text-slate-500">Read-Only Layout Preview</span>
+                          <span className="text-ink">Viewer Role</span>
+                          <span className="text-ink-muted">Read-Only Layout Preview</span>
                         </div>
                       </div>
                     </div>
@@ -3824,90 +4743,88 @@ export default function App() {
       {/* Create Custom CAD Table Modal Dialog */}
       {isCreateTableModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-[#111219] border border-slate-700/80 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden font-mono text-xs">
-            <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-900/60">
-              <div className="flex items-center gap-2 text-emerald-400 font-bold">
+          <div className="bg-surface-2 border border-border/80 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden font-mono text-xs">
+            <div className="flex items-center justify-between p-4 border-b border-border bg-surface-2/60">
+              <div className="flex items-center gap-2 text-ok font-bold">
                 <Table className="w-5 h-5" />
                 <span className="text-sm">Create Custom CAD Table</span>
               </div>
-              <button onClick={() => setIsCreateTableModalOpen(false)} className="text-slate-400 hover:text-white p-1">
+              <button onClick={() => setIsCreateTableModalOpen(false)} className="text-ink-muted hover:text-white p-1">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <div className="p-5 space-y-4">
               <div>
-                <label className="block text-[10px] text-slate-400 uppercase mb-1">Table Title</label>
+                <label className="block text-[10px] text-ink-muted uppercase mb-1">Table Title</label>
                 <input
                   type="text"
                   value={newTableName}
                   onChange={(e) => setNewTableName(e.target.value)}
-                  placeholder="e.g. PANEL SCHEDULE A, CONDUIT SCHEDULE"
-                  className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500 px-3 py-2 rounded text-slate-200"
+                  className="w-full bg-surface-2 border border-border focus:border-ok px-3 py-2 rounded text-ink"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[10px] text-slate-400 uppercase mb-1">X Coordinate (in)</label>
+                  <label className="block text-[10px] text-ink-muted uppercase mb-1">X Coordinate (in)</label>
                   <input
                     type="number"
                     step="0.1"
                     value={newTableX}
                     onChange={(e) => setNewTableX(parseFloat(e.target.value) || 0)}
-                    className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500 px-3 py-2 rounded text-slate-200"
+                    className="w-full bg-surface-2 border border-border focus:border-ok px-3 py-2 rounded text-ink"
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] text-slate-400 uppercase mb-1">Y Coordinate (in)</label>
+                  <label className="block text-[10px] text-ink-muted uppercase mb-1">Y Coordinate (in)</label>
                   <input
                     type="number"
                     step="0.1"
                     value={newTableY}
                     onChange={(e) => setNewTableY(parseFloat(e.target.value) || 0)}
-                    className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500 px-3 py-2 rounded text-slate-200"
+                    className="w-full bg-surface-2 border border-border focus:border-ok px-3 py-2 rounded text-ink"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[10px] text-slate-400 uppercase mb-1">Number of Rows</label>
+                  <label className="block text-[10px] text-ink-muted uppercase mb-1">Number of Rows</label>
                   <input
                     type="number"
                     value={newTableRows}
                     onChange={(e) => setNewTableRows(parseInt(e.target.value) || 2)}
-                    className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500 px-3 py-2 rounded text-slate-200"
+                    className="w-full bg-surface-2 border border-border focus:border-ok px-3 py-2 rounded text-ink"
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] text-slate-400 uppercase mb-1">Number of Columns</label>
+                  <label className="block text-[10px] text-ink-muted uppercase mb-1">Number of Columns</label>
                   <input
                     type="number"
                     value={newTableCols}
                     onChange={(e) => setNewTableCols(parseInt(e.target.value) || 1)}
-                    className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500 px-3 py-2 rounded text-slate-200"
+                    className="w-full bg-surface-2 border border-border focus:border-ok px-3 py-2 rounded text-ink"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-[10px] text-slate-400 uppercase mb-1">Headers (Comma-separated)</label>
+                <label className="block text-[10px] text-ink-muted uppercase mb-1">Headers (Comma-separated)</label>
                 <input
                   type="text"
                   value={newTableHeaders}
                   onChange={(e) => setNewTableHeaders(e.target.value)}
-                  placeholder="e.g. CKT NO, DESCRIPTION, RATING"
-                  className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-500 px-3 py-2 rounded text-slate-200"
+                  className="w-full bg-surface-2 border border-border focus:border-ok px-3 py-2 rounded text-ink"
                 />
               </div>
             </div>
 
-            <div className="p-4 border-t border-slate-800 bg-slate-950 flex justify-end gap-2">
+            <div className="p-4 border-t border-border bg-surface-2 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setIsCreateTableModalOpen(false)}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded font-semibold text-xs"
+                className="px-4 py-2 bg-surface-2 hover:bg-surface-2 text-ink rounded font-semibold text-xs"
               >
                 Cancel
               </button>
@@ -3942,7 +4859,7 @@ export default function App() {
                   }
                   setIsCreateTableModalOpen(false);
                 }}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded font-semibold text-xs flex items-center gap-1.5 shadow-md shadow-emerald-600/20"
+                className="px-4 py-2 bg-ok hover:bg-ok text-white rounded font-semibold text-xs flex items-center gap-1.5 shadow-md "
               >
                 <Plus className="w-4 h-4" />
                 Create Table in CAD
@@ -3961,7 +4878,7 @@ export default function App() {
             onContextMenu={(e) => { e.preventDefault(); setBlockContextMenu(null); }}
           />
           <div
-            className="fixed z-50 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl py-1 min-w-[120px] font-mono"
+            className="fixed z-50 bg-surface-2 border border-border rounded-lg shadow-2xl py-1 min-w-[120px] font-mono"
             style={{ top: blockContextMenu.y, left: blockContextMenu.x }}
           >
             <button
@@ -3970,7 +4887,7 @@ export default function App() {
                 setEditingBlockKey(blockContextMenu.key);
                 setBlockContextMenu(null);
               }}
-              className="w-full text-left px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 flex items-center gap-2"
+              className="w-full text-left px-3 py-1.5 text-xs text-ink hover:bg-surface-2 flex items-center gap-2"
             >
               <Pencil className="w-3.5 h-3.5" />
               Edit

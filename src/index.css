@@ -1,4 +1,94 @@
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
 @import "tailwindcss";
+
+/* Lets tab-identity colors (which intentionally stay raw Tailwind hues, not CSS-var tokens) use
+   dark: to pick a different shade per mode, keyed off the same body.mode-light/mode-dark class
+   the token system already uses — instead of a second, conflicting dark-mode mechanism. */
+@custom-variant dark (&:where(body.mode-dark, body.mode-dark *));
+
+:root {
+  --font-display: 'Fraunces', serif;
+  --font-body: 'Inter', sans-serif;
+  --font-mono-face: 'JetBrains Mono', monospace;
+}
+
+/* ---------- DEFAULT (light, neutral) ---------- */
+body.mode-light {
+  --bg: #eeeeec;
+  --surface: #ffffff;
+  --surface-2: #e4e4e0;
+  --border: #d3d3ce;
+  --text: #131311;
+  --text-muted: #6b685f;
+  --accent: #7a1f2b;
+  --accent-bright: #9c2b3a;
+  --accent-tint: #f6e4e2;
+  --gold: #8a611f;
+  --gold-tint: #f7ecd8;
+  --ok: #2f6b4f;
+  --ok-tint: #e6f2ec;
+  --danger: #b3261e;
+  --danger-tint: #fbe4e2;
+}
+
+/* ---------- DARK ---------- */
+body.mode-dark {
+  --bg: #121212;
+  --surface: #1a1a1a;
+  --surface-2: #212121;
+  --border: #2e2e2e;
+  --text: #efefec;
+  --text-muted: #8e8b85;
+  --accent: #c5384a;
+  --accent-bright: #e14b5f;
+  --accent-tint: #2c1518;
+  --gold: #d3af6f;
+  --gold-tint: #2b2313;
+  --ok: #5fbf8f;
+  --ok-tint: #17281f;
+  --danger: #e5534b;
+  --danger-tint: #3a1f1c;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-body);
+  transition: background .2s ease, color .2s ease;
+}
+
+/* Without this, native form controls (select dropdown popups, scrollbars) ignore our custom
+   dark-mode colors and fall back to the browser's default white/light rendering — pale text
+   (styled for a dark background) on a white popup reads as nearly invisible. color-scheme tells
+   the browser which palette to use for its own native chrome, independent of our CSS. */
+body.mode-light {
+  color-scheme: light;
+}
+body.mode-dark {
+  color-scheme: dark;
+}
+
+@theme {
+  --font-display: 'Fraunces', serif;
+  --font-sans: 'Inter', sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+
+  --color-page: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-border: var(--border);
+  --color-ink: var(--text);
+  --color-ink-muted: var(--text-muted);
+  --color-accent: var(--accent);
+  --color-accent-bright: var(--accent-bright);
+  --color-accent-tint: var(--accent-tint);
+  --color-gold: var(--gold);
+  --color-gold-tint: var(--gold-tint);
+  --color-ok: var(--ok);
+  --color-ok-tint: var(--ok-tint);
+  --color-danger: var(--danger);
+  --color-danger-tint: var(--danger-tint);
+}
 
 /* Hide native number input spin buttons app-wide — add custom +/- controls later if needed */
 input[type="number"]::-webkit-inner-spin-button,

@@ -1,0 +1,31 @@
+{
+  "_readme": "Static shell text/dimensions baked into structural defuns in lispGenerator.ts (title blocks, sheet catalog). Not per-project content — edit here to change them everywhere without touching lispGenerator.ts.",
+  "rightTitleBlockTitle": "PROJECT & PLAN DETAILS",
+  "rightTitleBlockHeader": "SHEET TITLE & INFO",
+  "sheetCatalogTitle": "SHEET CATALOG",
+  "sheetCatalogHeaders": ["SHEET#", "DESCRIPTION"],
+  "sheetCatalogRowHeight": 0.35,
+  "sheetCatalogColWidths": [1.25, 4.25],
+  "locationMapTitle": "LOCATION MAP",
+  "vicinityMapTitle": "VICINITY MAP",
+  "g01TableDefaults": { "width": 9.5, "height": 0.7, "header": "DETAILS" },
+  "g01TableMetadata": {
+    "LOCATION MAP": { "width": 19.1875, "height": 0.875, "header": "LOCATION MAP AREA" },
+    "GENERAL NOTES": { "width": 9.59375, "height": 0.875, "header": "GENERAL NOTES AND CODES" },
+    "ENGINEERING SCOPE OF WORK": { "width": 9.59375, "height": 0.875, "header": "ENGINEERING SCOPE DETAIL" },
+    "LOCATION INFORMATION": { "width": 7.0625, "height": 0.875, "header": "LOCATION INFO" },
+    "APPLICABLE CODES AND COMPLIANCE": { "width": 7.0625, "height": 0.875, "header": "APPLICABLE CODES" },
+    "PROJECT SCOPE OF WORK": { "width": 7.0625, "height": 0.7, "header": "PROJECT SCOPE" },
+    "VICINITY MAP": { "width": 7.0625, "height": 0.875, "header": "VICINITY MAP DETAILS" }
+  },
+  "sld": {
+    "meterLetter": "M",
+    "chargerLetter": "EV"
+  },
+  "defaultRevisionDescription": "EVCS PERMIT PLAN",
+  "asceByBuildingCodeYear": [
+    { "minYear": 2022, "value": "ASCE/SEI 7-22" },
+    { "minYear": 2016, "value": "ASCE/SEI 7-16" },
+    { "minYear": 0, "value": "ASCE/SEI 7-10" }
+  ]
+}

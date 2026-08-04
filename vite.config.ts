@@ -17,8 +17,23 @@ export default defineConfig(() => {
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {
-        // Exclude all LISP files from watcher - saving generate_sheets.lsp should NOT trigger page reload
-        ignored: ['**/generate_sheets.lsp', '**/on_doc_load.lsp', '**/*.lsp'],
+        // Every generated/output artifact the app writes (LISP output, BricsCAD's own run
+        // report, uploaded block images, notes library, crash dumps) — editing any web form
+        // field triggers a save that touches one of these, and without this list Vite's watcher
+        // sees the change and does a FULL PAGE RELOAD, dropping input focus on every keystroke.
+        ignored: [
+          '**/generate_sheets.lsp',
+          '**/on_doc_load.lsp',
+          '**/*.lsp',
+          '**/verification_report.txt',
+          '**/crash_report.txt',
+          '**/*.dmp',
+          '**/*.bak',
+          '**/*.dwl',
+          '**/*.dwl2',
+          '**/images/**',
+          '**/src/config/notes.json',
+        ],
       },
     },
   };

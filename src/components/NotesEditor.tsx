@@ -104,18 +104,18 @@ export default function NotesEditor({ textContent, onUpdateContent, disabled, co
   return (
     <div className={`font-mono ${compact ? "space-y-2 pt-0.5" : "space-y-3 pt-1"}`}>
       {/* Header Banner showing bold NOTE: vs NOTES: */}
-      <div className={`flex flex-wrap items-center justify-between bg-slate-950 rounded-xl border border-slate-800 gap-2 ${compact ? "px-2.5 py-1.5" : "px-3.5 py-2.5"}`}>
+      <div className={`flex flex-wrap items-center justify-between bg-surface-2 rounded-xl border border-border gap-2 ${compact ? "px-2.5 py-1.5" : "px-3.5 py-2.5"}`}>
         <div className="flex items-center gap-2">
           <span
             className={`font-extrabold uppercase tracking-wider underline decoration-2 ${compact ? "text-xs" : "text-sm"} ${
-              activeCount > 0 ? "text-emerald-400 decoration-emerald-500/50" : "text-slate-500 decoration-slate-700"
+              activeCount > 0 ? "text-ok decoration-emerald-500/50" : "text-ink-muted decoration-slate-700"
             }`}
             style={{ fontFamily: "Verdana, sans-serif" }}
           >
             {headerText}
           </span>
           {!compact && (
-            <span className="text-[10px] text-slate-400 bg-slate-900 border border-slate-800 px-2 py-0.5 rounded font-mono">
+            <span className="text-[10px] text-ink-muted bg-surface-2 border border-border px-2 py-0.5 rounded font-mono">
               {activeCount} of {items.length} Selected to Populate in LISP
             </span>
           )}
@@ -127,16 +127,16 @@ export default function NotesEditor({ textContent, onUpdateContent, disabled, co
             type="button"
             disabled={disabled}
             onClick={() => handleSelectAll(true)}
-            className="text-[9px] text-emerald-400 hover:text-emerald-300 hover:bg-slate-900 px-1.5 py-0.5 rounded font-mono font-semibold transition-all"
+            className="text-[9px] text-ok hover:text-ok hover:bg-surface-2 px-1.5 py-0.5 rounded font-mono font-semibold transition-all"
           >
             All
           </button>
-          <span className="text-slate-700">|</span>
+          <span className="text-ink-muted">|</span>
           <button
             type="button"
             disabled={disabled}
             onClick={() => handleSelectAll(false)}
-            className="text-[9px] text-slate-400 hover:text-slate-200 hover:bg-slate-900 px-1.5 py-0.5 rounded font-mono font-semibold transition-all"
+            className="text-[9px] text-ink-muted hover:text-ink hover:bg-surface-2 px-1.5 py-0.5 rounded font-mono font-semibold transition-all"
           >
             None
           </button>
@@ -150,7 +150,7 @@ export default function NotesEditor({ textContent, onUpdateContent, disabled, co
                 handleAddLine(e.target.value, true);
               }
             }}
-            className={`bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-300 px-2 rounded-lg focus:outline-none focus:border-emerald-500 font-mono cursor-pointer ${compact ? "text-[10px] py-0.5 max-w-[110px]" : "text-xs py-1"}`}
+            className={`bg-surface-2 border border-border hover:border-border text-ink px-2 rounded-lg focus:outline-none focus:border-ok font-mono cursor-pointer ${compact ? "text-[10px] py-0.5 max-w-[110px]" : "text-xs py-1"}`}
           >
             <option value="">+ Add Predefined ({filteredPredefined.length})...</option>
             {filteredPredefined.map((note, idx) => (
@@ -164,13 +164,12 @@ export default function NotesEditor({ textContent, onUpdateContent, disabled, co
 
       {/* SEARCH BAR INPUT */}
       <div className="relative flex items-center">
-        <Search className={`text-emerald-400 absolute pointer-events-none ${compact ? "w-3.5 h-3.5 left-2.5" : "w-4 h-4 left-3"}`} />
+        <Search className={`text-ok absolute pointer-events-none ${compact ? "w-3.5 h-3.5 left-2.5" : "w-4 h-4 left-3"}`} />
         <input
           type="text"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder={compact ? "Search notes..." : "Search note points by keyword (e.g. CEC 625, 75°C, breaker, conduit, load)..."}
-          className={`w-full bg-slate-950 border border-slate-800 focus:border-emerald-500/70 text-slate-100 font-mono focus:outline-none transition-all placeholder-slate-500 shadow-inner ${
+          className={`w-full bg-surface-2 border border-border focus:border-ok/70 text-ink font-mono focus:outline-none transition-all placeholder-ink-muted shadow-inner ${
             compact ? "text-[11px] pl-8 pr-7 py-1.5 rounded-lg" : "text-xs pl-9 pr-8 py-2.5 rounded-xl"
           }`}
         />
@@ -178,7 +177,7 @@ export default function NotesEditor({ textContent, onUpdateContent, disabled, co
           <button
             type="button"
             onClick={() => setSearchQuery("")}
-            className="absolute right-2.5 text-slate-500 hover:text-slate-200 p-0.5 rounded transition-all"
+            className="absolute right-2.5 text-ink-muted hover:text-ink p-0.5 rounded transition-all"
             title="Clear search filter"
           >
             <X className="w-3.5 h-3.5" />
@@ -188,14 +187,14 @@ export default function NotesEditor({ textContent, onUpdateContent, disabled, co
 
       {/* Search Filter Status Badge */}
       {searchQuery.trim() && (
-        <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 bg-slate-900/60 px-3 py-1.5 rounded-lg border border-slate-800">
+        <div className="flex items-center justify-between text-[11px] font-mono text-ink-muted bg-surface-2/60 px-3 py-1.5 rounded-lg border border-border">
           <span>
-            Showing <strong className="text-emerald-400">{filteredItems.length}</strong> of {items.length} notes matching &quot;{searchQuery}&quot;
+            Showing <strong className="text-ok">{filteredItems.length}</strong> of {items.length} notes matching &quot;{searchQuery}&quot;
           </span>
           <button
             type="button"
             onClick={() => handleAddLine(searchQuery.toUpperCase(), true)}
-            className="text-xs text-emerald-400 hover:text-emerald-300 font-bold underline"
+            className="text-xs text-ok hover:text-ok font-bold underline"
           >
             + Add &quot;{searchQuery}&quot; as New Note
           </button>
@@ -220,8 +219,8 @@ export default function NotesEditor({ textContent, onUpdateContent, disabled, co
               key={originalIdx}
               className={`flex items-start rounded-xl border transition-all ${compact ? "gap-1.5 p-1.5" : "gap-2.5 p-2"} ${
                 item.enabled
-                  ? "bg-slate-900/60 border-slate-800 hover:border-slate-750"
-                  : "bg-slate-950/40 border-slate-900 opacity-55"
+                  ? "bg-surface-2/60 border-border hover:border-border"
+                  : "bg-surface-2/40 border-border opacity-55"
               } ${searchQuery.trim() ? "ring-1 ring-emerald-500/20" : ""}`}
             >
               {/* Checkbox Toggle */}
@@ -230,7 +229,7 @@ export default function NotesEditor({ textContent, onUpdateContent, disabled, co
                 disabled={disabled}
                 onClick={() => handleToggleItem(originalIdx)}
                 className={`pt-1 shrink-0 transition-all ${
-                  item.enabled ? "text-emerald-400 hover:text-emerald-300" : "text-slate-600 hover:text-slate-400"
+                  item.enabled ? "text-ok hover:text-ok" : "text-ink-muted hover:text-ink-muted"
                 }`}
                 title={item.enabled ? "Included in LISP output (Click to exclude)" : "Excluded from LISP output (Click to include)"}
               >
@@ -240,7 +239,7 @@ export default function NotesEditor({ textContent, onUpdateContent, disabled, co
               {/* Number Badge */}
               {!compact && (
                 <span className={`text-xs font-bold shrink-0 w-5 text-right font-mono select-none pt-1 ${
-                  item.enabled ? "text-emerald-400" : "text-slate-600"
+                  item.enabled ? "text-ok" : "text-ink-muted"
                 }`}>
                   {numberLabel}
                 </span>
@@ -253,16 +252,15 @@ export default function NotesEditor({ textContent, onUpdateContent, disabled, co
                   value={item.text}
                   disabled={disabled}
                   onChange={(e) => handleUpdateText(originalIdx, e.target.value)}
-                  placeholder="Type note description..."
-                  className={`w-full bg-slate-950 border focus:border-emerald-500 font-mono focus:outline-none transition-all resize-y ${
+                  className={`w-full bg-surface-2 border focus:border-ok font-mono focus:outline-none transition-all resize-y ${
                     compact ? "text-[11px] p-1.5 rounded-lg min-h-[28px]" : "text-xs p-2.5 rounded-xl min-h-[48px]"
                   } ${
-                    item.enabled ? "border-slate-800 text-slate-100" : "border-slate-900 text-slate-500 line-through"
+                    item.enabled ? "border-border text-ink" : "border-border text-ink-muted line-through"
                   }`}
                 />
                 {!compact && (
                   <div className="flex items-center justify-between text-[9px] font-mono px-1">
-                    <span className={item.enabled ? "text-emerald-400/80 font-semibold" : "text-slate-600"}>
+                    <span className={item.enabled ? "text-ok/80 font-semibold" : "text-ink-muted"}>
                       {item.enabled ? "✓ Included in LISP output" : "✗ Excluded from LISP output"}
                     </span>
                   </div>
@@ -274,7 +272,7 @@ export default function NotesEditor({ textContent, onUpdateContent, disabled, co
                 type="button"
                 disabled={disabled}
                 onClick={() => handleRemoveLine(originalIdx)}
-                className={`text-slate-500 hover:text-red-400 hover:bg-slate-850 rounded-lg transition-all shrink-0 ${compact ? "p-1 mt-0" : "p-2 mt-0.5"}`}
+                className={`text-ink-muted hover:text-danger hover:bg-surface-2 rounded-lg transition-all shrink-0 ${compact ? "p-1 mt-0" : "p-2 mt-0.5"}`}
                 title="Delete Note Point"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -284,12 +282,12 @@ export default function NotesEditor({ textContent, onUpdateContent, disabled, co
         })}
 
         {filteredItems.length === 0 && (
-          <div className={`text-center text-slate-400 italic border border-dashed border-slate-800 rounded-xl space-y-2 ${compact ? "p-3 text-[11px]" : "p-6 text-xs"}`}>
+          <div className={`text-center text-ink-muted italic border border-dashed border-border rounded-xl space-y-2 ${compact ? "p-3 text-[11px]" : "p-6 text-xs"}`}>
             <div>No notes match search query &quot;{searchQuery}&quot;.</div>
             <button
               type="button"
               onClick={() => handleAddLine(searchQuery.toUpperCase(), true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-950 hover:bg-emerald-900 border border-emerald-800/60 text-emerald-300 rounded-lg font-mono font-bold transition-all text-xs"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-ok-tint hover:bg-ok/15 border border-ok/60 text-ok rounded-lg font-mono font-bold transition-all text-xs"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Add &quot;{searchQuery}&quot; as New Note</span>
@@ -303,7 +301,7 @@ export default function NotesEditor({ textContent, onUpdateContent, disabled, co
         type="button"
         disabled={disabled}
         onClick={() => handleAddLine("", true)}
-        className={`flex items-center gap-1.5 bg-emerald-950 hover:bg-emerald-900 border border-emerald-800/60 text-emerald-300 rounded-xl font-mono font-bold transition-all ${
+        className={`flex items-center gap-1.5 bg-ok-tint hover:bg-ok/15 border border-ok/60 text-ok rounded-xl font-mono font-bold transition-all ${
           compact ? "px-2.5 py-1 text-[11px]" : "px-3 py-1.5 text-xs"
         }`}
       >

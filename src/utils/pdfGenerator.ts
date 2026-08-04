@@ -1,7 +1,6 @@
 import { PDFDocument, PDFFont, PDFPage, StandardFonts, rgb } from 'pdf-lib';
 import { getActiveNotesLines } from '../components/NotesEditor';
-import { LayoutConfig, ProjectInfo, buildLoadScheduleRows, buildVoltageDropTableRows, buildRightTitleBlockRows, DEFAULT_G02_COLUMNS } from './lispGenerator';
-import { buildSldTree, layoutSldTree, SldPositionedNode } from './sldTopology';
+import { LayoutConfig, ProjectInfo, buildLoadScheduleRows, buildVoltageDropTableRows, DEFAULT_G02_COLUMNS, getLoadSchedulePanels, getAllLoadSchedulePanels, loadScheduleBlockName } from './lispGenerator';
 
 // AutoCAD paper space is inches, Y-up, origin bottom-left — same convention as PDF points,
 // so coordinates map directly: pt = inches * 72. Sheet is ARCH D (36" x 24") to match the
@@ -16,15 +15,12 @@ const TITLE_BLOCK_Y = 23.625;
 const TITLE_BLOCK_W = 3.5;
 const TITLE_BLOCK_H = 23.375;
 
-// Same SLD placement convention as generateSldDiagramLisp in lispGenerator.ts — keeps the
-// PDF preview's diagram position/scale consistent with what actually lands on the DWG sheet.
-const SLD_ORIGIN_X = 1.25;
-const SLD_ORIGIN_Y = 21.5;
-const SLD_UNIT = 0.5; // in/layout-unit — compresses the 6.5/1.75 layout spacing to fit a legible box
-
 const BORDER_COLOR = rgb(0.15, 0.15, 0.15);
 const TEXT_COLOR = rgb(0.05, 0.05, 0.05);
-const SLD_LINE_COLOR = rgb(0.1, 0.4, 0.5);
+
+// Shared reserved height for BOTH logo slots in the Template Block (Client Logo up top, Company
+// Logo inside Company Information) — same size either way, matching TemplateBlockPreview.tsx.
+const TB_LOGO_HEIGHT_IN = 1.5;
 
 // G-01 table placement/labels — mirrors TABLE_METADATA_MAP in lispGenerator.ts so the PDF
 // preview's box sizes match what's actually drawn on the DWG sheet.
@@ -54,32 +50,54 @@ function stripMText(text: string): string {
     .trim();
 }
 
+/**
+ * Word-wraps one paragraph to fit maxWidthIn — same manual-wrap approach tbWrapLines uses for the
+ * Template Block. drawText's own `maxWidth` option silently wraps internally too, but gives no way
+ * to know how many visual lines it produced, so any caller advancing a cursor by a fixed lineHeight
+ * per logical line ends up with uneven spacing (short lines under-advance, wrapped long lines
+ * overlap the next one). Wrapping manually here means every advance is for one real visual line.
+ */
+function wrapLineToWidth(font: PDFFont, text: string, size: number, maxWidthIn: number): string[] {
+  const maxWidthPt = maxWidthIn * IN_TO_PT;
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [''];
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    const test = current ? `${current} ${word}` : word;
+    if (current && font.widthOfTextAtSize(test, size) > maxWidthPt) {
+      lines.push(current);
+      current = word;
+    } else {
+      current = test;
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
 function drawMultilineText(
   page: PDFPage,
   font: PDFFont,
   xIn: number,
   yTopIn: number,
   text: string,
-  fontSize = 8,
+  fontSize = 16,
   maxWidthIn?: number
 ) {
   const lineHeight = fontSize * 1.35;
   let cursorY = yTopIn * IN_TO_PT - lineHeight;
-  const lines = text.split('\n');
-  for (const line of lines) {
-    if (line.trim() === '') {
-      cursorY -= lineHeight * 0.6;
-      continue;
+  const paragraphs = text.split('\n');
+  for (const paragraph of paragraphs) {
+    const visualLines = paragraph.trim() === ''
+      ? ['']
+      : (maxWidthIn ? wrapLineToWidth(font, paragraph, fontSize, maxWidthIn - 8 / IN_TO_PT) : [paragraph]);
+    for (const line of visualLines) {
+      if (line !== '') {
+        page.drawText(line, { x: xIn * IN_TO_PT + 4, y: cursorY, size: fontSize, font, color: TEXT_COLOR });
+      }
+      cursorY -= lineHeight;
     }
-    page.drawText(line, {
-      x: xIn * IN_TO_PT + 4,
-      y: cursorY,
-      size: fontSize,
-      font,
-      color: TEXT_COLOR,
-      maxWidth: maxWidthIn ? maxWidthIn * IN_TO_PT - 8 : undefined
-    });
-    cursorY -= lineHeight;
   }
   return cursorY / IN_TO_PT;
 }
@@ -98,26 +116,222 @@ function drawBox(page: PDFPage, xIn: number, yTopIn: number, wIn: number, hIn: n
 function drawSectionTitle(page: PDFPage, fontBold: PDFFont, xIn: number, yTopIn: number, title: string) {
   page.drawText(title, {
     x: xIn * IN_TO_PT + 4,
-    y: (yTopIn - 0.22) * IN_TO_PT,
-    size: 7.5,
+    y: (yTopIn - 0.4) * IN_TO_PT,
+    size: 20,
     font: fontBold,
     color: TEXT_COLOR
   });
 }
 
-function drawTitleBlock(page: PDFPage, font: PDFFont, fontBold: PDFFont, projectInfo: ProjectInfo, layout: LayoutConfig) {
-  drawBox(page, TITLE_BLOCK_X, TITLE_BLOCK_Y, TITLE_BLOCK_W, TITLE_BLOCK_H);
-  drawSectionTitle(page, fontBold, TITLE_BLOCK_X, TITLE_BLOCK_Y, 'PROJECT & PLAN DETAILS');
+// Same 6-category order the web Template Block preview uses (TemplateBlockPreview.tsx /
+// App.tsx's TEMPLATE_BLOCK_CATEGORIES) — kept as a local literal here since that catalog itself
+// lives in App.tsx, not something pdfGenerator.ts otherwise depends on.
+const TEMPLATE_CATEGORY_KEYS = ['logo', 'system', 'projectinfo', 'revhistory', 'companyinfo', 'sheetinfo'] as const;
+function resolveTemplateBlockOrder(info: ProjectInfo): string[] {
+  const stored = info.templateBlockOrder || [];
+  return [
+    ...stored.filter(k => (TEMPLATE_CATEGORY_KEYS as readonly string[]).includes(k)),
+    ...TEMPLATE_CATEGORY_KEYS.filter(k => !stored.includes(k))
+  ];
+}
 
-  // Same rows the DWG's Right Side Title Block table gets, via buildRightTitleBlockRows —
-  // single source of truth shared with the AutoLISP generator.
-  const rows = buildRightTitleBlockRows(layout, projectInfo);
-  let cursorY = TITLE_BLOCK_Y - 0.5;
-  for (const line of rows) {
-    cursorY = drawMultilineText(page, font, TITLE_BLOCK_X + 0.05, cursorY, line, 6.5, TITLE_BLOCK_W - 0.15);
-    cursorY -= 0.1;
-    if (cursorY < TITLE_BLOCK_Y - TITLE_BLOCK_H + 0.3) break;
+const TB_PAD_X = 0.06;
+
+/** Word-wraps text to fit maxWidthIn at the given font/size — pdf-lib doesn't auto-wrap. */
+function tbWrapLines(font: PDFFont, text: string, size: number, maxWidthIn: number): string[] {
+  const maxWidthPt = maxWidthIn * IN_TO_PT;
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [''];
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    const test = current ? `${current} ${word}` : word;
+    if (current && font.widthOfTextAtSize(test, size) > maxWidthPt) {
+      lines.push(current);
+      current = word;
+    } else {
+      current = test;
+    }
   }
+  if (current) lines.push(current);
+  return lines;
+}
+
+/** One bordered row of the Template Block — each string in `content` is its own paragraph, word-wrapped independently. Returns the new cursorY (bottom edge of the row just drawn). */
+function tbDrawRow(
+  page: PDFPage, font: PDFFont, fontBold: PDFFont,
+  xIn: number, yTopIn: number, wIn: number,
+  content: string[],
+  opts: { bold?: boolean; center?: boolean; size?: number; minHIn?: number } = {}
+): number {
+  const size = opts.size ?? 15;
+  const f = opts.bold ? fontBold : font;
+  const lineHeightIn = (size * 1.28) / IN_TO_PT;
+  const wrapped = content.flatMap(line => line === '' ? [''] : tbWrapLines(f, line, size, wIn - TB_PAD_X * 2));
+  const hIn = Math.max(opts.minHIn ?? 0.42, wrapped.length * lineHeightIn + 0.08);
+  drawBox(page, xIn, yTopIn, wIn, hIn);
+  let cursorY = yTopIn - lineHeightIn - 0.05;
+  for (const line of wrapped) {
+    const textWidthIn = f.widthOfTextAtSize(line, size) / IN_TO_PT;
+    const xPos = opts.center ? xIn + (wIn - textWidthIn) / 2 : xIn + TB_PAD_X;
+    page.drawText(line, { x: xPos * IN_TO_PT, y: cursorY * IN_TO_PT, size, font: f, color: TEXT_COLOR });
+    cursorY -= lineHeightIn;
+  }
+  return yTopIn - hIn;
+}
+
+/** Same height math as tbDrawRow, without drawing — used to pre-measure a bottom-anchored section. */
+function tbMeasureRowHeight(f: PDFFont, wIn: number, content: string[], size: number, minHIn: number): number {
+  const lineHeightIn = (size * 1.28) / IN_TO_PT;
+  const wrapped = content.flatMap(line => line === '' ? [''] : tbWrapLines(f, line, size, wIn - TB_PAD_X * 2));
+  return Math.max(minHIn, wrapped.length * lineHeightIn + 0.08);
+}
+
+/** Two-column split row, e.g. "SCALE: AS NOTED" | "REV:A". */
+function tbDrawSplitRow(page: PDFPage, font: PDFFont, xIn: number, yTopIn: number, wIn: number, left: string, right: string, size = 15): number {
+  const hIn = 0.42;
+  const halfW = wIn / 2;
+  drawBox(page, xIn, yTopIn, halfW, hIn);
+  drawBox(page, xIn + halfW, yTopIn, halfW, hIn);
+  const ty = yTopIn - hIn * 0.68;
+  page.drawText(left, { x: (xIn + TB_PAD_X) * IN_TO_PT, y: ty * IN_TO_PT, size, font, color: TEXT_COLOR, maxWidth: (halfW - TB_PAD_X * 2) * IN_TO_PT });
+  page.drawText(right, { x: (xIn + halfW + TB_PAD_X) * IN_TO_PT, y: ty * IN_TO_PT, size, font, color: TEXT_COLOR, maxWidth: (halfW - TB_PAD_X * 2) * IN_TO_PT });
+  return yTopIn - hIn;
+}
+
+/** One REV | DATE | DESCRIPTION row of the Revision History table. */
+function tbDrawRevRow(page: PDFPage, font: PDFFont, fontBold: PDFFont, xIn: number, yTopIn: number, wIn: number, rev: string, date: string, description: string, header = false): number {
+  const hIn = 0.42;
+  const revW = 0.55;
+  const dateW = 1.0;
+  const descW = wIn - revW - dateW;
+  const f = header ? fontBold : font;
+  const size = header ? 14 : 13;
+  drawBox(page, xIn, yTopIn, revW, hIn);
+  drawBox(page, xIn + revW, yTopIn, dateW, hIn);
+  drawBox(page, xIn + revW + dateW, yTopIn, descW, hIn);
+  const ty = yTopIn - hIn * 0.68;
+  const centerText = (text: string, colX: number, colW: number) => {
+    const tw = f.widthOfTextAtSize(text, size) / IN_TO_PT;
+    page.drawText(text, { x: (colX + (colW - tw) / 2) * IN_TO_PT, y: ty * IN_TO_PT, size, font: f, color: TEXT_COLOR });
+  };
+  centerText(rev, xIn, revW);
+  centerText(date, xIn + revW, dateW);
+  if (header) {
+    centerText(description, xIn + revW + dateW, descW);
+  } else {
+    page.drawText(description, { x: (xIn + revW + dateW + TB_PAD_X) * IN_TO_PT, y: ty * IN_TO_PT, size, font, color: TEXT_COLOR, maxWidth: (descW - TB_PAD_X * 2) * IN_TO_PT });
+  }
+  return yTopIn - hIn;
+}
+
+const REV_HISTORY_MIN_ROWS = 7;
+
+/**
+ * Draws the Template Block exactly as the web preview (TemplateBlockPreview.tsx) shows it — one
+ * bordered section per category, stacked in projectInfo.templateBlockOrder, so the PDF ("publish
+ * to see the output" when BricsCAD isn't available) always matches what's on screen. Logo/Company
+ * Logo only draw when an actual image was uploaded — never a placeholder.
+ */
+async function drawTitleBlock(pdfDoc: PDFDocument, page: PDFPage, font: PDFFont, fontBold: PDFFont, projectInfo: ProjectInfo, layout: LayoutConfig) {
+  const xIn = TITLE_BLOCK_X;
+  const wIn = TITLE_BLOCK_W;
+  drawBox(page, xIn, TITLE_BLOCK_Y, wIn, TITLE_BLOCK_H);
+
+  let cursorY = TITLE_BLOCK_Y;
+  for (const key of resolveTemplateBlockOrder(projectInfo)) {
+    if (cursorY < TITLE_BLOCK_Y - TITLE_BLOCK_H + 0.2) break;
+
+    if (key === 'logo') {
+      const hIn = TB_LOGO_HEIGHT_IN;
+      drawBox(page, xIn, cursorY, wIn, hIn);
+      if (projectInfo.clientLogoImage) {
+        const img = await embedDataUriImage(pdfDoc, projectInfo.clientLogoImage);
+        if (img) {
+          const scale = Math.min((wIn - 0.2) * IN_TO_PT / img.width, (hIn - 0.2) * IN_TO_PT / img.height, 1);
+          const drawW = img.width * scale;
+          const drawH = img.height * scale;
+          page.drawImage(img, {
+            x: xIn * IN_TO_PT + (wIn * IN_TO_PT - drawW) / 2,
+            y: (cursorY - hIn) * IN_TO_PT + (hIn * IN_TO_PT - drawH) / 2,
+            width: drawW,
+            height: drawH
+          });
+        }
+      }
+      cursorY -= hIn;
+    } else if (key === 'system') {
+      cursorY = tbDrawRow(page, font, fontBold, xIn, cursorY, wIn, ['SYSTEM INFORMATION'], { bold: true, center: true, size: 17 });
+      cursorY = tbDrawRow(page, font, fontBold, xIn, cursorY, wIn, [(projectInfo.evcsMfgModel || '-').toUpperCase()], { bold: true });
+      // "EV CHARGING STATIONS" is its own plain (non-bold) line below the charger model, not part
+      // of the same bold paragraph.
+      cursorY = tbDrawRow(page, font, fontBold, xIn, cursorY, wIn, ['EV CHARGING STATIONS']);
+      cursorY = tbDrawRow(page, font, fontBold, xIn, cursorY, wIn, [
+        `WIND SPEED: ${projectInfo.windSpeed || '-'}`,
+        `SNOW LOAD: ${projectInfo.snowLoad || '-'}`,
+        `EXPOSURE CAT: ${projectInfo.windExposureCat || '-'}`
+      ]);
+      cursorY = tbDrawRow(page, font, fontBold, xIn, cursorY, wIn, [`AHJ:${projectInfo.permittingAuthority || '-'}`]);
+      cursorY = tbDrawRow(page, font, fontBold, xIn, cursorY, wIn, [`UTILITY:${projectInfo.utility || '-'}`]);
+      cursorY = tbDrawSplitRow(page, font, xIn, cursorY, wIn, `MIN. TEMP.: ${projectInfo.minAmbientTemp ?? '-'}°C`, `MAX. TEMP.: ${projectInfo.maxAmbientTemp ?? '-'}°C`);
+      // Reserved blank gap between System Information and Project Info — no title, no content.
+      drawBox(page, xIn, cursorY, wIn, 0.4);
+      cursorY -= 0.4;
+    } else if (key === 'projectinfo') {
+      const cityStateZip = [projectInfo.city, [projectInfo.state, projectInfo.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+      const fullAddress = [projectInfo.address, cityStateZip].filter(Boolean).join(', ');
+      cursorY = tbDrawRow(page, font, fontBold, xIn, cursorY, wIn, [`EVCS PROJECT:${projectInfo.projectNum || '-'}`]);
+      cursorY = tbDrawRow(page, font, fontBold, xIn, cursorY, wIn, [(projectInfo.projectName || '-').toUpperCase()], { bold: true, size: 17 });
+      cursorY = tbDrawRow(page, font, fontBold, xIn, cursorY, wIn, [(fullAddress || '-').toUpperCase()], { bold: true });
+      cursorY = tbDrawRow(page, font, fontBold, xIn, cursorY, wIn, [projectInfo.siteCoordinates || '-'], { bold: true });
+    } else if (key === 'revhistory') {
+      cursorY = tbDrawRow(page, font, fontBold, xIn, cursorY, wIn, ['REVISION HISTORY'], { bold: true, center: true });
+      cursorY = tbDrawRevRow(page, font, fontBold, xIn, cursorY, wIn, 'REV', 'DATE', 'DESCRIPTION', true);
+      const revRows = projectInfo.revisionHistory || [];
+      for (const r of revRows) {
+        cursorY = tbDrawRevRow(page, font, fontBold, xIn, cursorY, wIn, r.rev || '', r.date || '', r.description || '');
+      }
+      for (let i = 0; i < Math.max(0, REV_HISTORY_MIN_ROWS - revRows.length); i++) {
+        cursorY = tbDrawRevRow(page, font, fontBold, xIn, cursorY, wIn, '', '', '');
+      }
+    } else if (key === 'companyinfo') {
+      if (projectInfo.companyLogoImage) {
+        const hIn = TB_LOGO_HEIGHT_IN;
+        drawBox(page, xIn, cursorY, wIn, hIn);
+        const img = await embedDataUriImage(pdfDoc, projectInfo.companyLogoImage);
+        if (img) {
+          const scale = Math.min((wIn - 0.2) * IN_TO_PT / img.width, (hIn - 0.2) * IN_TO_PT / img.height, 1);
+          const drawW = img.width * scale;
+          const drawH = img.height * scale;
+          page.drawImage(img, {
+            x: xIn * IN_TO_PT + (wIn * IN_TO_PT - drawW) / 2,
+            y: (cursorY - hIn) * IN_TO_PT + (hIn * IN_TO_PT - drawH) / 2,
+            width: drawW,
+            height: drawH
+          });
+        }
+        cursorY -= hIn;
+      }
+      cursorY = tbDrawRow(page, font, fontBold, xIn, cursorY, wIn, (projectInfo.companyInfoText || '').split('\n'), { bold: true, center: true, size: 17 });
+    }
+    // 'sheetinfo' is drawn separately below, anchored to the true bottom of the block — it
+    // belongs flush against the sheet's bottom edge regardless of how much (or little) content
+    // the sections above it take up, not just wherever the top-down stack happens to end.
+  }
+
+  // Sheet Info, bottom-anchored — measure its total height first, then draw downward from that
+  // computed top edge so its last row's bottom exactly touches the block's real bottom edge.
+  const latestRev = projectInfo.revisionHistory && projectInfo.revisionHistory.length > 0 ? projectInfo.revisionHistory[projectInfo.revisionHistory.length - 1] : undefined;
+  const revLabel = projectInfo.revType || latestRev?.rev || '-';
+  const names = [projectInfo.designerName, projectInfo.reviewerName].filter(Boolean).join('/') || '-';
+  const titleH = tbMeasureRowHeight(fontBold, wIn, [layout.title || 'SHEET TITLE'], 11.9, 0.32);
+  const designedByH = tbMeasureRowHeight(font, wIn, ['DESIGNED BY/CHECKED BY:', names], 10.9, 0.32);
+  const sheetInfoTotalH = titleH + designedByH + 0.32 + 0.32;
+  let sheetInfoY = (TITLE_BLOCK_Y - TITLE_BLOCK_H) + sheetInfoTotalH;
+  sheetInfoY = tbDrawRow(page, font, fontBold, xIn, sheetInfoY, wIn, [layout.title || 'SHEET TITLE'], { bold: true, center: true, size: 16 });
+  sheetInfoY = tbDrawRow(page, font, fontBold, xIn, sheetInfoY, wIn, ['DESIGNED BY/CHECKED BY:', names]);
+  sheetInfoY = tbDrawSplitRow(page, font, xIn, sheetInfoY, wIn, `SCALE: ${layout.scale || '-'}`, `REV:${revLabel}`);
+  tbDrawSplitRow(page, font, xIn, sheetInfoY, wIn, `DATE: ${new Date().toLocaleDateString()}`, layout.name || '-');
 }
 
 /** Draws a table with an optional bold header row followed by data rows. */
@@ -126,8 +340,8 @@ function drawTable(page: PDFPage, font: PDFFont, fontBold: PDFFont, xIn: number,
   if (rows.length === 0 && (!headers || headers.length === 0)) return;
 
   const colCount = Math.max(headers?.length || 0, ...rows.map(r => r.length), 1);
-  const colWidthIn = 1.7;
-  const rowHeightIn = 0.3;
+  const colWidthIn = 2.8;
+  const rowHeightIn = 0.5;
 
   let rowIdx = 0;
   if (headers && headers.length > 0) {
@@ -138,7 +352,7 @@ function drawTable(page: PDFPage, font: PDFFont, fontBold: PDFFont, xIn: number,
       page.drawText(h, {
         x: cellXIn * IN_TO_PT + 3,
         y: (rowTopIn - rowHeightIn * 0.65) * IN_TO_PT,
-        size: 5.5,
+        size: 15,
         font: fontBold,
         color: TEXT_COLOR,
         maxWidth: colWidthIn * IN_TO_PT - 6
@@ -157,7 +371,7 @@ function drawTable(page: PDFPage, font: PDFFont, fontBold: PDFFont, xIn: number,
         page.drawText(cell, {
           x: cellXIn * IN_TO_PT + 3,
           y: (rowTopIn - rowHeightIn * 0.65) * IN_TO_PT,
-          size: 6,
+          size: 14.5,
           font,
           color: TEXT_COLOR,
           maxWidth: colWidthIn * IN_TO_PT - 6
@@ -167,15 +381,35 @@ function drawTable(page: PDFPage, font: PDFFont, fontBold: PDFFont, xIn: number,
   });
 }
 
+// Real bordered table — title row spanning both columns, a SHEET #/DESCRIPTION header row, then
+// one bordered row per sheet — matching the reference exactly (previously this was plain
+// unbordered text, which is what made the columns look unaligned).
 function drawSheetCatalog(page: PDFPage, font: PDFFont, fontBold: PDFFont, xIn: number, yTopIn: number, allLayouts: LayoutConfig[]) {
-  drawSectionTitle(page, fontBold, xIn, yTopIn, 'SHEET CATALOG');
-  const rowHeightIn = 0.28;
-  let cursorY = yTopIn - 0.3;
-  allLayouts.forEach(l => {
-    page.drawText(l.name, { x: xIn * IN_TO_PT + 4, y: cursorY * IN_TO_PT, size: 6.5, font: fontBold, color: TEXT_COLOR, maxWidth: 1.3 * IN_TO_PT });
-    page.drawText(l.title, { x: (xIn + 1.4) * IN_TO_PT, y: cursorY * IN_TO_PT, size: 6.5, font, color: TEXT_COLOR, maxWidth: 4.0 * IN_TO_PT });
-    cursorY -= rowHeightIn;
-  });
+  const wIn = 5.5; // matches this block's registered width in coordinates.json / BLOCK_COORDINATE_MAPS
+  const col1W = 1.1; // SHEET #
+  const col2W = wIn - col1W; // DESCRIPTION
+  const titleHIn = 0.55;
+  const rowHIn = 0.5;
+  const size = 15;
+
+  let cursorY = yTopIn;
+  drawBox(page, xIn, cursorY, wIn, titleHIn);
+  const titleText = 'SHEET CATALOG';
+  const titleW = fontBold.widthOfTextAtSize(titleText, 20) / IN_TO_PT;
+  page.drawText(titleText, { x: (xIn + (wIn - titleW) / 2) * IN_TO_PT, y: (cursorY - titleHIn * 0.7) * IN_TO_PT, size: 20, font: fontBold, color: TEXT_COLOR });
+  cursorY -= titleHIn;
+
+  const drawRow = (col1: string, col2: string, bold: boolean) => {
+    drawBox(page, xIn, cursorY, col1W, rowHIn);
+    drawBox(page, xIn + col1W, cursorY, col2W, rowHIn);
+    const ty = cursorY - rowHIn * 0.7;
+    page.drawText(col1, { x: (xIn + TB_PAD_X) * IN_TO_PT, y: ty * IN_TO_PT, size, font: bold ? fontBold : font, color: TEXT_COLOR, maxWidth: (col1W - TB_PAD_X * 2) * IN_TO_PT });
+    page.drawText(col2, { x: (xIn + col1W + TB_PAD_X) * IN_TO_PT, y: ty * IN_TO_PT, size, font: bold ? fontBold : font, color: TEXT_COLOR, maxWidth: (col2W - TB_PAD_X * 2) * IN_TO_PT });
+    cursorY -= rowHIn;
+  };
+
+  drawRow('SHEET #', 'DESCRIPTION', true);
+  allLayouts.forEach(l => drawRow(l.name, l.title, false));
 }
 
 const APPLICABLE_CODES_NEC = (info: ProjectInfo): string[] => [
@@ -194,6 +428,8 @@ const APPLICABLE_CODES_CEC = (info: ProjectInfo): string[] => [
 ];
 
 function drawLocationInfoTable(page: PDFPage, font: PDFFont, fontBold: PDFFont, xIn: number, yTopIn: number, info: ProjectInfo) {
+  const meta = G01_TABLE_META['LOCATION INFORMATION'] || { width: 7.0625, height: 4.5 };
+  drawBox(page, xIn, yTopIn, meta.width, meta.height);
   drawSectionTitle(page, fontBold, xIn, yTopIn, 'LOCATION INFORMATION');
   const rows: [string, string][] = [
     ['SITE COORDINATES', info.siteCoordinates || '-'],
@@ -205,12 +441,10 @@ function drawLocationInfoTable(page: PDFPage, font: PDFFont, fontBold: PDFFont, 
     ['PERMITTING AUTHORITY', info.permittingAuthority || '-'],
     ['UTILITY', info.utility || '-']
   ];
-  let cursorY = yTopIn - 0.3;
+  let cursorY = yTopIn - 0.55;
   rows.forEach(([label, value]) => {
-    page.drawText(label, { x: xIn * IN_TO_PT + 4, y: cursorY * IN_TO_PT, size: 5.5, font: fontBold, color: TEXT_COLOR });
-    cursorY -= 0.16;
-    page.drawText(value, { x: xIn * IN_TO_PT + 4, y: cursorY * IN_TO_PT, size: 6.5, font, color: TEXT_COLOR, maxWidth: 6.8 * IN_TO_PT });
-    cursorY -= 0.28;
+    page.drawText(`${label}: ${value}`, { x: xIn * IN_TO_PT + 4, y: cursorY * IN_TO_PT, size: 15, font, color: TEXT_COLOR, maxWidth: (meta.width - 0.2) * IN_TO_PT });
+    cursorY -= 0.42;
   });
 }
 
@@ -225,57 +459,6 @@ async function embedDataUriImage(pdfDoc: PDFDocument, dataUri: string) {
   } catch {
     return null;
   }
-}
-
-/** Recursively draws the SLD tree — same node/edge shape SldDiagram.tsx renders in the browser. */
-function drawSldNode(page: PDFPage, font: PDFFont, fontBold: PDFFont, node: SldPositionedNode) {
-  const cx = SLD_ORIGIN_X + node.x * SLD_UNIT;
-  const cy = SLD_ORIGIN_Y - node.y * SLD_UNIT;
-
-  node.children.forEach(child => {
-    const chx = SLD_ORIGIN_X + child.x * SLD_UNIT;
-    const chy = SLD_ORIGIN_Y - child.y * SLD_UNIT;
-    const midX = (cx + chx) / 2;
-    page.drawLine({ start: { x: cx * IN_TO_PT, y: cy * IN_TO_PT }, end: { x: midX * IN_TO_PT, y: cy * IN_TO_PT }, thickness: 1, color: SLD_LINE_COLOR });
-    page.drawLine({ start: { x: midX * IN_TO_PT, y: cy * IN_TO_PT }, end: { x: midX * IN_TO_PT, y: chy * IN_TO_PT }, thickness: 1, color: SLD_LINE_COLOR });
-    page.drawLine({ start: { x: midX * IN_TO_PT, y: chy * IN_TO_PT }, end: { x: chx * IN_TO_PT, y: chy * IN_TO_PT }, thickness: 1, color: SLD_LINE_COLOR });
-    drawSldNode(page, font, fontBold, child);
-  });
-
-  const symbolR = 0.12;
-  if (node.kind === 'panel') {
-    page.drawRectangle({ x: (cx - symbolR) * IN_TO_PT, y: (cy - symbolR) * IN_TO_PT, width: symbolR * 2 * IN_TO_PT, height: symbolR * 2 * IN_TO_PT, borderColor: SLD_LINE_COLOR, borderWidth: 1 });
-  } else if (node.kind === 'upstreamRef') {
-    page.drawRectangle({ x: (cx - symbolR * 1.6) * IN_TO_PT, y: (cy - symbolR) * IN_TO_PT, width: symbolR * 3.2 * IN_TO_PT, height: symbolR * 2 * IN_TO_PT, borderColor: rgb(0.6, 0.4, 0.05), borderWidth: 1 });
-  } else {
-    page.drawCircle({ x: cx * IN_TO_PT, y: cy * IN_TO_PT, size: symbolR * IN_TO_PT, borderColor: SLD_LINE_COLOR, borderWidth: 1 });
-  }
-
-  page.drawText(node.label, {
-    x: (cx - 0.4) * IN_TO_PT,
-    y: (cy + symbolR + 0.05) * IN_TO_PT,
-    size: 4.5,
-    font: fontBold,
-    color: TEXT_COLOR,
-    maxWidth: 0.8 * IN_TO_PT
-  });
-  if (node.sublabel) {
-    page.drawText(node.sublabel, {
-      x: (cx - 0.4) * IN_TO_PT,
-      y: (cy - symbolR - 0.12) * IN_TO_PT,
-      size: 4,
-      font,
-      color: TEXT_COLOR,
-      maxWidth: 0.8 * IN_TO_PT
-    });
-  }
-}
-
-function drawSldDiagram(page: PDFPage, font: PDFFont, fontBold: PDFFont, layout: LayoutConfig, allLayouts: LayoutConfig[]) {
-  const { root } = buildSldTree(layout, allLayouts);
-  if (!root) return;
-  const { root: positioned } = layoutSldTree(root);
-  drawSldNode(page, font, fontBold, positioned);
 }
 
 /**
@@ -304,9 +487,34 @@ async function drawLayoutPage(pdfDoc: PDFDocument, page: PDFPage, font: PDFFont,
     if (b.visible === false) continue;
     const name = b.name.toUpperCase();
 
-    if (name.includes('RIGHT SIDE TITLE BLOCK') || name.includes('RIGHT TITLE BLOCK')) {
-      drawTitleBlock(page, font, fontBold, projectInfo, layout);
+    if (name.includes('TEMPLATE BLOCK') || name.includes('RIGHT TITLE BLOCK')) {
+      await drawTitleBlock(pdfDoc, page, font, fontBold, projectInfo, layout);
       titleBlockDrawn = true;
+      continue;
+    }
+
+    // G-01's own headline block (left side) — project name / fixed subtitle / address, the
+    // biggest text on the sheet. Distinct from the TEMPLATE BLOCK handled above.
+    if (name.includes('TITLE BLOCK') && !name.includes('RIGHT SIDE') && !name.includes('RIGHT TITLE')) {
+      const wBlock = 19.1875, hBlock = 2.5;
+      drawBox(page, b.x, b.y, wBlock, hBlock);
+      const [l1, l2, l3] = (b.textContent || '').split('\n');
+      let ty = b.y - 0.55;
+      if (l1) { page.drawText(l1, { x: b.x * IN_TO_PT + 8, y: ty * IN_TO_PT, size: 26, font: fontBold, color: TEXT_COLOR, maxWidth: (wBlock - 0.3) * IN_TO_PT }); ty -= 0.55; }
+      if (l2) { page.drawText(l2, { x: b.x * IN_TO_PT + 8, y: ty * IN_TO_PT, size: 34, font: fontBold, color: TEXT_COLOR, maxWidth: (wBlock - 0.3) * IN_TO_PT }); ty -= 0.6; }
+      if (l3) { page.drawText(l3, { x: b.x * IN_TO_PT + 8, y: ty * IN_TO_PT, size: 16, font, color: TEXT_COLOR, maxWidth: (wBlock - 0.3) * IN_TO_PT }); }
+      continue;
+    }
+
+    // G-01's own summary General Notes / Engineering Scope of Work boxes (distinct from G-02's
+    // full notes) — registered in G01_TABLE_META but previously had no border/title drawn at all.
+    if (layout.name === 'G-01' && (name === 'GENERAL NOTES' || name === 'ENGINEERING SCOPE OF WORK')) {
+      const meta = G01_TABLE_META[name];
+      drawBox(page, b.x, b.y, meta.width, meta.height);
+      drawSectionTitle(page, fontBold, b.x, b.y, name);
+      if (b.textContent && b.textContent.trim() !== '') {
+        drawMultilineText(page, font, b.x, b.y - 0.55, stripMText(b.textContent), 15, meta.width);
+      }
       continue;
     }
 
@@ -321,17 +529,21 @@ async function drawLayoutPage(pdfDoc: PDFDocument, page: PDFPage, font: PDFFont,
     }
 
     if (layout.name === 'G-01' && name === 'APPLICABLE CODES AND COMPLIANCE') {
+      const meta = G01_TABLE_META['APPLICABLE CODES AND COMPLIANCE'];
+      drawBox(page, b.x, b.y, meta.width, meta.height);
       drawSectionTitle(page, fontBold, b.x, b.y, 'APPLICABLE CODES AND COMPLIANCE');
       const lines = isCec ? APPLICABLE_CODES_CEC(projectInfo) : APPLICABLE_CODES_NEC(projectInfo);
-      drawMultilineText(page, font, b.x, b.y - 0.35, lines.join('\n'), 6.5, G01_TABLE_META['APPLICABLE CODES AND COMPLIANCE'].width);
+      drawMultilineText(page, font, b.x, b.y - 0.45, lines.join('\n'), 10.9, meta.width);
       continue;
     }
 
     if (layout.name === 'G-01' && name === 'PROJECT SCOPE OF WORK') {
+      const meta = G01_TABLE_META['PROJECT SCOPE OF WORK'] || { width: 7.0625, height: 5.625 };
+      drawBox(page, b.x, b.y, meta.width, meta.height);
       drawSectionTitle(page, fontBold, b.x, b.y, 'PROJECT SCOPE OF WORK');
       const items = projectInfo.projectScope || [];
       if (items.length > 0) {
-        drawTable(page, font, fontBold, b.x, b.y - 0.32, ['SCOPE', 'DETAILS'], items.map(i => [i.scope, i.details]));
+        drawTable(page, font, fontBold, b.x, b.y - 0.42, ['SCOPE', 'DETAILS'], items.map(i => [i.scope, i.details]));
       }
       continue;
     }
@@ -359,8 +571,8 @@ async function drawLayoutPage(pdfDoc: PDFDocument, page: PDFPage, font: PDFFont,
       if (b.leaderText) {
         page.drawText(b.leaderText.toUpperCase(), {
           x: b.x * IN_TO_PT + 4,
-          y: (b.y - meta.height + 0.15) * IN_TO_PT,
-          size: 6,
+          y: (b.y - meta.height + 0.25) * IN_TO_PT,
+          size: 15,
           font: fontBold,
           color: TEXT_COLOR,
           maxWidth: (meta.width - 0.2) * IN_TO_PT
@@ -381,7 +593,7 @@ async function drawLayoutPage(pdfDoc: PDFDocument, page: PDFPage, font: PDFFont,
         const text = (isCec ? section.textContentCec : section.textContentNec) || '';
         if (text.trim() !== '') {
           drawSectionTitle(page, fontBold, b.x, b.y, bTitle);
-          drawMultilineText(page, font, b.x, b.y - 0.3, text.toUpperCase(), 6.5, 9.2);
+          drawMultilineText(page, font, b.x, b.y - 0.45, text.toUpperCase(), 10.9, 9.2);
         }
       }
       continue;
@@ -392,9 +604,14 @@ async function drawLayoutPage(pdfDoc: PDFDocument, page: PDFPage, font: PDFFont,
       let rows: string[][] | undefined;
       if (name.includes('CONDUIT') && layout.conduitTableData) {
         rows = layout.conduitTableData;
-      } else if (name.includes('LOAD') && name.includes('SCHEDULE') && layout.loadSchedulePanel) {
-        const allPanels = allLayouts.filter(l => l.loadSchedulePanel).map(l => l.loadSchedulePanel!);
-        rows = buildLoadScheduleRows(layout.loadSchedulePanel, allPanels);
+      } else if (name.includes('LOAD') && name.includes('SCHEDULE')) {
+        // A sheet can stack more than one Load Schedule table — resolve THIS block back to
+        // which panel in the array it is by its indexed name (see loadScheduleBlockName).
+        const sheetPanels = getLoadSchedulePanels(layout);
+        const panelIndex = sheetPanels.findIndex((_, i) => loadScheduleBlockName(i).toUpperCase() === b.name.toUpperCase());
+        if (panelIndex >= 0) {
+          rows = buildLoadScheduleRows(sheetPanels[panelIndex], getAllLoadSchedulePanels(allLayouts));
+        }
       } else if (name.includes('VOLTAGE DROP') && layout.voltageDropRows) {
         rows = buildVoltageDropTableRows(layout.voltageDropRows);
       } else if (p.rowsData) {
@@ -406,12 +623,12 @@ async function drawLayoutPage(pdfDoc: PDFDocument, page: PDFPage, font: PDFFont,
     }
 
     if (name.includes('WIRE') && layout.wireCalculationText && layout.wireCalculationText.trim() !== '') {
-      drawMultilineText(page, font, b.x, b.y, stripMText(layout.wireCalculationText), 7, 9);
+      drawMultilineText(page, font, b.x, b.y, stripMText(layout.wireCalculationText), 10.9, 9);
       continue;
     }
 
     if (name.includes('OCPD') && layout.ocpdCalculationText && layout.ocpdCalculationText.trim() !== '') {
-      drawMultilineText(page, font, b.x, b.y, stripMText(layout.ocpdCalculationText), 7, 9);
+      drawMultilineText(page, font, b.x, b.y, stripMText(layout.ocpdCalculationText), 10.9, 9);
       continue;
     }
 
@@ -423,25 +640,20 @@ async function drawLayoutPage(pdfDoc: PDFDocument, page: PDFPage, font: PDFFont,
     if (name.includes('NOTE')) {
       const lines = getActiveNotesLines(b.textContent || '');
       if (lines.length > 0) {
-        drawMultilineText(page, font, b.x, b.y, lines.join('\n'), 7, 9);
+        drawMultilineText(page, font, b.x, b.y, lines.join('\n'), 10.9, 9);
       }
       continue;
     }
 
     if (b.textContent && b.textContent.trim() !== '') {
-      drawMultilineText(page, font, b.x, b.y, stripMText(b.textContent), 7, 9);
+      drawMultilineText(page, font, b.x, b.y, stripMText(b.textContent), 10.9, 9);
       continue;
     }
     // No user-entered content for this block — leave it blank, no placeholder text.
   }
 
-  // Single Line Diagram — same tree the SldDiagram preview and AutoLISP generator both use.
-  if (/^E-03\.\d+$/.test(layout.name) && layout.loadSchedulePanel) {
-    drawSldDiagram(page, font, fontBold, layout, allLayouts);
-  }
-
   if (!titleBlockDrawn) {
-    drawTitleBlock(page, font, fontBold, projectInfo, layout);
+    await drawTitleBlock(pdfDoc, page, font, fontBold, projectInfo, layout);
   }
 }
 

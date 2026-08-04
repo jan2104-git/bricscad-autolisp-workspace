@@ -1,0 +1,29 @@
+{
+  "_readme": "G-02 General Notes sections (same content as the Tables > General Notes editor). Each section has up to 4 text variants: textContentNec / textContentCec (shared between ADA and non-ADA), plus optional textContentNecAda / textContentCecAda overrides used ONLY when Template Details > ADA Required = Yes. Leave the *Ada override fields blank to just reuse the base Nec/Cec text for ADA projects too. sec-evc-notes has condition:'ada' — it's only inserted at all when ADA Required = Yes, regardless of override text.",
+  "columns": [
+    {
+      "id": "col-1",
+      "sections": [
+        { "id": "sec-general-notes", "title": "GENERAL NOTES", "textContentNec": "", "textContentCec": "", "textContentNecAda": "", "textContentCecAda": "" },
+        { "id": "sec-equipment", "title": "EQUIPMENT", "textContentNec": "", "textContentCec": "", "textContentNecAda": "", "textContentCecAda": "" },
+        { "id": "sec-wiring", "title": "WIRING AND WIRING METHODS", "textContentNec": "", "textContentCec": "", "textContentNecAda": "", "textContentCecAda": "" },
+        { "id": "sec-grounding", "title": "GROUNDING", "textContentNec": "", "textContentCec": "", "textContentNecAda": "", "textContentCecAda": "" },
+        { "id": "sec-contractor", "title": "CONTRACTOR PROCEDURAL NOTES", "textContentNec": "", "textContentCec": "", "textContentNecAda": "", "textContentCecAda": "" }
+      ]
+    },
+    {
+      "id": "col-2",
+      "sections": [
+        { "id": "sec-abbrev", "title": "ELECTRICAL ABBREVIATIONS", "textContentNec": "", "textContentCec": "", "textContentNecAda": "", "textContentCecAda": "" },
+        { "id": "sec-conductor-table", "title": "GENERAL CONDUCTOR TABLE", "textContentNec": "", "textContentCec": "", "textContentNecAda": "", "textContentCecAda": "" },
+        { "id": "sec-legends", "title": "LEGENDS", "textContentNec": "", "textContentCec": "", "textContentNecAda": "", "textContentCecAda": "" }
+      ]
+    },
+    {
+      "id": "col-3",
+      "sections": [
+        { "id": "sec-evc-notes", "title": "ELECTRICAL VEHICLE CHARGING NOTES", "textContentNec": "", "textContentCec": "", "condition": "ada" }
+      ]
+    }
+  ]
+}

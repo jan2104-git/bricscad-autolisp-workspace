@@ -1,0 +1,10 @@
+{
+  "_readme": "Model-space grid spacing (inches) for the Equipment Details SLD (InsertEquipmentSldDiagram) — how far apart equipment nodes are placed. Increase these if real block .dwg files overlap (they're often much larger than a schematic placeholder), decrease if there's too much empty space. Also tunable live via the 'Diagram Spacing Scale' field in the SLD tab, which multiplies every value here.",
+  "nodeW": 8,
+  "nodeH": 4,
+  "colGap": 3,
+  "branchGap": 5,
+  "rowGap": 10,
+  "marginX": 4,
+  "marginY": 4
+}

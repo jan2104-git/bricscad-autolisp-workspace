@@ -1,223 +1,119 @@
-import type { LayoutConfig } from './lispGenerator';
-import { SavedPanel } from '../types/nec';
+import { SldEquipmentNode, SldEquipmentKind } from '../types/sld';
 
-// Single Line Diagram topology — derives a node tree (meter -> main panel -> sub-panels/loads)
-// from the same panel/circuit graph the Load Schedule already edits (SavedPanel.circuits with
-// feedType/downstreamPanelId). Shared by the live preview (SldDiagram.tsx) and, later, the
-// AutoLISP emitter, so both draw exactly the same tree.
+// Shared equipment-kind display labels, e.g. "Sub Panel", "EV Charger" — used anywhere a node
+// needs a human-readable name and has none of its own set yet.
+export const SLD_KIND_LABELS: Record<SldEquipmentKind, string> = {
+  transformer: 'Transformer', meter: 'Utility Meter', panel: 'Panel', subPanel: 'Sub Panel', evCharger: 'EV Charger'
+};
 
-export type SldNodeKind = 'transformer' | 'meter' | 'panel' | 'evseCharger' | 'genericLoad' | 'upstreamRef';
-
-export interface SldNode {
-  id: string;
-  kind: SldNodeKind;
-  label: string;
-  sublabel?: string;
-  sheetName?: string;
-  children: SldNode[];
-  warning?: string;
+export function sldNodeLabel(n: SldEquipmentNode): string {
+  if (n.name) return n.name;
+  // Existing equipment's Tag ID is always the single letter "E" — real SLD convention reads that
+  // as "Existing {Kind}" (e.g. "Existing Transformer"), not the literal, confusing "Transformer E".
+  if (n.status === 'Existing') return `Existing ${SLD_KIND_LABELS[n.kind]}`;
+  return n.tagName ? `${SLD_KIND_LABELS[n.kind]} ${n.tagName}` : SLD_KIND_LABELS[n.kind];
 }
 
-export interface SldTreeResult {
-  root: SldNode | null; // null when this sheet has no Load Schedule panel yet
-  isRootSheet: boolean;
-  warnings: string[];
+// Single Line Diagram layout — the MANUAL equipment/connection graph a user builds in the
+// Equipment Details editor (SldEquipmentNode[] with kind + connectedToId), tiered top to bottom
+// (utility gear -> panel -> sub panel -> EV charger) and centered per-parent so sibling
+// subtrees never overlap. Shared by SldMiniPreview.tsx (screen px) and lispGenerator.ts
+// (model-space inches) via the same `units` sizing knobs, so the browser preview and the CAD
+// output always agree on which equipment sits where.
+
+export interface SldEquipmentLayoutUnits {
+  nodeW: number;
+  nodeH: number;
+  colGap: number;
+  branchGap: number; // extra gap between sibling subtrees so distinct branches read as separate
+  rowGap: number;
+  marginX: number;
+  marginY: number;
 }
 
-interface PanelEntry {
-  sheetName: string;
-  panel: SavedPanel;
-}
-
-function panelSublabel(panel: SavedPanel): string {
-  const h = panel.header;
-  const parts: string[] = [];
-  if (h.isNew) parts.push('(N)');
-  if (h.ratingAmps) parts.push(`${h.ratingAmps}A`);
-  if (h.voltageLL || h.voltageLN) parts.push(`${h.voltageLL || ''}${h.voltageLN ? '/' + h.voltageLN : ''}V`);
-  if (h.phaseConfig) parts.push(h.phaseConfig);
-  if (h.enclosureType) parts.push(h.enclosureType);
-  return parts.join(' · ');
-}
-
-function circuitSublabel(ocpdRatingAmps: number | undefined, poles: number | undefined, connectedVA: number | undefined): string {
-  const parts: string[] = [];
-  if (ocpdRatingAmps) parts.push(`${ocpdRatingAmps}A/${poles || 1}P`);
-  if (connectedVA) parts.push(`${connectedVA.toLocaleString('en-US')} VA`);
-  return parts.join(' · ');
-}
-
-function buildPanelNode(panel: SavedPanel, sheetName: string, allPanels: PanelEntry[], visited: Set<string>): SldNode {
-  const children: SldNode[] = [];
-
-  panel.circuits.forEach(c => {
-    if (c.isSpace) return;
-
-    if (c.feedType === 'Downstream Panel') {
-      const target = allPanels.find(e => e.panel.id === c.downstreamPanelId);
-      if (!target) {
-        children.push({
-          id: `missing:${panel.id}:${c.id}`,
-          kind: 'genericLoad',
-          label: c.name || 'DOWNSTREAM PANEL',
-          sublabel: 'Not found — check Load Schedule',
-          children: [],
-          warning: 'Downstream panel reference not found on any sheet.'
-        });
-        return;
-      }
-      if (visited.has(target.panel.id)) {
-        children.push({
-          id: `circular:${panel.id}:${c.id}`,
-          kind: 'panel',
-          label: target.panel.header.panelName || target.sheetName,
-          sublabel: 'Circular reference — skipped',
-          children: [],
-          warning: 'Circular downstream panel reference.'
-        });
-        return;
-      }
-      children.push(buildPanelNode(target.panel, target.sheetName, allPanels, new Set(visited).add(target.panel.id)));
-      return;
-    }
-
-    const isCharger = /EV|CHARG/i.test(c.name || '');
-    children.push({
-      id: `circuit:${panel.id}:${c.id}`,
-      kind: isCharger ? 'evseCharger' : 'genericLoad',
-      label: c.name || (isCharger ? 'EV CHARGER' : 'LOAD'),
-      sublabel: circuitSublabel(c.ocpdRatingAmps, c.poles, c.connectedVA),
-      children: []
-    });
-  });
-
-  return {
-    id: `panel:${panel.id}`,
-    kind: 'panel',
-    label: panel.header.panelName || `${sheetName} PANEL`,
-    sublabel: panelSublabel(panel),
-    sheetName,
-    children
-  };
-}
-
-function collectLabels(node: SldNode): string[] {
-  return [node.label, ...node.children.flatMap(collectLabels)];
-}
-
-export function buildSldTree(layout: LayoutConfig, allLayouts: LayoutConfig[]): SldTreeResult {
-  const panel = layout.loadSchedulePanel;
-  if (!panel) return { root: null, isRootSheet: true, warnings: [] };
-
-  const allPanels: PanelEntry[] = allLayouts
-    .filter(l => l.loadSchedulePanel)
-    .map(l => ({ sheetName: l.name, panel: l.loadSchedulePanel! }));
-
-  const isRootSheet = !allPanels.some(e =>
-    e.panel.id !== panel.id &&
-    e.panel.circuits.some(c => c.feedType === 'Downstream Panel' && c.downstreamPanelId === panel.id)
-  );
-
-  const panelNode = buildPanelNode(panel, layout.name, allPanels, new Set([panel.id]));
-  const warnings: string[] = [];
-
-  let root: SldNode;
-  if (isRootSheet) {
-    root = {
-      id: 'transformer',
-      kind: 'transformer',
-      label: 'UTILITY TRANSFORMER',
-      children: [{ id: 'meter', kind: 'meter', label: 'UTILITY METER', children: [panelNode] }]
-    };
-  } else {
-    const upstream = allPanels.find(e =>
-      e.panel.circuits.some(c => c.feedType === 'Downstream Panel' && c.downstreamPanelId === panel.id)
-    );
-    root = {
-      id: 'upstream-ref',
-      kind: 'upstreamRef',
-      label: upstream
-        ? `FED FROM ${upstream.panel.header.panelName || upstream.sheetName} — SEE SHEET ${upstream.sheetName}`
-        : 'UPSTREAM FEED — SEE MAIN SHEET',
-      children: [panelNode]
-    };
-  }
-
-  // Cross-check: OCPD-sized charger count vs. actual EV charger circuits on this panel
-  const ocpdCalc = (layout.ocpdCalculations || []).find(c => c.inputs.equipmentType === 'EV Distribution Panel');
-  if (ocpdCalc) {
-    const chargerCircuitCount = panel.circuits.filter(c => !c.isSpace && c.feedType === 'Direct Load' && /EV|CHARG/i.test(c.name || '')).length;
-    if (chargerCircuitCount !== ocpdCalc.inputs.numChargers) {
-      warnings.push(`OCPD sizing assumes ${ocpdCalc.inputs.numChargers} charger(s), but ${chargerCircuitCount} EV charger circuit(s) found on this panel's Load Schedule.`);
-    }
-  }
-
-  // Cross-check: Voltage Drop Schedule source/termination text against this tree's node labels
-  const vdRows = layout.voltageDropRows || [];
-  if (vdRows.length > 0) {
-    const labels = collectLabels(root).map(l => l.toUpperCase());
-    const isLabeled = (text: string | undefined) => {
-      if (!text || !text.trim()) return true;
-      const t = text.trim().toUpperCase();
-      return labels.some(l => l.includes(t) || t.includes(l));
-    };
-    vdRows.forEach(row => {
-      if (!isLabeled(row.inputs.source)) {
-        warnings.push(`Voltage Drop row "${row.inputs.tagId}": source "${row.inputs.source}" doesn't match any diagram node — check spelling.`);
-      }
-      if (!isLabeled(row.inputs.termination)) {
-        warnings.push(`Voltage Drop row "${row.inputs.tagId}": termination "${row.inputs.termination}" doesn't match any diagram node — check spelling.`);
-      }
-    });
-  }
-
-  return { root, isRootSheet, warnings };
-}
-
-export interface SldPositionedNode extends SldNode {
+export interface SldEquipmentPosition {
   x: number;
   y: number;
-  children: SldPositionedNode[];
 }
 
-export interface SldLayoutResult {
-  root: SldPositionedNode;
+export interface SldEquipmentLayoutResult {
+  positions: Map<string, SldEquipmentPosition>;
   width: number;
   height: number;
 }
 
-const COLUMN_SPACING = 6.5;
-const ROW_SPACING = 1.75;
+const SLD_EQUIPMENT_TIERS: SldEquipmentKind[][] = [
+  ['transformer', 'meter'],
+  ['panel'],
+  ['subPanel'],
+  ['evCharger']
+];
 
-function leafCount(node: SldNode): number {
-  return node.children.length === 0 ? 1 : node.children.reduce((sum, c) => sum + leafCount(c), 0);
+function sldEquipmentTierIndex(kind: SldEquipmentKind): number {
+  return SLD_EQUIPMENT_TIERS.findIndex(kinds => kinds.includes(kind));
 }
 
-function maxDepth(node: SldNode): number {
-  return node.children.length === 0 ? 0 : 1 + Math.max(...node.children.map(maxDepth));
-}
-
-// Simple hand-rolled tree layout (no graph library needed for a shallow tree): depth -> X
-// (columns, service entrance to loads), sibling fan-out -> Y (rows within a column). A leaf
-// gets the next free row slot; a parent centers on its children's combined span.
-export function layoutSldTree(root: SldNode): SldLayoutResult {
-  let cursor = 0;
-
-  function place(node: SldNode, depth: number): SldPositionedNode {
-    const x = depth * COLUMN_SPACING;
-    if (node.children.length === 0) {
-      const y = cursor * ROW_SPACING;
-      cursor += 1;
-      return { ...node, x, y, children: [] };
+export function layoutSldEquipmentTree(nodes: SldEquipmentNode[], units: SldEquipmentLayoutUnits): SldEquipmentLayoutResult {
+  const { nodeW, nodeH, colGap, branchGap, rowGap, marginX, marginY } = units;
+  const positions = new Map<string, SldEquipmentPosition>();
+  const nodeIds = new Set(nodes.map(n => n.id));
+  const childrenOf = new Map<string, SldEquipmentNode[]>();
+  nodes.forEach(n => {
+    if (n.connectedToId && nodeIds.has(n.connectedToId)) {
+      const list = childrenOf.get(n.connectedToId) || [];
+      list.push(n);
+      childrenOf.set(n.connectedToId, list);
     }
-    const placedChildren = node.children.map(c => place(c, depth + 1));
-    const y = (placedChildren[0].y + placedChildren[placedChildren.length - 1].y) / 2;
-    return { ...node, x, y, children: placedChildren };
-  }
+  });
+  // Roots: nothing feeds them, or their declared source isn't in this diagram.
+  const roots = nodes.filter(n => !n.connectedToId || !nodeIds.has(n.connectedToId));
 
-  const positioned = place(root, 0);
-  const height = Math.max(leafCount(root) - 1, 0) * ROW_SPACING + ROW_SPACING;
-  const width = maxDepth(root) * COLUMN_SPACING + COLUMN_SPACING;
+  let cursorX = nodeW / 2 + marginX;
+  // Post-order: leaves get sequential slots (with a branch gap between sibling subtrees),
+  // parents are centered over the mean of their children's x — a standard centered tree layout.
+  const layoutNode = (n: SldEquipmentNode, isFirstOfParent: boolean): number => {
+    const children = childrenOf.get(n.id) || [];
+    let x: number;
+    if (children.length === 0) {
+      if (!isFirstOfParent) cursorX += branchGap;
+      x = cursorX;
+      cursorX += nodeW + colGap;
+    } else {
+      const childXs = children.map((c, i) => layoutNode(c, i === 0));
+      x = (Math.min(...childXs) + Math.max(...childXs)) / 2;
+    }
+    positions.set(n.id, { x, y: sldEquipmentTierIndex(n.kind) * rowGap + nodeH / 2 + marginY });
+    return x;
+  };
+  roots.forEach((r, i) => layoutNode(r, i === 0));
 
-  return { root: positioned, width, height };
+  const allX = Array.from(positions.values()).map(p => p.x);
+  const width = Math.max(nodeW * 3, (allX.length ? Math.max(...allX) : 0) + nodeW / 2 + marginX);
+  const height = SLD_EQUIPMENT_TIERS.length * rowGap + nodeH + marginY * 2;
+  return { positions, width, height };
+}
+
+// Global physical-unit numbering for EV Charger nodes — one running counter across every
+// EV Charger node project-wide (in array order), never resetting per panel/sub panel, so the
+// Single-Line Preview, the Wire Sizer equipment picker, and the Load Schedule all call the same
+// physical charger by the same number. A node with Charger Count > 1 (one entry representing
+// several identical physical chargers) claims a whole contiguous range.
+export function computeEvChargerUnitRanges(nodes: SldEquipmentNode[]): Map<string, { start: number; end: number }> {
+  const ranges = new Map<string, { start: number; end: number }>();
+  let running = 0;
+  nodes.filter(n => n.kind === 'evCharger').forEach(n => {
+    const count = n.chargerCount ?? 1;
+    const start = running + 1;
+    running += count;
+    ranges.set(n.id, { start, end: running });
+  });
+  return ranges;
+}
+
+export function padChargerNum(v: number): string {
+  return String(v).padStart(2, '0');
+}
+
+export function formatChargerRange(r: { start: number; end: number }): string {
+  return r.start === r.end ? padChargerNum(r.start) : `${padChargerNum(r.start)}-${padChargerNum(r.end)}`;
 }

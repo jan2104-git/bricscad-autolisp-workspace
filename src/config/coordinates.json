@@ -1,0 +1,63 @@
+{
+  "_readme": "One entry per drawing entity, grouped by sheet. Edit x/y (and scale, w/h where present). type is descriptive only (mtext / table / block / line / refpoint) — it does not change behavior. Font size lives separately in font.json.",
+  "sheets": {
+    "G-01": [
+      { "name": "TITLE BLOCK", "type": "block", "x": 5.875, "y": 23.625, "scale": 1.0, "w": 19.1875, "h": 2.5 },
+      { "name": "TEMPLATE BLOCK (Table)", "type": "table", "x": 32.125, "y": 23.625, "scale": 1.0 },
+      { "name": "SHEET CATALOG", "type": "table", "x": 0.375, "y": 21.125, "scale": 1.0, "w": 5.5, "h": 11.0 },
+      { "name": "LOCATION MAP", "type": "table", "x": 5.875, "y": 21.125, "scale": 1.0, "w": 19.1875, "h": 11.0 },
+      { "name": "GENERAL NOTES", "type": "mtext", "x": 5.875, "y": 10.125, "scale": 1.0, "w": 9.59375, "h": 9.75 },
+      { "name": "ENGINEERING SCOPE OF WORK", "type": "mtext", "x": 15.46875, "y": 10.125, "scale": 1.0, "w": 9.59375, "h": 9.75 },
+      { "name": "LOCATION INFORMATION", "type": "table", "x": 25.0625, "y": 21.125, "scale": 1.0, "w": 7.0625, "h": 3.4375 },
+      { "name": "APPLICABLE CODES AND COMPLIANCE", "type": "mtext", "x": 25.0625, "y": 17.6875, "scale": 1.0, "w": 7.0625, "h": 5.375 },
+      { "name": "PROJECT SCOPE OF WORK", "type": "table", "x": 25.0625, "y": 12.3125, "scale": 1.0, "w": 7.0625, "h": 5.625 },
+      { "name": "VICINITY MAP", "type": "table", "x": 25.0625, "y": 6.6875, "scale": 1.0, "w": 7.0625, "h": 6.3125 },
+      { "name": "TEMPLATE BLOCK", "type": "block", "x": 32.125, "y": 23.625, "scale": 1.0, "w": 3.5, "h": 23.375 }
+    ],
+    "G-02": [
+      { "name": "TEMPLATE BLOCK (Table)", "type": "table", "x": 32.125, "y": 23.625, "scale": 1.0 },
+      { "name": "GENERAL NOTES (MText)", "type": "mtext", "x": 0.625, "y": 23.0, "scale": 1.0 },
+      { "name": "EQUIPMENT (MText)", "type": "mtext", "x": 0.625, "y": 18.4, "scale": 1.0 },
+      { "name": "WIRING AND WIRING METHODS (MText)", "type": "mtext", "x": 0.625, "y": 13.8, "scale": 1.0 },
+      { "name": "GROUNDING (MText)", "type": "mtext", "x": 0.625, "y": 9.2, "scale": 1.0 },
+      { "name": "CONTRACTOR PROCEDURAL NOTES (MText)", "type": "mtext", "x": 0.625, "y": 4.6, "scale": 1.0 },
+      { "name": "ELECTRICAL ABBREVIATIONS (MText)", "type": "mtext", "x": 11.125, "y": 23.0, "scale": 1.0 },
+      { "name": "GENERAL CONDUCTOR TABLE (Table)", "type": "table", "x": 11.125, "y": 15.33, "scale": 1.0 },
+      { "name": "LEGENDS (MText)", "type": "mtext", "x": 11.125, "y": 7.67, "scale": 1.0 },
+      { "name": "ELECTRICAL VEHICLE CHARGING NOTES (MText)", "type": "mtext", "x": 21.625, "y": 23.0, "scale": 1.0 }
+    ],
+    "A-01": [
+      { "name": "TEMPLATE BLOCK (Table)", "type": "table", "x": 32.125, "y": 23.625, "scale": 1.0 }
+    ],
+    "E-01": [
+      { "name": "TEMPLATE BLOCK (Table)", "type": "table", "x": 32.125, "y": 23.625, "scale": 1.0 }
+    ],
+    "E-02": [
+      { "name": "TEMPLATE BLOCK (Table)", "type": "table", "x": 32.125, "y": 23.625, "scale": 1.0 }
+    ],
+    "E-03": [
+      { "name": "TEMPLATE BLOCK (Table)", "type": "table", "x": 32.125, "y": 23.625, "scale": 1.0 },
+      { "name": "Sheet Title (MText)", "type": "mtext", "x": 0.625, "y": 23.1875, "scale": 1.0 },
+      { "name": "NOTES (MText)", "type": "mtext", "x": 0.625, "y": 22.5, "scale": 1.0 },
+      { "name": "ELECTRICAL WIRE CALCULATIONS (MText)", "type": "mtext", "x": 0.625, "y": 7.5, "scale": 1.0 },
+      { "name": "CONDUIT SCHEDULE (Table)", "type": "table", "x": 10.625, "y": 7.0, "scale": 1.0 },
+      { "name": "OCPD CALCULATION (MText)", "type": "mtext", "x": 0.6875, "y": 9.8125, "scale": 1.0 },
+      { "name": "Calculation_2023", "type": "block", "x": 0.0, "y": 0.0, "scale": 1.0 },
+      { "name": "Calculation_2020", "type": "block", "x": 0.0, "y": 0.0, "scale": 1.0 },
+      { "name": "calculation_2017", "type": "block", "x": 0.0, "y": 0.0, "scale": 1.0 },
+      { "name": "CONDUIT TABLE", "type": "table", "x": 10.25, "y": 7.6875, "scale": 1.0 },
+      { "name": "WIRE CALCULATION", "type": "mtext", "x": 0.5625, "y": 7.625, "scale": 1.0 }
+    ],
+    "E-03.1": [
+      { "name": "TEMPLATE BLOCK (Table)", "type": "table", "x": 32.125, "y": 23.625, "scale": 1.0 },
+      { "name": "Sheet Title (MText)", "type": "mtext", "x": 1.375, "y": 22.875, "scale": 1.0 },
+      { "name": "Voltage Drop Title (MText)", "type": "mtext", "x": 1.375, "y": 13.0625, "scale": 1.0 },
+      { "name": "LOAD CALCULATIONS SCHEDULE (Table)", "type": "table", "x": 1.375, "y": 21.5, "scale": 1.0 },
+      { "name": "VOLTAGE DROP CALCULATIONS SCHEDULE (Table)", "type": "table", "x": 1.375, "y": 11.6875, "scale": 1.0 }
+    ],
+    "E-03.2": [],
+    "SS": [
+      { "name": "TEMPLATE BLOCK (Table)", "type": "table", "x": 32.125, "y": 23.625, "scale": 1.0 }
+    ]
+  }
+}

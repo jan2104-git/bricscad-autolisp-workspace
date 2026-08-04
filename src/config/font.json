@@ -1,0 +1,10 @@
+{
+  "_readme": "Global text size/style, plus known exceptions. Edit defaultTextHeight to change font size everywhere at once.",
+  "defaultTextHeight": 0.15,
+  "defaultTextStyle": "Notes",
+  "_note": "One shared size/style used almost everywhere (set once via EnsureTextStyleNotes + vla-SetTextHeight calls in lispGenerator.ts). Known exceptions below are the only places using a different height today.",
+  "exceptions": [
+    { "location": "AddTextToLayout default height (lispGenerator.ts:1731)", "textHeight": 0.1875 },
+    { "location": "MLeader text height (lispGenerator.ts:2470)", "textHeight": 0.125 }
+  ]
+}

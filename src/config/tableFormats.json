@@ -1,0 +1,107 @@
+{
+  "_readme": "Per-column text formatting AND width (inches) for generated AutoCAD tables (header row + all data rows in a column share the same formatting). align is 'left' | 'center' | 'right'. bold/underline are true/false per column. colWidths are decimal inches, summing to the table's fixed total width — dragging the column-width ruler in the web UI (or Sheet Manager > Formatting) adjusts two adjacent columns at once so the total never changes. Edit here directly or via the JSON CONFIG tab. A table id missing from this file, or with fewer entries than it has columns, falls back to Middle Center / not bold / not underlined / the block's own static colWidths for any unspecified column.",
+  "conduitSchedule": {
+    "columns": [
+      "TAG ID",
+      "PARALLEL RUNS",
+      "CONDUIT SIZE",
+      "CONDUCTOR",
+      "NEUTRAL",
+      "GROUND"
+    ],
+    "align": [
+      "left",
+      "center",
+      "center",
+      "center",
+      "center",
+      "center"
+    ],
+    "bold": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "underline": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "colWidths": [
+      2.2183,
+      2.6620,
+      2.6620,
+      3.2535,
+      3.2535,
+      2.5133
+    ]
+  },
+  "voltageDropSchedule": {
+    "columns": [
+      "CIRCUIT TAG",
+      "SOURCE",
+      "TERMINATION",
+      "CONDUIT TYPE",
+      "CIRCUIT LENGTH",
+      "PARALLEL SETS",
+      "LOAD CURRENT",
+      "CONDUCTOR SIZE & MAT",
+      "VOLTAGE DROP (V)",
+      "VOLTAGE DROP (%)"
+    ],
+    "align": [
+      "center",
+      "center",
+      "center",
+      "center",
+      "center",
+      "center",
+      "center",
+      "center",
+      "center",
+      "center"
+    ],
+    "bold": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "underline": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "colWidths": [
+      2.6473,
+      3.4035,
+      3.4035,
+      2.6473,
+      2.6473,
+      2.4581,
+      2.6473,
+      3.7818,
+      3.0253,
+      3.0253
+    ]
+  }
+}

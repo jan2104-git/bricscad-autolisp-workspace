@@ -1,0 +1,17 @@
+{
+  "_readme": "Plot/page setup applied to every layout (see ConfigurePageSetup in lispGenerator.ts, ~line 1650). Used only when Page Setup 'T-1' isn't found in the drawing — otherwise settings are copied from T-1 instead. Edit values here to change plotter, paper, scale, and plot options for all sheets at once.",
+  "plotterConfigName": "DWG To PDF.pc3",
+  "plotterConfigNameFallback": "Print As PDF.pc3",
+  "paperSize": "ARCH_full_bleed_D_(36.00_x_24.00_Inches)",
+  "paperWidthIn": 36.0,
+  "paperHeightIn": 24.0,
+  "paperUnits": "Inches",
+  "orientationDegrees": 0,
+  "plotArea": "Layout",
+  "plotScale": { "numerator": 1.0, "denominator": 1.0 },
+  "plotOffset": { "x": 0.0, "y": 0.0 },
+  "plotWithLineweights": true,
+  "plotWithPlotStyles": true,
+  "plotPaperspaceLast": true,
+  "styleSheet": ""
+}

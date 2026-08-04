@@ -1,0 +1,53 @@
+BRICSCAD AUTOLISP GENERATOR — KEYBOARD SHORTCUTS
+==================================================
+
+These work anywhere in the app (global window-level listeners) — no need to click into a
+specific panel first. On Windows/Linux use Ctrl, on Mac use Cmd; both are treated the same.
+
+  Ctrl/Cmd + Z              Undo
+                            Reverts the most recent change to inputs or sheet layouts. A fast
+                            burst of edits (e.g. typing in a text field) collapses into a single
+                            undo step instead of one per keystroke.
+
+  Ctrl/Cmd + Shift + Z      Redo
+  Ctrl/Cmd + Y              Re-applies the last change that was undone. Making a new edit after
+                            an undo clears the redo history, same as any standard editor.
+
+  Ctrl/Cmd + S              Save Now
+                            Forces an immediate regeneration + save of the AutoLISP output to
+                            disk. Saving already happens automatically after every edit — this is
+                            just a manual trigger if you want to be sure. Also prevents the
+                            browser's own "Save Page" dialog from popping up.
+
+  Ctrl/Cmd + Shift + C      Copy Generated LISP Code
+                            Copies the full generated AutoLISP output to the clipboard, same as
+                            the "Copy" button on the LISP editor tab.
+
+  Up Arrow / Down Arrow     Switch Vertical Tabs
+                            Cycles the current sidebar-style nav list — Electrical Inputs' left
+                            column (Inputs/OCPD/Wiresize/Conduit/Load Schedule/Voltage Drop), or
+                            Sheet Manager's Template category sidebar (Client Logo/System Info/
+                            Project Info/Revision History/Company Info/Sheet Info) when the
+                            Template sheet is open. No-op elsewhere.
+
+  Left Arrow / Right Arrow  Switch Internal Horizontal Tabs
+                            Cycles the primary horizontal tab row for whichever top-level
+                            workspace tab is active: the sheet tabs (Template, G-01, G-02, E-01,
+                            ...) inside Sheet Manager, or General Inputs/Library/Spec Sheets/NEC
+                            Code Tables inside General Inputs. No-op elsewhere.
+
+  Ctrl/Cmd + Left/Right     Switch External Horizontal Tabs
+                            Cycles the outermost workspace tabs — Layouts, Sheet Manager, General
+                            Inputs, Electrical Inputs, LISP Code (skips any you've hidden).
+
+  All arrow-key navigation above is skipped while typing in a text field/dropdown, so normal
+  cursor movement (including Ctrl+Left/Right word-jump) is never hijacked.
+
+NOTES
+-----
+- "Reset Inputs" (the button in the top header) is NOT a keyboard shortcut on purpose — it's a
+  destructive action (clears every General Inputs field back to blank) and always asks for
+  confirmation first. If you click it by accident, Ctrl/Cmd + Z immediately undoes it.
+- This file lives in its own folder (keyboard-shortcuts/) so it's easy to find without digging
+  through source code. Update it here whenever a shortcut is added, changed, or removed in
+  src/App.tsx.
