@@ -1,62 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { SldEquipmentNode, SldEquipmentKind } from '../types/sld';
-import { computeEvChargerUnitRanges, padChargerNum } from '../utils/sldTopology';
+import { computeEvChargerUnitRanges, padChargerNum, layoutSldEquipmentTreeHorizontal, SldEquipmentPosition } from '../utils/sldTopology';
 import { Maximize2, X } from 'lucide-react';
-
-// Horizontal, web-preview-only layout (left = utility gear, right = EV chargers) with strictly
-// orthogonal (90-degree-only) connector routing — kept local to this component instead of
-// sldTopology.ts, since the actual CAD/model-space SLD (lispGenerator.ts) intentionally stays on
-// the existing vertical block-touching system; only this on-screen preview changes.
-const SLD_TIERS: SldEquipmentKind[][] = [
-  ['transformer', 'meter'],
-  ['panel'],
-  ['subPanel'],
-  ['evCharger']
-];
-function tierIndex(kind: SldEquipmentKind): number {
-  return SLD_TIERS.findIndex(kinds => kinds.includes(kind));
-}
-interface HPos { x: number; y: number; }
-interface HLayoutResult { positions: Map<string, HPos>; width: number; height: number; }
-function layoutSldEquipmentTreeHorizontal(
-  nodes: SldEquipmentNode[],
-  units: { nodeW: number; nodeH: number; colGap: number; branchGap: number; marginX: number; marginY: number }
-): HLayoutResult {
-  const { nodeW, nodeH, colGap, branchGap, marginX, marginY } = units;
-  const positions = new Map<string, HPos>();
-  const nodeIds = new Set(nodes.map(n => n.id));
-  const childrenOf = new Map<string, SldEquipmentNode[]>();
-  nodes.forEach(n => {
-    if (n.connectedToId && nodeIds.has(n.connectedToId)) {
-      const list = childrenOf.get(n.connectedToId) || [];
-      list.push(n);
-      childrenOf.set(n.connectedToId, list);
-    }
-  });
-  const roots = nodes.filter(n => !n.connectedToId || !nodeIds.has(n.connectedToId));
-
-  let cursorY = nodeH / 2 + marginY;
-  const layoutNode = (n: SldEquipmentNode, isFirstOfParent: boolean): number => {
-    const children = childrenOf.get(n.id) || [];
-    let y: number;
-    if (children.length === 0) {
-      if (!isFirstOfParent) cursorY += branchGap;
-      y = cursorY;
-      cursorY += nodeH + colGap;
-    } else {
-      const childYs = children.map((c, i) => layoutNode(c, i === 0));
-      y = (Math.min(...childYs) + Math.max(...childYs)) / 2;
-    }
-    positions.set(n.id, { x: tierIndex(n.kind) * (nodeW + colGap * 3) + nodeW / 2 + marginX, y });
-    return y;
-  };
-  roots.forEach((r, i) => layoutNode(r, i === 0));
-
-  const allY = Array.from(positions.values()).map(p => p.y);
-  const width = SLD_TIERS.length * (nodeW + colGap * 3) + marginX * 2;
-  const height = Math.max(nodeH * 3, (allY.length ? Math.max(...allY) : 0) + nodeH / 2 + marginY);
-  return { positions, width, height };
-}
 
 interface SldMiniPreviewProps {
   nodes: SldEquipmentNode[];
@@ -64,15 +9,13 @@ interface SldMiniPreviewProps {
 
 const KIND_LABELS: Record<SldEquipmentKind, string> = {
   transformer: 'Transformer',
-  meter: 'Utility Meter',
   panel: 'Panel',
   subPanel: 'Sub Panel',
   evCharger: 'EV Charger'
 };
 
 const KIND_COLOR: Record<SldEquipmentKind, string> = {
-  transformer: '#0ea5e9',
-  meter: '#22d3ee',
+  transformer: '#081a22',
   panel: '#38bdf8',
   subPanel: '#a78bfa',
   evCharger: '#6366f1'
@@ -91,19 +34,16 @@ function nodeLabel(n: SldEquipmentNode) {
 }
 
 // Real one-line-diagram convention: "(E)"/"(N)" status prefix directly on the equipment label,
-// e.g. "(E)MAIN DISTRIBUTION PANEL" — the synthetic "EXISTING SERVICE" block (see
-// collapseExistingService) already says "existing" in its name, so it's skipped there to avoid
-// "(E)EXISTING SERVICE".
+// e.g. "(E)MAIN DISTRIBUTION PANEL".
 function statusPrefix(n: SldEquipmentNode): string {
-  if (nodeLabel(n) === 'EXISTING SERVICE') return '';
   return n.status === 'Existing' ? '(E)' : '(N)';
 }
 
-// Real conductors are 1PH,3W for both 120/240 and 208Y/120 in this project (208Y/120V was
-// explicitly confirmed single-phase), and 3PH,4W for 480Y/277.
+// 208Y/120 is a 3-phase WYE system (the "Y" denotes wye/3-phase, 4-wire with neutral) — same
+// family as 480Y/277. Only 120/240 (split-phase) is genuinely single-phase, 3-wire.
 function phaseWireLabel(v?: string): string {
-  if (v === '480Y/277') return '3PH,4W';
-  if (v === '208Y/120' || v === '120/240') return '1PH,3W';
+  if (v === '480Y/277' || v === '208Y/120') return '3PH,4W';
+  if (v === '120/240') return '1PH,3W';
   return '';
 }
 
@@ -113,7 +53,7 @@ function phaseWireLabel(v?: string): string {
 // src/config — nothing here is a default/label a user could ever need to edit.
 function hotConductorCount(n: SldEquipmentNode): number {
   if (n.kind === 'evCharger') return (n.chargerPoles ?? 2) >= 3 ? 3 : 2;
-  return n.systemVoltage === '480Y/277' ? 3 : 2;
+  return n.systemVoltage === '480Y/277' || n.systemVoltage === '208Y/120' ? 3 : 2;
 }
 const PHASE_COLORS = ['#94a3b8', '#ef4444', '#3b82f6']; // black, red, blue phase legs (NEC-style)
 const NEUTRAL_COLOR = '#e2e8f0';
@@ -125,8 +65,6 @@ function nameplateLines(n: SldEquipmentNode): string[] {
   const pw = phaseWireLabel(n.systemVoltage);
   if (n.kind === 'transformer') {
     if (n.ratingKVA !== undefined) lines.push(`${n.ratingKVA} KVA`);
-    if (n.systemVoltage) lines.push(`${n.systemVoltage}V${pw ? `, ${pw}` : ''}`);
-  } else if (n.kind === 'meter') {
     if (n.systemVoltage) lines.push(`${n.systemVoltage}V${pw ? `, ${pw}` : ''}`);
   } else if (n.kind === 'panel' || n.kind === 'subPanel') {
     if (n.systemVoltage) lines.push(`${n.systemVoltage}V${pw ? `, ${pw}` : ''}`);
@@ -152,15 +90,6 @@ function TransformerGlyph({ cx, cy }: { cx: number; cy: number }) {
   );
 }
 
-function MeterGlyph({ cx, cy }: { cx: number; cy: number }) {
-  return (
-    <g>
-      <circle cx={cx} cy={cy} r={8} fill="none" stroke="#67e8f9" strokeWidth={1.25} />
-      <text x={cx} y={cy + 2.75} textAnchor="middle" fontSize={8} fontWeight="bold" fill="#67e8f9">M</text>
-    </g>
-  );
-}
-
 function BreakerGlyph({ cx, cy }: { cx: number; cy: number }) {
   return (
     <g stroke="#fbbf24" strokeWidth={1} fill="none">
@@ -181,7 +110,6 @@ function ChargerGlyph({ cx, cy }: { cx: number; cy: number }) {
 
 function EquipmentGlyph({ kind, cx, cy }: { kind: SldEquipmentKind; cx: number; cy: number }) {
   if (kind === 'transformer') return <TransformerGlyph cx={cx} cy={cy} />;
-  if (kind === 'meter') return <MeterGlyph cx={cx} cy={cy} />;
   if (kind === 'panel' || kind === 'subPanel') return <BreakerGlyph cx={cx} cy={cy} />;
   return <ChargerGlyph cx={cx} cy={cy} />;
 }
@@ -190,7 +118,7 @@ function EquipmentGlyph({ kind, cx, cy }: { kind: SldEquipmentKind; cx: number; 
 // on its own nested elbow offset (real schematic convention) instead of one plain wire, plus a
 // small parallel-run tick mark and — when the fed node has a Tag ID — a circled tag number, the
 // same TAG ID already used across Conduit Schedule / Voltage Drop / Wire Sizer for this circuit.
-const ConnectorWires: React.FC<{ from: HPos; to: HPos; child: SldEquipmentNode }> = ({ from, to, child }) => {
+const ConnectorWires: React.FC<{ from: SldEquipmentPosition; to: SldEquipmentPosition; child: SldEquipmentNode }> = ({ from, to, child }) => {
   const hots = hotConductorCount(child);
   const colors = [...PHASE_COLORS.slice(0, hots), NEUTRAL_COLOR];
   const x1 = from.x + NODE_W / 2;
@@ -221,8 +149,8 @@ const ConnectorWires: React.FC<{ from: HPos; to: HPos; child: SldEquipmentNode }
       />
       {tag && (
         <g>
-          <circle cx={midX} cy={midY - 13} r={6} fill="#020617" stroke="#e2e8f0" strokeWidth={1} />
-          <text x={midX} y={midY - 10.25} textAnchor="middle" fontSize={6.5} fill="#e2e8f0">{tag}</text>
+          <circle cx={midX} cy={midY - 14} r={7.5} fill="#020617" stroke="#e2e8f0" strokeWidth={1} />
+          <text x={midX} y={midY - 11} textAnchor="middle" fontSize={8.5} fontWeight="bold" fill="#e2e8f0">{tag}</text>
         </g>
       )}
     </g>
@@ -237,39 +165,6 @@ const ConnectorWires: React.FC<{ from: HPos; to: HPos; child: SldEquipmentNode }
 // counter running across every charger group in the whole project (not reset per panel), so
 // e.g. a first panel's 4 chargers read 01-04 and the next panel's continue at 05.
 type DisplayNode = SldEquipmentNode & { __realId: string };
-
-// When a Transformer and the Utility Meter feeding from it are BOTH marked Existing, real SLD
-// convention simplifies them to one "EXISTING SERVICE" block feeding the Panel, instead of
-// drawing full transformer/meter detail for equipment that's already installed and out of scope.
-// Any node that fed from the (now-hidden) meter gets re-pointed to the new combined block.
-function collapseExistingService(nodes: SldEquipmentNode[]): SldEquipmentNode[] {
-  const hiddenIds = new Set<string>();
-  const remap = new Map<string, string>(); // old (meter) id -> new "existing service" id
-  const combined: SldEquipmentNode[] = [];
-
-  nodes.filter(n => n.kind === 'transformer' && n.status === 'Existing').forEach(transformer => {
-    const meter = nodes.find(n => n.kind === 'meter' && n.status === 'Existing' && n.connectedToId === transformer.id);
-    if (!meter) return;
-    hiddenIds.add(transformer.id);
-    hiddenIds.add(meter.id);
-    const svcId = `existing-svc-${transformer.id}`;
-    remap.set(meter.id, svcId);
-    combined.push({
-      ...transformer,
-      id: svcId,
-      kind: 'transformer',
-      name: 'EXISTING SERVICE',
-      tagName: '',
-    });
-  });
-
-  return [
-    ...combined,
-    ...nodes
-      .filter(n => !hiddenIds.has(n.id))
-      .map(n => n.connectedToId && remap.has(n.connectedToId) ? { ...n, connectedToId: remap.get(n.connectedToId) } : n),
-  ];
-}
 
 function expandChargers(nodes: SldEquipmentNode[]): DisplayNode[] {
   // Shared with the Wire Sizer equipment picker and Load Schedule sync — same global "01, 02…"
@@ -297,7 +192,7 @@ export default function SldMiniPreview({ nodes }: SldMiniPreviewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  const displayNodes = useMemo(() => expandChargers(collapseExistingService(nodes)), [nodes]);
+  const displayNodes = useMemo(() => expandChargers(nodes), [nodes]);
   const layout = useMemo(() => layoutSldEquipmentTreeHorizontal(displayNodes, LAYOUT_UNITS), [displayNodes]);
 
   const selected = nodes.find(n => n.id === selectedId) || null;
@@ -322,8 +217,8 @@ export default function SldMiniPreview({ nodes }: SldMiniPreviewProps) {
   // Shared SVG markup — rendered both inline (capped height, scrollable) and, when isFullscreen
   // is on, inside a full-viewport overlay at a larger scale. Same layout/data either way.
   const diagramSvg = (
-    <svg viewBox={`0 0 ${layout.width} ${layout.height}`} width="100%" height="auto" className="font-mono block">
-      <rect x={0} y={0} width={layout.width} height={layout.height} fill="#020617" />
+    <svg viewBox={`0 0 ${layout.width} ${layout.height}`} width="100%" style={{ height: 'auto' }} className="font-mono block">
+      <rect x={0} y={0} width={layout.width} height={layout.height} fill="#000000" />
           {displayNodes.map(n => {
             if (!n.connectedToId) return null;
             const from = layout.positions.get(n.connectedToId);
@@ -357,9 +252,9 @@ export default function SldMiniPreview({ nodes }: SldMiniPreviewProps) {
                 <EquipmentGlyph kind={n.kind} cx={pos.x} cy={pos.y - 8} />
                 <text
                   x={pos.x}
-                  y={pos.y + 11}
+                  y={pos.y + 12}
                   fill="#e2e8f0"
-                  fontSize={6.5}
+                  fontSize={9}
                   fontWeight="bold"
                   textAnchor="middle"
                 >
@@ -369,14 +264,24 @@ export default function SldMiniPreview({ nodes }: SldMiniPreviewProps) {
                   <text
                     key={i}
                     x={pos.x}
-                    y={pos.y + NODE_H / 2 + 9 + i * 7}
-                    fill="#64748b"
-                    fontSize={6}
+                    y={pos.y + NODE_H / 2 + 10 + i * 9}
+                    fill="#cbd5e1"
+                    fontSize={8}
                     textAnchor="middle"
                   >
                     {line}
                   </text>
                 ))}
+                {/* A root node (no connectedToId) never gets a ConnectorWires drawn for itself —
+                    that's the only place the tag circle normally lives — so its own tagName
+                    would otherwise never appear anywhere in the diagram. Badge it directly on
+                    the node's own box corner instead, same visual style as the connector tag. */}
+                {!n.connectedToId && (n.tagName || '').trim() && (
+                  <g>
+                    <circle cx={pos.x + NODE_W / 2 - 2} cy={pos.y - NODE_H / 2 - 2} r={7.5} fill="#020617" stroke="#e2e8f0" strokeWidth={1} />
+                    <text x={pos.x + NODE_W / 2 - 2} y={pos.y - NODE_H / 2 + 1.5} textAnchor="middle" fontSize={8.5} fontWeight="bold" fill="#e2e8f0">{n.tagName.trim()}</text>
+                  </g>
+                )}
               </g>
             );
           })}

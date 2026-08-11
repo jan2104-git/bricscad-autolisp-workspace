@@ -4,9 +4,11 @@ import { SavedPanel, PanelCircuit, PanelHeaderInfo, PanelPhaseConfig, PanelPhase
 import { SldEquipmentKind, SldEquipmentNode } from '../types/sld';
 import { computePanelTotals, getCircuitPoles, buildPanelScheduleGrid, buildPanelBannerText, PanelScheduleSlot, findFreeCircuitSlot, syncLoadSchedulePanels } from '../utils/necCalculator';
 import { Plus, Trash2, ShieldCheck, X } from 'lucide-react';
+import SectionTitle from './ui/SectionTitle';
+import Button from './ui/Button';
 
 const LINK_KIND_LABELS: Record<SldEquipmentKind, string> = {
-  transformer: 'Transformer', meter: 'Utility Meter', panel: 'Panel', subPanel: 'Sub Panel', evCharger: 'EV Charger'
+  transformer: 'Transformer', panel: 'Panel', subPanel: 'Sub Panel', evCharger: 'EV Charger'
 };
 
 interface PanelLoadScheduleProps {
@@ -16,12 +18,13 @@ interface PanelLoadScheduleProps {
   updateLayouts: (updated: LayoutConfig[], shouldSaveLisp?: boolean) => void;
   saveLispToDisk: (updated: LayoutConfig[]) => void;
   onNavigateToSheet?: (sheetName: string) => void; // switches the Sheet picker to a panel's real sheet instead of just reporting it's elsewhere
+  notesLibrary?: string[]; // Template Manager > Notes Library — quick-pick source for the optional Footer Note row below
 }
 
 const PHASE_CONFIGS: PanelPhaseConfig[] = ['1PH 2W', '1PH 3W', '3PH 3W', '3PH 4W'];
 
-const inputCls = "bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono";
-const cellInputCls = "w-full bg-surface-2 border border-border/80 px-1.5 py-1 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono";
+const inputCls = "bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono";
+const cellInputCls = "w-full bg-surface-2 border border-border/80 px-1.5 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono";
 
 function formatVA(n: number): string {
   return n.toLocaleString('en-US', { maximumFractionDigits: 0 });
@@ -60,7 +63,8 @@ export default function PanelLoadSchedule({
   selectedLayoutIndex,
   updateLayouts,
   saveLispToDisk,
-  onNavigateToSheet
+  onNavigateToSheet,
+  notesLibrary
 }: PanelLoadScheduleProps) {
   const panels = getLoadSchedulePanels(layout);
 
@@ -374,7 +378,7 @@ export default function PanelLoadSchedule({
   if (linkablePanelNodes.length === 0) {
     return (
       <div className="flex flex-col gap-3">
-        <h4 className="text-xs font-mono font-bold text-accent uppercase tracking-wider">Load Schedule ({layout.name})</h4>
+        <SectionTitle>Load Schedule ({layout.name})</SectionTitle>
         <div className="flex flex-col items-center justify-center text-ink-muted py-12 text-center bg-surface-2/20 border border-border rounded-lg gap-3">
           <ShieldCheck className="w-8 h-8 opacity-20 text-accent" />
           <p className="italic text-xs font-mono text-ink-muted">No Panel/Sub Panel exists in Equipment Details yet — add one there first, then its Load Schedule shows up here.</p>
@@ -386,7 +390,7 @@ export default function PanelLoadSchedule({
   if (!panel) {
     return (
       <div className="flex flex-col gap-3">
-        <h4 className="text-xs font-mono font-bold text-accent uppercase tracking-wider">Load Schedule ({layout.name})</h4>
+        <SectionTitle>Load Schedule ({layout.name})</SectionTitle>
         {tabBar}
         <div className="flex flex-col items-center justify-center text-ink-muted py-12 text-center bg-surface-2/20 border border-border rounded-lg gap-3">
           <ShieldCheck className="w-8 h-8 opacity-20 text-accent" />
@@ -419,7 +423,7 @@ export default function PanelLoadSchedule({
           type="text"
           value={c.isSpace ? 'SPACE' : c.name}
           disabled={c.isSpace}
-          onChange={e => patchCircuit(c.id, { name: e.target.value, nameAuto: false })}
+          onChange={e => patchCircuit(c.id, { name: e.target.value.toUpperCase(), nameAuto: false })}
           className={cellInputCls + (c.isSpace ? " opacity-50" : "")}
         />
         <label className="flex items-center gap-0.5 text-[8px] text-ink-muted shrink-0" title="No load — spare space">
@@ -467,7 +471,7 @@ export default function PanelLoadSchedule({
 
   return (
     <div className="flex flex-col gap-3">
-      <h4 className="text-xs font-mono font-bold text-accent uppercase tracking-wider">Load Schedule ({layout.name})</h4>
+      <SectionTitle>Load Schedule ({layout.name})</SectionTitle>
 
       {tabBar}
 
@@ -490,7 +494,7 @@ export default function PanelLoadSchedule({
           <input
             type="text"
             value={newSheetName}
-            onChange={e => setNewSheetName(e.target.value)}
+            onChange={e => setNewSheetName(e.target.value.toUpperCase())}
             onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleAddSheet(); } }}
             className={inputCls + " w-28"}
           />
@@ -515,18 +519,19 @@ export default function PanelLoadSchedule({
               <input type="checkbox" checked={!!panel.header.isNew} onChange={e => patchHeader({ isNew: e.target.checked, isNewAuto: false })} className="rounded bg-surface-2 border-border" />
               (N)
             </label>
-            <input type="text" value={panel.header.panelName} onChange={e => patchHeader({ panelName: e.target.value, panelNameAuto: false })} className={inputCls + " w-full"} />
+            <input type="text" value={panel.header.panelName} onChange={e => patchHeader({ panelName: e.target.value.toUpperCase(), panelNameAuto: false })} className={inputCls + " w-full"} />
           </div>
         </div>
         <div>
           <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Rating (A)</label>
-          <input type="number" value={panel.header.ratingAmps ?? ''} onChange={e => patchHeader({ ratingAmps: e.target.value === '' ? undefined : Number(e.target.value), ratingAmpsAuto: false })} className={inputCls + " w-full"} />
+          <input type="number" required value={panel.header.ratingAmps ?? ''} onChange={e => patchHeader({ ratingAmps: e.target.value === '' ? undefined : Number(e.target.value), ratingAmpsAuto: false })} className={inputCls + " w-full"} />
         </div>
         <div>
           <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Voltage LL / LN</label>
           <div className="flex items-center gap-1">
             <input
               type="number"
+              required
               value={panel.header.voltageLL ?? ''}
               onChange={e => patchHeader({ voltageLL: e.target.value === '' ? undefined : Number(e.target.value), voltageAuto: false })}
               className={inputCls + " w-full"}
@@ -534,6 +539,7 @@ export default function PanelLoadSchedule({
             <span className="text-ink-muted">/</span>
             <input
               type="number"
+              required
               value={panel.header.voltageLN ?? ''}
               onChange={e => patchHeader({ voltageLN: e.target.value === '' ? undefined : Number(e.target.value), voltageAuto: false })}
               className={inputCls + " w-full"}
@@ -561,22 +567,24 @@ export default function PanelLoadSchedule({
                 type="button"
                 onClick={() => setAddPoles(p)}
                 title={`${p}-pole breaker — spans ${p} row${p > 1 ? 's' : ''}`}
-                className={`px-2 py-1 rounded font-mono font-bold text-[10px] transition-all ${
-                  addPoles === p ? 'bg-ok text-white' : 'text-ink-muted hover:text-ink'
+                className={`px-2 py-1 rounded font-mono font-bold text-[10px] transition-all cursor-pointer ${
+                  addPoles === p
+                    ? 'option-block-opened'
+                    : 'bg-surface-2/60 text-ink-muted option-block-hovered border border-transparent'
                 }`}
               >
-                {p}
+                {p}P
               </button>
             ))}
           </div>
-          <button
-            type="button"
+          <Button
+            variant="ok"
             onClick={handleAddCircuit}
-            className="px-2.5 py-1 bg-ok hover:bg-ok text-white rounded font-mono font-bold text-[10px] uppercase tracking-wider flex items-center gap-1 transition-all"
+            className="inline-flex items-center gap-1 !px-2.5 !py-1"
           >
             <Plus className="w-3 h-3" />
             Add Circuit
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -649,6 +657,37 @@ export default function PanelLoadSchedule({
               </tr>
             </tfoot>
           </table>
+        </div>
+      )}
+
+      {/* Optional Footer Note — prints as its own full-width row at the bottom of this panel's
+          real Load Calculations Schedule table (see buildLoadScheduleTableGrid) when non-blank;
+          left empty, nothing extra is added. */}
+      {panel && (
+        <div className="flex items-end gap-2">
+          <div className="flex-1">
+            <label className="block text-[10px] uppercase font-mono font-bold text-ink-muted tracking-wider mb-1">Footer Note (optional)</label>
+            <input
+              type="text"
+              value={panel.header.footerNote || ''}
+              onChange={e => patchHeader({ footerNote: e.target.value.toUpperCase() })}
+              placeholder="e.g. LOAD MANAGEMENT LIMITS TOTAL CURRENT PER PHASE TO..."
+              className={inputCls + " w-full"}
+            />
+          </div>
+          {notesLibrary && notesLibrary.length > 0 && (
+            <select
+              value=""
+              onChange={e => { if (e.target.value) patchHeader({ footerNote: e.target.value }); }}
+              className={inputCls + " max-w-[160px]"}
+              title="Insert from Notes Library"
+            >
+              <option value="">+ From Library…</option>
+              {notesLibrary.map((note, idx) => (
+                <option key={idx} value={note}>{note.slice(0, 45)}{note.length > 45 ? "…" : ""}</option>
+              ))}
+            </select>
+          )}
         </div>
       )}
 

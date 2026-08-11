@@ -18,25 +18,36 @@ import {
   getLoadSchedulePanels,
   getAllLoadSchedulePanels,
   loadScheduleBlockName,
-  applyAutoSheetTitles
+  applyAutoSheetTitles,
+  projectCommandSlug,
+  generatePythonController
 } from "./utils/lispGenerator";
 import { PanelHeaderInfo, PanelPhaseConfig, SavedPanel } from "./types/nec";
 import { SldEquipmentKind } from "./types/sld";
+import { syncLoadSchedulePanels } from "./utils/necCalculator";
 import { generateMultiSheetPdf, downloadPdf } from "./utils/pdfGenerator";
 import WireSizer from "./components/WireSizer";
 import OcpdSizer from "./components/OcpdSizer";
 import EquipmentTagList from "./components/EquipmentTagList";
-import SldMiniPreview from "./components/SldMiniPreview";
 import ConduitSchedule from "./components/ConduitSchedule";
 import VoltageDropSchedule from "./components/VoltageDropSchedule";
 import PanelLoadSchedule from "./components/PanelLoadSchedule";
 import LookupTables from "./components/LookupTables";
+import SpecSheetsManager from "./components/SpecSheetsManager";
 import TemplateBlockPreview from "./components/TemplateBlockPreview";
 import SheetPdfPreview from "./components/SheetPdfPreview";
 import NotesEditor, { parseNotesItems, formatNotesContent } from "./components/NotesEditor";
+import Card from "./components/ui/Card";
+import SectionTitle from "./components/ui/SectionTitle";
+import Badge from "./components/ui/Badge";
+import Button from "./components/ui/Button";
+import { clampPopupX, clampPopupY } from "./utils/popupPosition";
 import revisionReasonsConfig from "./config/revisionReasons.json";
 import labelsConfig from "./config/labels.json";
 import defaultsLibraryCategoriesConfig from "./config/defaultsLibraryCategories.json";
+import workspaceTabsConfig from "./config/workspaceTabs.json";
+import sampleDefaultsConfig from "./config/sampleDefaults.json";
+import FeedbackTab from "./components/FeedbackTab";
 import { 
   Copy,
   Check,
@@ -47,8 +58,13 @@ import {
   FileCode2,
   Save,
   Cpu,
+  Layers,
+  Zap,
+  RotateCcw,
   ArrowUp,
   ArrowDown,
+  ArrowRight,
+  ArrowLeft,
   ClipboardList,
   BookOpen,
   Lock,
@@ -60,16 +76,43 @@ import {
   Settings,
   Pencil,
   UserPlus,
-  Key,
   Users,
+  Palette,
   ImagePlus,
   Search,
   CheckSquare,
   Square,
   GitBranch,
-  Zap,
-  RefreshCcw
+  RefreshCcw,
+  Sun,
+  Moon,
+  FilePlus,
+  FolderOpen,
+  MessageSquare,
+  Filter
 } from "lucide-react";
+
+export interface ThemeVariant {
+  id: string;
+  name: string;
+  active: string;
+  hover: string;
+  border: string;
+  previewBg: string;
+  description: string;
+}
+
+export const THEME_VARIANTS: ThemeVariant[] = [
+  { id: "standard", name: "Standard Theme", active: "#c00000", hover: "#a00000", border: "#000000", previewBg: "#2e0000", description: "Standard CAD red theme with exact vivid red shade active in both default (light) and dark mode" },
+  { id: "maroon", name: "Deep Maroon", active: "#4a0700", hover: "#660e03", border: "#000000", previewBg: "#220b0e", description: "Classic rich dark maroon industrial CAD theme" },
+  { id: "rose", name: "Crimson Rose", active: "#701128", hover: "#8c1735", border: "#360410", previewBg: "#290710", description: "Vibrant burgundy red accent theme" },
+  { id: "emerald", name: "Emerald Forest", active: "#064e3b", hover: "#047857", border: "#022c22", previewBg: "#06231c", description: "Deep dark green NEC electrical engineering theme" },
+  { id: "cobalt", name: "Midnight Cobalt", active: "#1e3a8a", hover: "#1d4ed8", border: "#0f172a", previewBg: "#0f1c3f", description: "Deep navy cobalt blue workstation style" },
+  { id: "amethyst", name: "Royal Amethyst", active: "#4c1d95", hover: "#6d28d9", border: "#2e1065", previewBg: "#1e0a38", description: "Sleek deep purple violet accent" },
+  { id: "cyan", name: "Cyber Cyan", active: "#0891b2", hover: "#06b6d4", border: "#164e63", previewBg: "#0e303b", description: "Modern teal cyber cyan high-contrast theme" },
+  { id: "amber", name: "Burnt Amber", active: "#78350f", hover: "#b45309", border: "#451a03", previewBg: "#2b1406", description: "Warm bronze amber metallic palette" },
+  { id: "slate", name: "Charcoal Slate", active: "#334155", hover: "#475569", border: "#0f172a", previewBg: "#1e293b", description: "Minimalist dark slate monochrome" },
+];
 
 // Default MLeader + MText label for G-01's Location Map / Vicinity Map blocks — applies until
 // the user right-clicks and overrides it, so the common case needs no manual entry.
@@ -83,10 +126,44 @@ function cycleValue<T>(order: readonly T[], current: T, dir: 1 | -1): T {
   return order[nextIdx];
 }
 
+// Sets a controlled <input>/<textarea>'s value the way a real user keystroke would, so React's
+// own onChange fires with the new value — a plain `el.value = x` doesn't trigger React's
+// synthetic event system, since React tracks value changes through the native setter it patched.
+// Used by the Excel-style grid-cell paste (Ctrl+V) below to push pasted text into a table cell
+// without needing every table component to wire up its own paste handler.
+function setReactControlledValue(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto = el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+  setter?.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+// A "grid cell" for Ctrl+C/Ctrl+V purposes — any text/number input or textarea living inside a
+// table cell (the Load Schedule, Conduit Schedule, Voltage Drop, Lookup Tables, etc.), as opposed
+// to a plain standalone form field elsewhere in the app. Scoping to <td>/<th> keeps this from
+// hijacking Ctrl+C/V on ordinary fields like Project Name.
+function isGridCell(el: Element | null): el is HTMLInputElement | HTMLTextAreaElement {
+  if (!el) return false;
+  if (el.tagName !== "INPUT" && el.tagName !== "TEXTAREA") return false;
+  return !!el.closest("td, th");
+}
+
+// Whether a grid cell currently has a highlighted text selection (as opposed to just a blinking
+// cursor) — when it does, Ctrl+C/V should fall through to the browser's normal substring
+// copy/paste instead of the whole-cell Excel-style behavior. Wrapped in try/catch because
+// selectionStart/End throw on input types that don't support text selection (e.g. type="number").
+function gridCellHasSelection(el: HTMLInputElement | HTMLTextAreaElement): boolean {
+  try {
+    return el.selectionStart !== el.selectionEnd;
+  } catch {
+    return false;
+  }
+}
+
 // A brand-new project's blank ProjectInfo — shared between the initial useState fallback and the
 // "Reset Inputs" button so both produce the exact same blank slate.
 const BLANK_PROJECT_INFO: ProjectInfo = {
-  projectName: "",
+  projectName: sampleDefaultsConfig.defaultProjectName,
   address: "",
   city: "",
   state: "",
@@ -97,6 +174,18 @@ const BLANK_PROJECT_INFO: ProjectInfo = {
   utility: "",
   projectScope: DEFAULT_PROJECT_SCOPE
 };
+
+// One full (projectInfo + layouts) snapshot for multi-project support — the header's "New
+// Project" / "Projects" buttons switch between these. The currently active project's data IS the
+// live layouts/projectInfo state (same as before this existed); this list only holds every OTHER
+// saved snapshot, refreshed with the current state right before a switch/new so nothing is lost.
+interface SavedProject {
+  id: string;
+  name: string;
+  projectInfo: ProjectInfo;
+  layouts: LayoutConfig[];
+  updatedAt: string;
+}
 
 // Strips the "(Table)"/"(MText)" suffix for display — the block name itself ("TEMPLATE BLOCK")
 // already matches the real dynamic block name inside the .dwg, so no aliasing is needed.
@@ -189,6 +278,46 @@ function composeProjectScopeText(info: ProjectInfo): string {
 }
 
 export default function App() {
+  // Per-tester links — a UAT tester with no company login opens yoursite.com/p/<slug> and lands
+  // straight in a project scoped to just them, restricted to the Electrical Calculations tab
+  // (see ELECTRICAL-ONLY tester lockdown below); everyone else (the bare "/" URL) is admin mode
+  // with the full app. Parsed once — this app never client-side navigates between different slugs
+  // mid-session, and is read before any state that needs to know about it (activeWorkspaceTab's
+  // initializer included).
+  const testerSlug = (() => {
+    const m = window.location.pathname.match(/^\/p\/([\w-]+)/);
+    return m ? m[1] : null;
+  })();
+
+  // Developer Mode vs Admin Mode — only meaningful for this non-tester ("/") app instance, a
+  // separate axis from testerSlug above. Developer Mode sandboxes work to the single project
+  // named "TEST" (New Project/Projects switching hidden, Project Name locked) so day-to-day
+  // development/testing never touches real project data; Admin Mode is the existing full app,
+  // and additionally auto-saves the active project to the server under a fixed "admin" slug (see
+  // the debounced effect near the tester auto-save one) so it shows up in Settings > UAT Report
+  // alongside real testers instead of staying local-only. A free toggle, not gated by
+  // ADMIN_ACCESS_CODE. Defaults to "admin" so existing sessions/data aren't suddenly locked down.
+  const [appMode, setAppModeState] = useState<"developer" | "admin">(() => {
+    try { return (localStorage.getItem("bricscad_app_mode") as "developer" | "admin") || "admin"; } catch { return "admin"; }
+  });
+
+  // UAT module catalog (src/config/uatModules.json) — each module names which workspace tabs a
+  // tester assigned to it can see. Loaded once for both the admin (module picker/manager in
+  // Settings) and a tester (to resolve their own moduleId into visibleTabs).
+  // visibleSubTabs restricts sub-tabs WITHIN an already-visible top-level tab (see
+  // UAT_MODULE_SUB_TAB_OPTIONS below) — keyed by the parent tab's id. A parent tab with no entry
+  // here (or an entry that lists every one of its sub-tab options) is unrestricted: all of its
+  // sub-tabs show. This keeps every module saved before sub-tab control existed valid as-is.
+  interface UatModule { id: string; name: string; description: string; visibleTabs: string[]; visibleSubTabs?: Record<string, string[]>; }
+  const [uatModules, setUatModules] = useState<UatModule[]>([]);
+  const loadUatModules = () => {
+    return fetch("/api/config-file/uatModules.json")
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => { if (data?.content) setUatModules(JSON.parse(data.content)); })
+      .catch(err => console.error("Failed to load UAT modules:", err));
+  };
+  useEffect(() => { loadUatModules(); }, []);
+
   const [layouts, setLayouts] = useState<LayoutConfig[]>(() => {
     try {
       const saved = localStorage.getItem("bricscad_layouts_config");
@@ -270,22 +399,23 @@ export default function App() {
             };
           });
 
-          // Re-header any pre-existing "VOLTAGE DROP" block created before Source/Termination/
-          // Circuit Type/Conduit Type/Parallel Sets/Ambient Temp were added as their own columns
-          // — the underlying voltageDropRows data already has these fields, they just weren't
-          // being shown in the actual generated table.
+          // Re-header any pre-existing "VOLTAGE DROP" block created before every input column
+          // (including the two Resistance columns) was shown in the actual generated table — the
+          // underlying voltageDropRows data already has these fields, they just weren't being
+          // printed. Kept in sync with buildVoltageDropTableRows (lispGenerator.ts) and
+          // voltageDropBlockDefaults (VoltageDropSchedule.tsx).
           currentBlocks = currentBlocks.map(b => {
             if (!b.isCustomTable || !b.customTableProps || !b.name.toUpperCase().includes("VOLTAGE DROP")) return b;
-            const correctHeaders = ["CIRCUIT TAG", "SOURCE", "TERMINATION", "CONDUIT TYPE", "CIRCUIT LENGTH", "PARALLEL SETS", "LOAD CURRENT", "CONDUCTOR SIZE & MAT", "VOLTAGE DROP (V)", "VOLTAGE DROP (%)"];
-            // Total width kept at 2'-5 11/16" (29.6875") after dropping Circuit Type + Ambient Temp.
-            const correctColWidths = [2.6473, 3.4035, 3.4035, 2.6473, 2.6473, 2.4581, 2.6473, 3.7818, 3.0253, 3.0253];
+            const correctHeaders = ["SOURCE", "TERMINATION", "TAG", "CONDUIT TYPE", "CURRENT", "VOLTAGE", "LENGTH (FT)", "# SETS PARALLEL", "CONDUCTOR", "MATERIAL", "R @75°C (Ω/FT)", "R @2%DB (Ω/FT)", "%V.DROP"];
+            // Total width kept at 2'-5 11/16" (29.6875").
+            const correctColWidths = [3.7, 3.7, 1.3, 2.4, 1.6, 1.6, 1.9, 1.8, 2.5, 1.3, 2.6, 2.6, 2.6875];
             if (JSON.stringify(b.customTableProps.headers) === JSON.stringify(correctHeaders)
                 && JSON.stringify(b.customTableProps.colWidths) === JSON.stringify(correctColWidths)) return b;
             return {
               ...b,
               customTableProps: {
                 ...b.customTableProps,
-                numCols: 10,
+                numCols: 13,
                 headers: correctHeaders,
                 colWidths: correctColWidths,
                 rowsData: undefined
@@ -323,49 +453,200 @@ export default function App() {
     return DEFAULT_LAYOUTS_CONFIG;
   });
   const [newLayoutName, setNewLayoutName] = useState<string>("");
-  const [activeTab, setActiveTab] = useState<string>("E-03");
+  const [activeTab, setActiveTab] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem("bricscad_active_tab");
+      if (saved && layouts.some(l => l.name === saved)) return saved;
+    } catch {}
+    return "E-03";
+  });
   const [activeEditorFile, setActiveEditorFile] = useState<"lsp">("lsp");
   const [copied, setCopied] = useState<boolean>(false);
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [editingNames, setEditingNames] = useState<Record<number, string>>({});
-  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<"sequence" | "blocks" | "general" | "electrical" | "lisp" | "settings">("blocks");
+  const WORKSPACE_TABS = ["sequence", "blocks", "general", "electrical", "lisp", "feedback", "settings"] as const;
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<"sequence" | "blocks" | "general" | "electrical" | "lisp" | "feedback" | "settings">(() => {
+    // Tester links are scoped to Electrical Calculations only — always start there, never restore
+    // an admin's last-used tab from this browser's localStorage.
+    if (testerSlug) return "electrical";
+    try {
+      const saved = localStorage.getItem("bricscad_active_workspace_tab");
+      if (saved && (WORKSPACE_TABS as readonly string[]).includes(saved)) return saved as typeof WORKSPACE_TABS[number];
+    } catch {}
+    return "blocks";
+  });
   const [lispSubTab, setLispSubTab] = useState<"lisp" | "json">("lisp");
   const [configFiles, setConfigFiles] = useState<string[]>([]);
   const [activeConfigFile, setActiveConfigFile] = useState<string>("");
   const [configFileContent, setConfigFileContent] = useState<string>("");
   const [configFileError, setConfigFileError] = useState<string>("");
   const [configSaveStatus, setConfigSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const ELECTRICAL_CALC_TABS = ["inputs", "ocpd", "wiresize", "conduit", "loadschedule", "voltagedrop"] as const;
   const [activeElectricalCalcTab, setActiveElectricalCalcTab] = useState<
     "inputs" | "ocpd" | "wiresize" | "conduit" | "loadschedule" | "voltagedrop"
-  >("inputs");
-  const [activeOcpdCalcSheet, setActiveOcpdCalcSheet] = useState<string>("");
-  const [activeWiresizeCalcSheet, setActiveWiresizeCalcSheet] = useState<string>("");
-  const [activeConduitCalcSheet, setActiveConduitCalcSheet] = useState<string>("");
-  const [activeLoadScheduleCalcSheet, setActiveLoadScheduleCalcSheet] = useState<string>("");
-  const [activeVoltageDropCalcSheet, setActiveVoltageDropCalcSheet] = useState<string>("");
-  const [activeSettingsSubTab, setActiveSettingsSubTab] = useState<"users" | "permissions">("users");
-
-  // User Access Control List state
-  interface UserEntry {
-    id: string;
-    username: string;
-    role: "Admin" | "CAD Designer" | "Engineer" | "Viewer";
-    status: "Active" | "Inactive";
-    lastAccess: string;
-  }
-  const [userList, setUserList] = useState<UserEntry[]>(() => {
+  >(() => {
     try {
-      const saved = localStorage.getItem("bricscad_user_entries");
+      const saved = localStorage.getItem("bricscad_active_electrical_calc_tab");
+      if (saved && (ELECTRICAL_CALC_TABS as readonly string[]).includes(saved)) return saved as typeof ELECTRICAL_CALC_TABS[number];
+    } catch {}
+    return "inputs";
+  });
+  // Which sheet each Electrical Calculations sub-tab was last viewing — restored on load same as
+  // activeTab/activeWorkspaceTab/activeElectricalCalcTab above; resolveCalcSheet/resolveLoadScheduleSheet
+  // already fall back gracefully if the saved sheet name no longer exists (deleted since).
+  const loadCalcSheet = (key: string): string => {
+    try {
+      const saved = localStorage.getItem(key);
+      if (saved && layouts.some(l => l.name === saved)) return saved;
+    } catch {}
+    return "";
+  };
+  // DOM node the "Electric Calculations" tab's sticky OCPD/Wire Size preview sidebar renders
+  // into — WireSizer portals its preview column here (see previewPortalEl prop) so that column
+  // stays pinned in a fixed-width pane while the rest of the tab (equipment fields, wire sizer
+  // form, conduit schedule) scrolls independently in the remaining space.
+  const [wireSizerPreviewEl, setWireSizerPreviewEl] = useState<HTMLDivElement | null>(null);
+  const [activeOcpdCalcSheet, setActiveOcpdCalcSheet] = useState<string>(() => loadCalcSheet("bricscad_active_ocpd_sheet"));
+  const [activeWiresizeCalcSheet, setActiveWiresizeCalcSheet] = useState<string>(() => loadCalcSheet("bricscad_active_wiresize_sheet"));
+  const [activeConduitCalcSheet, setActiveConduitCalcSheet] = useState<string>(() => loadCalcSheet("bricscad_active_conduit_sheet"));
+  const [activeLoadScheduleCalcSheet, setActiveLoadScheduleCalcSheet] = useState<string>(() => loadCalcSheet("bricscad_active_loadschedule_sheet"));
+  const [activeVoltageDropCalcSheet, setActiveVoltageDropCalcSheet] = useState<string>(() => loadCalcSheet("bricscad_active_voltagedrop_sheet"));
+  useEffect(() => {
+    try { localStorage.setItem("bricscad_active_ocpd_sheet", activeOcpdCalcSheet); } catch {}
+  }, [activeOcpdCalcSheet]);
+  useEffect(() => {
+    try { localStorage.setItem("bricscad_active_wiresize_sheet", activeWiresizeCalcSheet); } catch {}
+  }, [activeWiresizeCalcSheet]);
+  useEffect(() => {
+    try { localStorage.setItem("bricscad_active_conduit_sheet", activeConduitCalcSheet); } catch {}
+  }, [activeConduitCalcSheet]);
+  useEffect(() => {
+    try { localStorage.setItem("bricscad_active_loadschedule_sheet", activeLoadScheduleCalcSheet); } catch {}
+  }, [activeLoadScheduleCalcSheet]);
+  useEffect(() => {
+    try { localStorage.setItem("bricscad_active_voltagedrop_sheet", activeVoltageDropCalcSheet); } catch {}
+  }, [activeVoltageDropCalcSheet]);
+  const [activeSettingsSubTab, setActiveSettingsSubTab] = useState<"links" | "modules" | "projectinfo" | "themes">("links");
+  // Settings > UAT Report filters — client-side text filters over the flattened
+  // {user, projectName, blockStatus} rows built from serverProjects below.
+  const [projectInfoFilterUser, setProjectInfoFilterUser] = useState("");
+  const [projectInfoFilterProject, setProjectInfoFilterProject] = useState("");
+  const [newTesterName, setNewTesterName] = useState("");
+  const [newTesterModuleId, setNewTesterModuleId] = useState("electrical-calcs");
+  // Set while editing an existing user (Users table's Edit/pencil button) — repurposes the "Add
+  // User" form fields above the table into an edit form for this slug instead of creating a new
+  // user, mirroring how the Modules sub-tab's own edit button reuses its "Add New Module" form.
+  const [editingTesterSlug, setEditingTesterSlug] = useState<string | null>(null);
+  // Keeps the "New Link" module picker pointed at a module that actually still exists. Without
+  // this, the "electrical-calcs" literal above (or a since-deleted module a user had picked)
+  // stays selected in state even after that module is gone from the catalog — the <select> then
+  // visually renders whatever module happens to be first while state silently still holds the
+  // dangling id, so "New Link" creates a tester pointed at a module that resolves to nothing
+  // (falls back to Electrical Inputs only, with no visible sign why).
+  useEffect(() => {
+    if (uatModules.length === 0) return;
+    if (!uatModules.some(m => m.id === newTesterModuleId)) {
+      setNewTesterModuleId(uatModules[0].id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uatModules]);
+  const [newModuleName, setNewModuleName] = useState("");
+  const [newModuleDescription, setNewModuleDescription] = useState("");
+  const [newModuleTabs, setNewModuleTabs] = useState<string[]>(["electrical"]);
+  // Sub-tab restrictions being edited, keyed by parent tab id — only meaningful (and only shown
+  // in the form) for a parent that's also checked in newModuleTabs. Absent key = unrestricted
+  // (every sub-tab of that parent visible), matching visibleSubTabs' own default semantics.
+  const [newModuleSubTabs, setNewModuleSubTabs] = useState<Record<string, string[]>>({});
+  // Non-null while the "Add New Module" form is instead editing an existing module — keeps that
+  // module's original id (tester links reference it as a foreign key) while letting name/
+  // description/visibleTabs change. Null means the form is in "create new" mode.
+  const [editingModuleId, setEditingModuleId] = useState<string | null>(null);
+  // Which workspace tabs a UAT module can expose to a tester — mirrors WORKSPACE_TABS minus
+  // "settings" (always admin-only, never assignable to a tester link) and "feedback" (always
+  // visible to every tester regardless of module — see the FEEDBACK tab pill below).
+  const UAT_MODULE_TAB_OPTIONS: { id: string; label: string }[] = workspaceTabsConfig;
+
+  // Sub-tabs a module can further restrict WITHIN a top-level tab it already exposes — keyed by
+  // the parent tab's id, values match the literal keys each parent's own sub-tab state uses
+  // (activeSheetSlide / activeInputSubTab / activeElectricalCalcTab / lispSubTab) so filtering can
+  // compare directly against them. "sequence" has no sub-tabs, so it has no entry here.
+  const UAT_MODULE_SUB_TAB_OPTIONS: Record<string, { id: string; label: string }[]> = {
+    blocks: [
+      { id: "inputs", label: "Inputs (Blocks)" },
+      { id: "tables", label: "Tables" },
+      { id: "layout", label: "Preview" }
+    ],
+    general: [
+      { id: "general", label: "General Inputs" },
+      { id: "library", label: "Library" },
+      { id: "specs", label: "Spec Sheets" },
+      { id: "nectables", label: "NEC Code Tables" }
+    ],
+    electrical: [
+      { id: "inputs", label: "Inputs" },
+      { id: "ocpd", label: "OCPD" },
+      { id: "wiresize", label: "Wire Size" },
+      { id: "loadschedule", label: "Load Schedule" },
+      { id: "voltagedrop", label: "Voltage Drop" }
+    ],
+    lisp: [
+      { id: "lisp", label: "LISP Code" },
+      { id: "json", label: "JSON Config" }
+    ]
+  };
+
+  const [themeVariant, setThemeVariant] = useState<string>(() => {
+    try { return localStorage.getItem("bricscad_theme_variant") || "standard"; } catch { return "standard"; }
+  });
+
+  const [customTheme, setCustomTheme] = useState<{ active: string; hover: string; border: string; previewBg: string }>(() => {
+    try {
+      const saved = localStorage.getItem("bricscad_custom_theme");
       if (saved) return JSON.parse(saved);
     } catch {}
-    return [
-      { id: "1", username: "admin@example.com", role: "Admin", status: "Active", lastAccess: "Today" },
-      { id: "2", username: "engineer@example.com", role: "Engineer", status: "Active", lastAccess: "Yesterday" },
-      { id: "3", username: "cad_designer@example.com", role: "CAD Designer", status: "Active", lastAccess: "3 days ago" }
-    ];
+    return { active: "#4a0700", hover: "#660e03", border: "#000000", previewBg: "#220b0e" };
   });
-  const [newUsername, setNewUsername] = useState<string>("");
-  const [newUserRole, setNewUserRole] = useState<"Admin" | "CAD Designer" | "Engineer" | "Viewer">("CAD Designer");
+
+  useEffect(() => {
+    let active = "#4a0700";
+    let hover = "#660e03";
+    let border = "#000000";
+    let previewBg = "#220b0e";
+
+    if (themeVariant === "custom") {
+      active = customTheme.active;
+      hover = customTheme.hover;
+      border = customTheme.border;
+      previewBg = customTheme.previewBg;
+    } else {
+      const variant = THEME_VARIANTS.find(v => v.id === themeVariant) || THEME_VARIANTS[0];
+      active = variant.active;
+      hover = variant.hover;
+      border = variant.border;
+      previewBg = variant.previewBg;
+    }
+
+    document.documentElement.style.setProperty('--maroon-active', active);
+    document.documentElement.style.setProperty('--maroon-hover', hover);
+    document.documentElement.style.setProperty('--maroon-border', border);
+    document.documentElement.style.setProperty('--preview-bg', previewBg);
+    // --accent/--hover/--tab-accent drive every bg-accent/border-accent button app-wide (Equipment
+    // Details "+Add" buttons, primary buttons, the top toolbar) — without these, picking a preset
+    // only changed the tab bar and left every other maroon-branded element on the fixed default.
+    document.documentElement.style.setProperty('--accent', active);
+    document.documentElement.style.setProperty('--hover', hover);
+    document.documentElement.style.setProperty('--tab-accent', active);
+
+    try {
+      localStorage.setItem("bricscad_theme_variant", themeVariant);
+      localStorage.setItem("bricscad_custom_theme", JSON.stringify(customTheme));
+    } catch {}
+  }, [themeVariant, customTheme]);
+
+  // Descriptive role label on a Users entry — purely informational (who this person is on the
+  // team); moduleId is what actually drives their tab/sub-tab access, set separately below.
+  const USER_ROLE_OPTIONS = ["Admin", "Designer", "Engineer", "QC", "Viewer"] as const;
+  const [newTesterRole, setNewTesterRole] = useState<string>("Designer");
   const [activeInputSubTab, setActiveInputSubTab] = useState<"general" | "specs" | "nectables" | "library">("general");
   const [activeLibrarySection, setActiveLibrarySection] = useState<"notes" | "mleaders" | "defaults">("notes");
   const [selectedMleaderLibrarySheet, setSelectedMleaderLibrarySheet] = useState("");
@@ -380,10 +661,8 @@ export default function App() {
     "logo" | "system" | "projectinfo" | "revhistory" | "companyinfo" | "sheetinfo"
   >("logo");
   const [showMapper, setShowMapper] = useState(false);
-  const [hiddenTabs, setHiddenTabs] = useState<string[]>([]);
   const [exportPdfMenu, setExportPdfMenu] = useState<{ x: number; y: number } | null>(null);
   const [selectedPdfSheets, setSelectedPdfSheets] = useState<string[] | null>(null); // null = not yet touched, defaults to "all"
-  const [showTabVisibilityDropdown, setShowTabVisibilityDropdown] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">(() => {
     try {
       const saved = localStorage.getItem("bricscad_theme");
@@ -397,6 +676,19 @@ export default function App() {
       localStorage.setItem("bricscad_theme", theme);
     } catch {}
   }, [theme]);
+
+  // Remembers where you were — which sheet, which top-level tab, which Electrical Calculations
+  // sub-tab — so reopening the app lands back there instead of always resetting to E-03/Sheet
+  // Manager/Inputs.
+  useEffect(() => {
+    try { localStorage.setItem("bricscad_active_tab", activeTab); } catch {}
+  }, [activeTab]);
+  useEffect(() => {
+    try { localStorage.setItem("bricscad_active_workspace_tab", activeWorkspaceTab); } catch {}
+  }, [activeWorkspaceTab]);
+  useEffect(() => {
+    try { localStorage.setItem("bricscad_active_electrical_calc_tab", activeElectricalCalcTab); } catch {}
+  }, [activeElectricalCalcTab]);
 
   // Default template text blocks are edited via right-click > Edit, not direct typing
   const [editingBlockKey, setEditingBlockKey] = useState<string | null>(null);
@@ -427,6 +719,632 @@ export default function App() {
     } catch {}
     return BLANK_PROJECT_INFO;
   });
+
+  // Multi-project support (header's New Project / Projects buttons) — see SavedProject above.
+  const [savedProjects, setSavedProjects] = useState<SavedProject[]>(() => {
+    try {
+      const saved = localStorage.getItem("bricscad_projects_list");
+      if (saved) return JSON.parse(saved) as SavedProject[];
+    } catch {}
+    return [];
+  });
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(() => {
+    try { return localStorage.getItem("bricscad_active_project_id"); } catch { return null; }
+  });
+  const [showProjectsMenu, setShowProjectsMenu] = useState(false);
+  const projectsMenuRef = useRef<HTMLDivElement>(null);
+  const [renamingProjectId, setRenamingProjectId] = useState<"current" | string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+
+  // "New Project" name entry — a styled in-app modal instead of window.prompt(), which some
+  // embedded/webview hosts (this app is often run inside a VSCode webview) block outright, making
+  // "New Project" silently do nothing.
+  const [showNewProjectModal, setShowNewProjectModal] = useState(false);
+  const [newProjectNameDraft, setNewProjectNameDraft] = useState("");
+
+  // Header "Tools" sidebar — New Project / Projects / Project Status / Settings are used far less
+  // often than the theme toggle / Export PDF / Update Lisp, so they're tucked behind a single
+  // slide-out panel instead of crowding the header on every load.
+  const [showToolsSidebar, setShowToolsSidebar] = useState(false);
+
+  // Gates the auto-save effect below so it can never fire (and overwrite the tester's real saved
+  // project with a blank default) before their existing data has actually finished loading.
+  const [testerProjectLoaded, setTesterProjectLoaded] = useState(!testerSlug);
+
+  // A tester's one link/slug can hold MULTIPLE named projects (see server.ts's StoredTesterRecord)
+  // — these track which one is currently open and the lightweight list for the Projects switcher.
+  // Kept as id/name/updatedAt only (not full layouts/projectInfo) so switching projects doesn't
+  // mean holding every project's full data in memory at once.
+  interface TesterProjectSummary { id: string; name: string; updatedAt: string; }
+  const [testerProjects, setTesterProjects] = useState<TesterProjectSummary[]>([]);
+  const [activeTesterProjectId, setActiveTesterProjectId] = useState<string>("");
+  const [testerModuleId, setTesterModuleId] = useState<string>("");
+  // Admin-only "preview as" state — set when the admin opens a specific user's project from
+  // Settings > Users (handleLoadServerProject below), so the admin's own tab bar mirrors that
+  // user's assigned module (visibleTabs/visibleSubTabs) instead of showing every tab. Cleared by
+  // handleNewProject/handleLoadProject, which return the admin to their own unrestricted project.
+  const [adminViewingModuleId, setAdminViewingModuleId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!testerSlug) return;
+    (async () => {
+      try {
+        const res = await fetch(`/api/projects/${testerSlug}`);
+        let record: any;
+        if (res.ok) {
+          record = await res.json();
+        } else {
+          // Defensive fallback — normally generateTesterLink() already created this tester's
+          // record (with a first project) before handing out the link, so this only fires if a
+          // link somehow got shared before that finished. Derive a readable display name from the
+          // slug ("jane-doe-x7f3k2" -> "Jane Doe") for their first project.
+          const ownerName = testerSlug.replace(/-[a-z0-9]{6}$/i, "").replace(/-/g, " ")
+            .replace(/\b\w/g, c => c.toUpperCase());
+          const firstId = `p-${Date.now()}`;
+          const firstProject = { id: firstId, name: ownerName, layouts: DEFAULT_LAYOUTS_CONFIG, projectInfo: { ...BLANK_PROJECT_INFO, projectName: ownerName } };
+          const createRes = await fetch(`/api/projects/${testerSlug}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ownerName, activeProjectId: firstId, project: firstProject })
+          });
+          record = (await createRes.json()).record;
+        }
+        const projects = record.projects || [];
+        const activeId = record.activeProjectId || projects[0]?.id || "";
+        const active = projects.find((p: any) => p.id === activeId) || projects[0];
+        setTesterProjects(projects.map((p: any) => ({ id: p.id, name: p.name, updatedAt: p.updatedAt })));
+        setActiveTesterProjectId(activeId);
+        setTesterModuleId(record.moduleId || "");
+        setLayouts(active?.layouts && active.layouts.length > 0 ? active.layouts : DEFAULT_LAYOUTS_CONFIG);
+        setProjectInfo(active?.projectInfo && Object.keys(active.projectInfo).length > 0 ? active.projectInfo : BLANK_PROJECT_INFO);
+      } catch (err) {
+        console.error("Failed to load tester project:", err);
+      } finally {
+        setTesterProjectLoaded(true);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [testerSlug]);
+
+  // Debounced auto-save to the server for a tester's CURRENTLY OPEN project — the single choke
+  // point that covers every way layouts/projectInfo can change (updateLayouts, direct setLayouts
+  // in sync effects, updateProjectInfoSynced, etc.) instead of hunting down each call site
+  // individually. Which project this writes to is whatever activeTesterProjectId currently is.
+  useEffect(() => {
+    if (!testerSlug || !testerProjectLoaded || !activeTesterProjectId) return;
+    const t = setTimeout(() => {
+      const name = projectInfo.projectName?.trim() || "Untitled Project";
+      fetch(`/api/projects/${testerSlug}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          activeProjectId: activeTesterProjectId,
+          project: { id: activeTesterProjectId, name, layouts, projectInfo }
+        })
+      }).then(() => {
+        setTesterProjects(prev => prev.map(p => p.id === activeTesterProjectId
+          ? { ...p, name, updatedAt: new Date().toISOString() }
+          : p));
+      }).catch(err => console.error("Failed to auto-save tester project:", err));
+    }, 800);
+    return () => clearTimeout(t);
+  }, [testerSlug, testerProjectLoaded, activeTesterProjectId, layouts, projectInfo]);
+
+  // Admin Mode auto-save — mirrors the tester auto-save effect above but keys off a fixed "admin"
+  // slug (same /api/projects/:slug storage every tester record uses) so the admin's own UAT
+  // sign-off/feedback shows up as a row in Settings > UAT Report alongside real testers, instead of
+  // staying local-only. Uses activeProjectId (falling back to "default" before the admin's first
+  // project has been assigned one) so switching between the admin's own saved projects lands as
+  // separate projects under the same "admin" record, same as a tester's multi-project support.
+  useEffect(() => {
+    if (testerSlug || appMode !== "admin") return;
+    const t = setTimeout(() => {
+      const id = activeProjectId || "default";
+      const name = projectInfo.projectName?.trim() || "Untitled Project";
+      fetch(`/api/projects/admin`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ownerName: "Admin",
+          activeProjectId: id,
+          project: { id, name, layouts, projectInfo }
+        })
+      }).catch(err => console.error("Failed to auto-save admin project:", err));
+    }, 800);
+    return () => clearTimeout(t);
+  }, [testerSlug, appMode, activeProjectId, layouts, projectInfo]);
+
+  // Once both the tester's assigned module and the module catalog are loaded, jump off the
+  // "electrical" synchronous default (set in activeWorkspaceTab's initializer, before any of this
+  // could possibly be known yet) onto whichever tab that module actually leads with.
+  useEffect(() => {
+    if (!testerSlug && !adminViewingModuleId) return;
+    // Falls back to the catalog's first module when testerModuleId doesn't resolve (empty,
+    // legacy, or deleted module) — same degrade as testerVisibleTabs above, so this effect and
+    // what's actually rendered never disagree about which module is "in effect". An admin
+    // previewing a user's project (adminViewingModuleId) follows that user's module the same way.
+    const mod = uatModules.find(m => m.id === (testerSlug ? testerModuleId : adminViewingModuleId)) || uatModules[0];
+    if (!mod || mod.visibleTabs.length === 0) return;
+    if (!mod.visibleTabs.includes(activeWorkspaceTab)) {
+      setActiveWorkspaceTab(mod.visibleTabs[0] as typeof WORKSPACE_TABS[number]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [testerSlug, testerModuleId, adminViewingModuleId, uatModules]);
+
+  const handleTesterNewProject = (name: string) => {
+    const trimmed = name.trim() || "Untitled Project";
+    const newId = `p-${Date.now()}`;
+    const newInfo: ProjectInfo = { ...BLANK_PROJECT_INFO, projectName: trimmed };
+    setActiveTesterProjectId(newId);
+    setLayouts(DEFAULT_LAYOUTS_CONFIG);
+    setProjectInfo(newInfo);
+    setTesterProjects(prev => [...prev, { id: newId, name: trimmed, updatedAt: new Date().toISOString() }]);
+    fetch(`/api/projects/${testerSlug}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ activeProjectId: newId, project: { id: newId, name: trimmed, layouts: DEFAULT_LAYOUTS_CONFIG, projectInfo: newInfo } })
+    }).catch(err => console.error("Failed to create tester project:", err));
+  };
+
+  // Switching fetches the full record fresh rather than relying on testerProjects (which only
+  // ever holds id/name/updatedAt) — the target project's actual layouts/projectInfo were never
+  // held client-side once you switched away from them.
+  const handleTesterSwitchProject = async (id: string) => {
+    if (id === activeTesterProjectId) return;
+    try {
+      const res = await fetch(`/api/projects/${testerSlug}`);
+      if (!res.ok) return;
+      const record = await res.json();
+      const target = (record.projects || []).find((p: any) => p.id === id);
+      if (!target) return;
+      setActiveTesterProjectId(id);
+      setLayouts(target.layouts && target.layouts.length > 0 ? target.layouts : DEFAULT_LAYOUTS_CONFIG);
+      setProjectInfo(target.projectInfo && Object.keys(target.projectInfo).length > 0 ? target.projectInfo : BLANK_PROJECT_INFO);
+      fetch(`/api/projects/${testerSlug}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ activeProjectId: id })
+      }).catch(() => {});
+    } catch (err) {
+      console.error("Failed to switch tester project:", err);
+    }
+  };
+
+  const handleTesterDeleteProject = async (id: string) => {
+    if (testerProjects.length <= 1) { window.alert("You need at least one project."); return; }
+    try {
+      const res = await fetch(`/api/projects/${testerSlug}/${id}`, { method: "DELETE" });
+      if (!res.ok) return;
+      const { record } = await res.json();
+      const projects = record.projects || [];
+      setTesterProjects(projects.map((p: any) => ({ id: p.id, name: p.name, updatedAt: p.updatedAt })));
+      if (id === activeTesterProjectId) {
+        const nextActive = projects.find((p: any) => p.id === record.activeProjectId) || projects[0];
+        setActiveTesterProjectId(record.activeProjectId || "");
+        setLayouts(nextActive?.layouts && nextActive.layouts.length > 0 ? nextActive.layouts : DEFAULT_LAYOUTS_CONFIG);
+        setProjectInfo(nextActive?.projectInfo && Object.keys(nextActive.projectInfo).length > 0 ? nextActive.projectInfo : BLANK_PROJECT_INFO);
+      }
+    } catch (err) {
+      console.error("Failed to delete tester project:", err);
+    }
+  };
+
+  // Admin-only: every tester on the server (each with their own list of projects), for the
+  // Settings > UAT Tester Links table.
+  interface ServerProjectSummary {
+    slug: string;
+    ownerName: string;
+    role: string;
+    moduleId: string;
+    projects: {
+      id: string; name: string; updatedAt: string;
+      blockStatus: { sheet: string; block: string; uatStatus: "pass" | "fail" | null }[];
+    }[];
+    createdAt: string;
+    updatedAt: string;
+  }
+  const [serverProjects, setServerProjects] = useState<ServerProjectSummary[]>([]);
+  const loadServerProjects = () => {
+    return fetch("/api/projects")
+      .then(r => (r.ok ? r.json() : { projects: [] }))
+      .then(data => setServerProjects(data.projects || []))
+      .catch(err => console.error("Failed to load server projects:", err));
+  };
+  useEffect(() => {
+    if (testerSlug) return; // admin-only list — never fetched in tester mode
+    loadServerProjects();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [testerSlug]);
+
+  // Settings > UAT Report — one row per (tester, project), one column per distinct entity
+  // (sheet block/element) any project has actually registered — BricsCAD sign-off only
+  // (block.uatStatus, set via the Check/X buttons in Sheet Manager > Inputs (Blocks); web-app
+  // issues are reported directly, not tracked here). A plain derived const (not memoized,
+  // matching this component's existing style) so the table and the Export CSV button below read
+  // the exact same set instead of recomputing it twice.
+  const projectInfoRows = serverProjects.flatMap(p =>
+    p.projects.map(proj => ({
+      key: `${p.slug}:${proj.id}`,
+      user: p.ownerName || p.slug,
+      projectName: proj.name || "Untitled Project",
+      blockStatus: proj.blockStatus || [],
+      updatedAt: proj.updatedAt,
+    }))
+  );
+  const filteredProjectInfoRows = projectInfoRows.filter(r =>
+    r.user.toLowerCase().includes(projectInfoFilterUser.trim().toLowerCase()) &&
+    r.projectName.toLowerCase().includes(projectInfoFilterProject.trim().toLowerCase())
+  );
+  // Column set is dynamic (whatever entities actually exist) but derived from EVERY project, not
+  // just the filtered ones — so narrowing the User/Project filters doesn't also shuffle which
+  // columns are shown. Ordered by first appearance (project array order) rather than sorted
+  // alphabetically, so columns roughly follow sheet order (E-03 before E-03.1) the way they do in
+  // Sheet Manager itself.
+  const projectInfoEntityColumns = (() => {
+    const seen = new Set<string>();
+    const cols: { sheet: string; block: string; key: string }[] = [];
+    projectInfoRows.forEach(r => r.blockStatus.forEach(b => {
+      const key = `${b.sheet}::${b.block}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      cols.push({ sheet: b.sheet, block: b.block, key });
+    }));
+    return cols;
+  })();
+
+  // Loads one of a tester's projects into the admin's own live editor for review — every tab
+  // (Layouts, General Inputs, Electrical Inputs, LISP Code) then just shows that project's data
+  // like it was the admin's own. Defaults to whichever project the tester had open last.
+  const handleLoadServerProject = async (slug: string, projectId?: string, moduleId?: string) => {
+    try {
+      const res = await fetch(`/api/projects/${slug}`);
+      if (!res.ok) return;
+      const record = await res.json();
+      const projects = record.projects || [];
+      const targetId = projectId || record.activeProjectId || projects[0]?.id;
+      const target = projects.find((p: any) => p.id === targetId) || projects[0];
+      const targetLayouts = target?.layouts && target.layouts.length > 0 ? target.layouts : DEFAULT_LAYOUTS_CONFIG;
+      const targetInfo = target?.projectInfo && Object.keys(target.projectInfo).length > 0 ? target.projectInfo : BLANK_PROJECT_INFO;
+      persistProjectsList(snapshotActiveProject(savedProjects));
+      setActiveProject(null); // server projects aren't part of the localStorage savedProjects list
+      // Restricts the admin's own tab bar to this user's assigned module while reviewing their
+      // project — same visibleTabs/visibleSubTabs that user's own link shows them.
+      setAdminViewingModuleId(moduleId || record.moduleId || null);
+      setLayouts(targetLayouts);
+      setProjectInfo(targetInfo);
+      try {
+        localStorage.setItem("bricscad_layouts_config", JSON.stringify(targetLayouts));
+        localStorage.setItem("bricscad_project_info", JSON.stringify(targetInfo));
+      } catch {}
+      saveLispWithProject(targetLayouts, targetInfo);
+      setShowProjectsMenu(false);
+    } catch (err) {
+      console.error("Failed to load server project:", err);
+    }
+  };
+
+  // Two-click delete confirmation for destructive Settings actions (tester link / module delete)
+  // — replaces window.confirm(), which some browsers silently auto-dismiss (returns false with
+  // no dialog and no visible sign anything happened) once a page has shown a few dialogs in a
+  // row, e.g. Firefox's "Prevent this page from creating additional dialogs" throttle. First
+  // click on a given key arms it (and auto-disarms after 4s); a second click on the SAME key
+  // within that window runs the action. Any other click just re-arms a different key.
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const confirmDeleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestDeleteConfirm = (key: string, action: () => void) => {
+    if (confirmDeleteTimerRef.current) clearTimeout(confirmDeleteTimerRef.current);
+    if (confirmDeleteKey === key) {
+      setConfirmDeleteKey(null);
+      action();
+      return;
+    }
+    setConfirmDeleteKey(key);
+    confirmDeleteTimerRef.current = setTimeout(() => setConfirmDeleteKey(null), 4000);
+  };
+
+  const handleDeleteServerProject = async (slug: string, label: string) => {
+    try {
+      const res = await fetch(`/api/projects/${slug}`, { method: "DELETE" });
+      if (!res.ok) { window.alert("Couldn't delete this user."); return; }
+      await loadServerProjects();
+    } catch (err) {
+      console.error("Failed to delete server project:", err);
+      window.alert("Couldn't delete this user — check your connection and try again.");
+    }
+  };
+
+  // Updates an existing user's name/role/module — POSTing only the changed field(s) is enough:
+  // server.ts's upsert merges them into the existing record without touching projects/createdAt.
+  // Updates local state optimistically so the UI doesn't visually snap back while the request is
+  // in flight (the Module dropdown's onChange calls this directly for a quick single-field edit).
+  const handleUpdateTester = async (slug: string, patch: { ownerName?: string; role?: string; moduleId?: string }) => {
+    setServerProjects(prev => prev.map(p => (p.slug === slug ? { ...p, ...patch } : p)));
+    try {
+      const res = await fetch(`/api/projects/${slug}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch)
+      });
+      if (!res.ok) throw new Error("request failed");
+    } catch (err) {
+      console.error("Failed to update user:", err);
+      window.alert("Couldn't update this user — check your connection and try again.");
+      loadServerProjects();
+    }
+  };
+
+  // Edit button — repurposes the Add User form (pre-filled) into edit mode for this user.
+  const handleStartEditTester = (p: { slug: string; ownerName: string; role: string; moduleId: string }) => {
+    setEditingTesterSlug(p.slug);
+    setNewTesterName(p.ownerName || "");
+    setNewTesterRole(p.role || "Designer");
+    setNewTesterModuleId(p.moduleId);
+  };
+
+  const handleCancelTesterEdit = () => {
+    setEditingTesterSlug(null);
+    setNewTesterName("");
+    setNewTesterRole("Designer");
+    setNewTesterModuleId(uatModules[0]?.id || "electrical-calcs");
+  };
+
+  // "localhost" only ever resolves on THIS machine — a shareable link built from it silently
+  // fails for anyone else who opens it. Swaps in the server's LAN IP (see /api/server-address)
+  // whenever the admin is browsing via localhost; any other origin (LAN IP, real domain, tunnel)
+  // is already reachable by whoever gets the link, so it's used as-is. Used both when a link is
+  // first generated and whenever an existing one is re-copied — either path building a link
+  // straight from window.location.origin without this reproduces the localhost bug.
+  const resolveShareOrigin = async (): Promise<string> => {
+    if (window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1") {
+      return window.location.origin;
+    }
+    try {
+      const addrRes = await fetch("/api/server-address");
+      const addrData = addrRes.ok ? await addrRes.json() : null;
+      if (addrData?.lanUrl) return addrData.lanUrl;
+    } catch {}
+    return window.location.origin;
+  };
+
+  // navigator.clipboard requires a secure context (HTTPS, or localhost/127.0.0.1) — the LAN-IP
+  // tester links (see resolveShareOrigin) are plain HTTP, so navigator.clipboard is undefined
+  // there and writeText throws before it ever copies anything. Falls back to a hidden-textarea +
+  // document.execCommand('copy'), which isn't restricted to secure contexts.
+  const copyTextToClipboard = async (text: string): Promise<boolean> => {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {}
+    }
+    try {
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.focus();
+      textarea.select();
+      const success = document.execCommand("copy");
+      document.body.removeChild(textarea);
+      return success;
+    } catch {
+      return false;
+    }
+  };
+
+  // Generates a new tester link: name -> slug ("jane doe" -> "jane-doe-x7f3k2"), creates the
+  // tester's record (with a first empty project) on the server immediately (so it's visible in
+  // the list right away, even before the tester ever opens their link), and returns the full
+  // shareable URL. moduleId decides which tabs the tester sees for every project they create —
+  // set once here, at link-creation time, not per-project (see src/config/uatModules.json).
+  const generateTesterLink = async (name: string, moduleId: string, role: string): Promise<string | null> => {
+    const base = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    if (!base) return null;
+    const suffix = Math.random().toString(36).slice(2, 8);
+    const slug = `${base}-${suffix}`;
+    const firstProjectId = `p-${Date.now()}`;
+    try {
+      const res = await fetch(`/api/projects/${slug}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ownerName: name.trim(),
+          role,
+          moduleId,
+          activeProjectId: firstProjectId,
+          project: { id: firstProjectId, name: name.trim(), layouts: DEFAULT_LAYOUTS_CONFIG, projectInfo: { ...BLANK_PROJECT_INFO, projectName: name.trim() } }
+        })
+      });
+      // A stale server process (server.ts changed but not restarted — no --watch on the dev
+      // script) 404s here instead of throwing, so this must be checked explicitly or the link
+      // gets handed out while silently never having been saved.
+      if (!res.ok) {
+        console.error("Failed to generate tester link:", res.status, await res.text().catch(() => ""));
+        return null;
+      }
+      await loadServerProjects();
+      return `${await resolveShareOrigin()}/p/${slug}`;
+    } catch (err) {
+      console.error("Failed to generate tester link:", err);
+      return null;
+    }
+  };
+
+  // Self-UAT preview — lets the admin see exactly what a module's tester experience looks like
+  // without the Users form (name/module picker/submit/copy/paste-into-new-tab). Deterministic
+  // slug ("preview-<moduleId>") instead of generateTesterLink's random one, so repeated clicks
+  // reuse the same preview tester instead of spawning a new one each time it's clicked. Shows up
+  // as a normal row in the Users table and counts toward that module's usage stat — that's fine,
+  // it's real data (the admin's own preview run), not worth extra filtering logic to hide.
+  const handlePreviewModule = async (m: UatModule) => {
+    const slug = `preview-${m.id}`;
+    try {
+      const existing = await fetch(`/api/projects/${slug}`);
+      if (!existing.ok) {
+        const firstProjectId = `p-${Date.now()}`;
+        const name = `Preview: ${m.name}`;
+        const res = await fetch(`/api/projects/${slug}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ownerName: name,
+            role: "Preview",
+            moduleId: m.id,
+            activeProjectId: firstProjectId,
+            project: { id: firstProjectId, name, layouts: DEFAULT_LAYOUTS_CONFIG, projectInfo: { ...BLANK_PROJECT_INFO, projectName: name } }
+          })
+        });
+        if (!res.ok) {
+          console.error("Failed to create preview tester:", res.status, await res.text().catch(() => ""));
+          return;
+        }
+        await loadServerProjects();
+      }
+      window.open(`${await resolveShareOrigin()}/p/${slug}`, "_blank");
+    } catch (err) {
+      console.error("Failed to open module preview:", err);
+    }
+  };
+
+  // Populates the Add/Edit form with an existing module's data instead of a blank one — the
+  // module keeps its original id (tester links reference it as a foreign key), only name/
+  // description/visibleTabs are editable.
+  const handleStartEditModule = (m: UatModule) => {
+    setEditingModuleId(m.id);
+    setNewModuleName(m.name);
+    setNewModuleDescription(m.description || "");
+    setNewModuleTabs(m.visibleTabs);
+    setNewModuleSubTabs(m.visibleSubTabs || {});
+  };
+
+  const handleCancelModuleForm = () => {
+    setEditingModuleId(null);
+    setNewModuleName("");
+    setNewModuleDescription("");
+    setNewModuleTabs(["electrical"]);
+    setNewModuleSubTabs({});
+  };
+
+  const toggleModuleSubTab = (parentId: string, subId: string, checked: boolean) => {
+    setNewModuleSubTabs(prev => {
+      const options = UAT_MODULE_SUB_TAB_OPTIONS[parentId] || [];
+      const current = prev[parentId] ?? options.map(o => o.id);
+      const next = checked ? [...current, subId] : current.filter(s => s !== subId);
+      return { ...prev, [parentId]: next };
+    });
+  };
+
+  // Reduces newModuleSubTabs down to only the parents still checked in newModuleTabs, and drops
+  // any parent whose selection covers every one of its options — matching visibleSubTabs' "no
+  // entry = unrestricted" default so a module that was restricted and then had every sub-tab
+  // re-checked serializes the same as one that was never restricted at all.
+  const buildVisibleSubTabs = (): Record<string, string[]> | undefined => {
+    const result: Record<string, string[]> = {};
+    for (const tabId of newModuleTabs) {
+      const options = UAT_MODULE_SUB_TAB_OPTIONS[tabId];
+      if (!options) continue;
+      const selected = newModuleSubTabs[tabId] ?? options.map(o => o.id);
+      if (selected.length < options.length) result[tabId] = selected;
+    }
+    return Object.keys(result).length > 0 ? result : undefined;
+  };
+
+  // Creates OR updates an entry in the UAT module catalog (src/config/uatModules.json) via the
+  // app's existing generic config-file API — no bespoke module CRUD route needed. Branches on
+  // editingModuleId: editing keeps the module's original id in place (so existing tester links
+  // stay pointed at it), creating derives a fresh id from the name. Newly created modules are
+  // selected immediately in the New Link form below.
+  const handleSaveModule = async () => {
+    const name = newModuleName.trim();
+    if (!name) return;
+    if (newModuleTabs.length === 0) { window.alert("Pick at least one tab for this module."); return; }
+    for (const tabId of newModuleTabs) {
+      const options = UAT_MODULE_SUB_TAB_OPTIONS[tabId];
+      if (options && (newModuleSubTabs[tabId] ?? options.map(o => o.id)).length === 0) {
+        window.alert(`Pick at least one sub-tab for "${UAT_MODULE_TAB_OPTIONS.find(o => o.id === tabId)?.label || tabId}".`);
+        return;
+      }
+    }
+    const visibleSubTabs = buildVisibleSubTabs();
+
+    let updated: UatModule[];
+    let selectId: string | null = null;
+    if (editingModuleId) {
+      updated = uatModules.map(m => m.id === editingModuleId
+        ? { ...m, name, description: newModuleDescription.trim(), visibleTabs: newModuleTabs, visibleSubTabs }
+        : m);
+    } else {
+      const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || `module-${Date.now()}`;
+      if (uatModules.some(m => m.id === id)) { window.alert("A module with that name already exists."); return; }
+      updated = [...uatModules, { id, name, description: newModuleDescription.trim(), visibleTabs: newModuleTabs, visibleSubTabs }];
+      selectId = id;
+    }
+
+    try {
+      const res = await fetch("/api/config-file/uatModules.json", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: JSON.stringify(updated, null, 2) })
+      });
+      if (!res.ok) { window.alert(editingModuleId ? "Couldn't save changes to this module." : "Couldn't save the new module."); return; }
+      setUatModules(updated);
+      if (selectId) setNewTesterModuleId(selectId);
+      setEditingModuleId(null);
+      setNewModuleName("");
+      setNewModuleDescription("");
+      setNewModuleTabs(["electrical"]);
+      setNewModuleSubTabs({});
+    } catch (err) {
+      console.error("Failed to save UAT module:", err);
+    }
+  };
+
+  // Removes a module from the catalog. Doesn't touch any tester whose link already points at it
+  // — testerVisibleTabs already falls back to Electrical Inputs only for an unresolved moduleId
+  // (see its definition above), so an orphaned tester link degrades gracefully instead of breaking.
+  const handleDeleteModule = async (id: string) => {
+    if (uatModules.length <= 1) { window.alert("You need at least one module."); return; }
+    const updated = uatModules.filter(m => m.id !== id);
+    try {
+      const res = await fetch("/api/config-file/uatModules.json", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: JSON.stringify(updated, null, 2) })
+      });
+      if (!res.ok) { window.alert("Couldn't delete this module."); return; }
+      setUatModules(updated);
+      if (newTesterModuleId === id) setNewTesterModuleId(updated[0]?.id || "");
+    } catch (err) {
+      console.error("Failed to delete UAT module:", err);
+    }
+  };
+
+  useEffect(() => {
+    if (!showProjectsMenu) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (projectsMenuRef.current && !projectsMenuRef.current.contains(e.target as Node)) {
+        setShowProjectsMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [showProjectsMenu]);
+
+  // Tester's own Projects switcher (header) — same click-outside pattern as the admin's
+  // projectsMenuRef above, just scoped to testerSlug's own project list.
+  const [showTesterProjectsMenu, setShowTesterProjectsMenu] = useState(false);
+  const testerProjectsMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!showTesterProjectsMenu) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (testerProjectsMenuRef.current && !testerProjectsMenuRef.current.contains(e.target as Node)) {
+        setShowTesterProjectsMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [showTesterProjectsMenu]);
 
   // Undo/Redo — a single combined (layouts + projectInfo) history stack, since almost every edit
   // touches one or both (e.g. updateProjectInfoSynced writes both in the same logical action).
@@ -481,14 +1399,17 @@ export default function App() {
   const activeCodeRef = useRef("");
   const activeWorkspaceTabRef = useRef(activeWorkspaceTab);
   activeWorkspaceTabRef.current = activeWorkspaceTab;
-  const hiddenTabsRef = useRef(hiddenTabs);
-  hiddenTabsRef.current = hiddenTabs;
   const activeInputSubTabRef = useRef(activeInputSubTab);
   activeInputSubTabRef.current = activeInputSubTab;
   const activeElectricalCalcTabRef = useRef(activeElectricalCalcTab);
   activeElectricalCalcTabRef.current = activeElectricalCalcTab;
   const activeTemplateCategoryRef = useRef(activeTemplateCategory);
   activeTemplateCategoryRef.current = activeTemplateCategory;
+  // Last value copied from a grid cell via Ctrl+C — a synchronous fallback for Ctrl+V when
+  // navigator.clipboard.readText() isn't available/permitted (e.g. the tab lost focus, or the
+  // browser hasn't granted clipboard-read yet), so paste still works using this session's own
+  // last copy even though the OS clipboard round-trip failed.
+  const gridClipboardRef = useRef<string | null>(null);
 
   useEffect(() => {
     const isTypingTarget = (el: Element | null) => {
@@ -521,6 +1442,35 @@ export default function App() {
         return;
       }
 
+      // Excel-style cell copy/paste — Ctrl+C/Ctrl+V on a focused table-cell input with no
+      // highlighted text (just a cursor) acts on the WHOLE cell, same as a spreadsheet: Ctrl+C
+      // copies its current value (to both this session's own clipboard ref and the real OS
+      // clipboard, so it can be pasted into Excel too), Ctrl+V overwrites the target cell's
+      // whole value. A cell with an actual text selection is left to the browser's normal
+      // substring copy/paste instead (see gridCellHasSelection) so mid-edit text operations
+      // keep working exactly as before.
+      if (ctrlOrCmd && !e.shiftKey && e.key.toLowerCase() === "c") {
+        const active = document.activeElement;
+        if (isGridCell(active) && !gridCellHasSelection(active)) {
+          gridClipboardRef.current = active.value;
+          navigator.clipboard.writeText(active.value).catch(() => {});
+          return;
+        }
+      }
+      if (ctrlOrCmd && !e.shiftKey && e.key.toLowerCase() === "v") {
+        const active = document.activeElement;
+        if (isGridCell(active) && !gridCellHasSelection(active)) {
+          e.preventDefault();
+          const target = active;
+          navigator.clipboard.readText()
+            .then(text => setReactControlledValue(target, text.trim()))
+            .catch(() => {
+              if (gridClipboardRef.current != null) setReactControlledValue(target, gridClipboardRef.current);
+            });
+          return;
+        }
+      }
+
       // Tab navigation — Up/Down cycles the current "vertical" sidebar nav (if any), Left/Right
       // cycles the current "internal" horizontal tab row, Ctrl/Cmd+Left/Right cycles the
       // outermost "external" workspace tab row. Skipped entirely while typing in a field so
@@ -528,10 +1478,9 @@ export default function App() {
       const isArrow = e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight";
       if (!isArrow || isTypingTarget(document.activeElement)) return;
 
-      const workspaceOrder = (["sequence", "blocks", "general", "electrical", "lisp"] as const)
-        .filter(t => !hiddenTabsRef.current.includes(t));
+      const workspaceOrder = ["sequence", "blocks", "general", "electrical", "lisp"] as const;
 
-      if (ctrlOrCmd && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      if (ctrlOrCmd && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !testerSlug) {
         e.preventDefault();
         setActiveWorkspaceTab(cycleValue(workspaceOrder, activeWorkspaceTabRef.current, e.key === "ArrowRight" ? 1 : -1));
         return;
@@ -686,25 +1635,44 @@ export default function App() {
     updateLayouts(updatedLayouts);
   };
 
-  // Clears every user-entered General Input back to a blank project (goes through
-  // updateProjectInfoSynced so the G-01 blocks derived from these fields — Title Block, Applicable
-  // Codes, Location Information, Project Scope of Work — refresh too, not just the input fields).
-  // Routes through the normal undo stack, so an accidental reset is one Ctrl+Z away from recovering.
-  const handleResetInputs = () => {
-    if (!window.confirm("Clear all project inputs? This can be undone with Ctrl+Z.")) return;
-    updateProjectInfoSynced({ ...BLANK_PROJECT_INFO });
+  // Jumps straight to Input Tab > General Inputs > Site Conditions > Maximum Temperature — used
+  // by Wire Sizer's read-only Ambient Temp field when it's still empty, instead of just telling
+  // the user where to go and leaving them to find it themselves.
+  const navigateToMaxAmbientTemp = () => {
+    setActiveWorkspaceTab("general");
+    setActiveInputSubTab("general");
+    setActiveGeneralSection("inputs");
+    requestAnimationFrame(() => {
+      const el = document.getElementById("input-max-ambient-temp");
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      (el as HTMLInputElement | null)?.focus();
+    });
   };
 
-  // Clears the E-03 Equipment Details list (transformer/meter/panel/subPanel/EV charger nodes) —
-  // the source data for every Electrical Calculations tab (OCPD, Wiresize, Conduit, Load
-  // Schedule, Voltage Drop all derive from these nodes). Goes through updateLayouts, so it's on
-  // the same undo stack as everything else — one Ctrl+Z away from recovering.
+  // Clears the E-03 Equipment Details list (transformer/panel/subPanel/EV charger nodes)
+  // AND every saved calculation derived from it — OCPD, Wire Sizer, Conduit Schedule, Load
+  // Schedule, Voltage Drop — across EVERY sheet, not just E-03, since a calc/schedule can live on
+  // any sheet while still pointing back at an E-03 node. Leaving those behind after wiping
+  // Equipment Details would orphan them (stale results referencing equipment that no longer
+  // exists), so a real reset has to clear both halves together. Goes through updateLayouts, so
+  // it's on the same undo stack as everything else — one Ctrl+Z away from recovering.
+  // Uses requestDeleteConfirm (see its definition above) instead of window.confirm — the same
+  // reason: some browsers silently auto-dismiss confirm() after a page has shown a few dialogs,
+  // which made this button look completely broken (no popup, no error, nothing happens).
   const handleResetElectricalInputs = () => {
-    if (!window.confirm("Clear all Equipment Details (electrical inputs)? This can be undone with Ctrl+Z.")) return;
-    const idx = layouts.findIndex(l => l.name === "E-03");
-    if (idx === -1) return;
-    const updated = [...layouts];
-    updated[idx] = { ...updated[idx], sldEquipment: { nodes: [], connections: [] } };
+    const updated = layouts.map(l => ({
+      ...l,
+      ...(l.name === "E-03" ? { sldEquipment: { nodes: [], connections: [] } } : {}),
+      ocpdCalculations: [],
+      ocpdCalculationText: "",
+      calculations: [],
+      wireCalculationText: "",
+      conduitTableData: undefined,
+      voltageDropRows: [],
+      voltageDropFooterNote: "",
+      loadSchedulePanels: [],
+      loadSchedulePanel: undefined
+    }));
     updateLayouts(updated, false);
   };
 
@@ -733,7 +1701,7 @@ export default function App() {
                       value={row[field]}
                       onChange={(e) => {
                         const next = [...(projectInfo.revisionHistory || [])];
-                        next[idx] = { ...next[idx], [field]: e.target.value };
+                        next[idx] = { ...next[idx], [field]: field === "rev" ? e.target.value.toUpperCase() : e.target.value };
                         updateProjectInfo({ ...projectInfo, revisionHistory: next });
                       }}
                       className="w-full bg-surface-2/60 border border-border focus:border-accent px-1.5 py-1 rounded text-ink focus:outline-none text-xs font-mono"
@@ -749,7 +1717,7 @@ export default function App() {
                       value={row.description}
                       onChange={(e) => {
                         const next = [...(projectInfo.revisionHistory || [])];
-                        next[idx] = { ...next[idx], description: e.target.value };
+                        next[idx] = { ...next[idx], description: e.target.value.toUpperCase() };
                         updateProjectInfo({ ...projectInfo, revisionHistory: next });
                       }}
                       className="w-full bg-surface-2/60 border border-border focus:border-accent px-1.5 py-1 rounded text-ink focus:outline-none text-xs font-mono"
@@ -836,6 +1804,118 @@ export default function App() {
     }
   };
 
+  // Persists the projects list (both state + localStorage) in one call.
+  const persistProjectsList = (list: SavedProject[]) => {
+    setSavedProjects(list);
+    try { localStorage.setItem("bricscad_projects_list", JSON.stringify(list)); } catch {}
+  };
+
+  const setActiveProject = (id: string | null) => {
+    setActiveProjectId(id);
+    try {
+      if (id) localStorage.setItem("bricscad_active_project_id", id);
+      else localStorage.removeItem("bricscad_active_project_id");
+    } catch {}
+  };
+
+  // Saves the CURRENT live (layouts + projectInfo) state into the list under activeProjectId —
+  // called right before starting/loading a different project so whichever one is being left
+  // behind isn't lost. A session that hasn't been assigned an id yet (the very first project,
+  // before "New Project"/"Projects" has ever been used) is adopted retroactively here instead of
+  // being silently dropped.
+  const snapshotActiveProject = (list: SavedProject[]): SavedProject[] => {
+    const id = activeProjectId || `proj-${Date.now()}`;
+    if (!activeProjectId) setActiveProject(id);
+    const existing = list.find(p => p.id === id);
+    const name = projectInfo.projectName?.trim() || existing?.name || "Untitled Project";
+    const snapshot: SavedProject = { id, name, projectInfo, layouts, updatedAt: new Date().toISOString() };
+    const idx = list.findIndex(p => p.id === id);
+    if (idx === -1) return [...list, snapshot];
+    const updated = [...list];
+    updated[idx] = snapshot;
+    return updated;
+  };
+
+  // Saves the current project into the list, then resets to a blank slate under a brand-new
+  // project id — same undo-free "hard reset" as handleResetInputs, but for the WHOLE project
+  // (layouts included), and non-destructive since the outgoing project is saved first.
+  const handleNewProject = (name: string) => {
+    persistProjectsList(snapshotActiveProject(savedProjects));
+    setActiveProject(`proj-${Date.now()}`);
+    setAdminViewingModuleId(null);
+    const newProjectInfo: ProjectInfo = { ...BLANK_PROJECT_INFO, projectName: name.trim() || "Untitled Project" };
+    setLayouts(DEFAULT_LAYOUTS_CONFIG);
+    setProjectInfo(newProjectInfo);
+    try {
+      localStorage.setItem("bricscad_layouts_config", JSON.stringify(DEFAULT_LAYOUTS_CONFIG));
+      localStorage.setItem("bricscad_project_info", JSON.stringify(newProjectInfo));
+    } catch {}
+    saveLispWithProject(DEFAULT_LAYOUTS_CONFIG, newProjectInfo);
+    setShowProjectsMenu(false);
+  };
+
+  // Switches to a different saved project — the one currently open is saved first so nothing is
+  // lost, then the picked project's own layouts/projectInfo become the live state.
+  const handleLoadProject = (project: SavedProject) => {
+    persistProjectsList(snapshotActiveProject(savedProjects));
+    setActiveProject(project.id);
+    setAdminViewingModuleId(null);
+    setLayouts(project.layouts);
+    setProjectInfo(project.projectInfo);
+    try {
+      localStorage.setItem("bricscad_layouts_config", JSON.stringify(project.layouts));
+      localStorage.setItem("bricscad_project_info", JSON.stringify(project.projectInfo));
+    } catch {}
+    saveLispWithProject(project.layouts, project.projectInfo);
+    setShowProjectsMenu(false);
+  };
+
+  const setAppMode = (mode: "developer" | "admin") => {
+    setAppModeState(mode);
+    try { localStorage.setItem("bricscad_app_mode", mode); } catch {}
+  };
+
+  // Switching INTO Developer Mode snaps the active project to whichever saved project is named
+  // "TEST", if one exists. Deliberately does NOT create one when none exists — it used to
+  // (handleNewProject("TEST")), which meant deleting the TEST project never stuck: the very next
+  // time Developer Mode was entered, it silently got rebuilt. Now a missing TEST project just
+  // blocks the switch with an explanation instead of fighting the deletion.
+  const enterDeveloperMode = () => {
+    if (projectInfo.projectName?.trim().toUpperCase() !== "TEST") {
+      const existingTest = savedProjects.find(p => p.name.trim().toUpperCase() === "TEST");
+      if (existingTest) {
+        handleLoadProject(existingTest);
+      } else {
+        window.alert('No project named "TEST" exists. Switch to Admin Mode and create one (New Project → name it TEST) first.');
+        return;
+      }
+    }
+    setAppMode("developer");
+  };
+
+  const handleDeleteProject = (id: string) => {
+    persistProjectsList(savedProjects.filter(p => p.id !== id));
+  };
+
+  // Renaming updates BOTH the list entry's display name AND its projectInfo.projectName —
+  // snapshotActiveProject() always re-derives `name` from projectInfo.projectName on the next
+  // save, so touching only the list name would get silently overwritten the next time this
+  // project is loaded, edited, and switched away from. "current" renames the live project instead
+  // of a savedProjects entry, since the active project's data lives in the layouts/projectInfo
+  // state directly, not (necessarily yet) in the list.
+  const handleRenameProject = (id: "current" | string, newName: string) => {
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    if (id === "current") {
+      updateProjectInfoSynced({ ...projectInfo, projectName: trimmed });
+      return;
+    }
+    const updated = savedProjects.map(p =>
+      p.id === id ? { ...p, name: trimmed, projectInfo: { ...p.projectInfo, projectName: trimmed } } : p
+    );
+    persistProjectsList(updated);
+  };
+
   // Generate codes on the fly
   const generatedLisp = generateAutoLispCode(layouts, projectInfo);
 
@@ -902,7 +1982,7 @@ export default function App() {
       const response = await fetch("/api/save-lisp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code, images })
+        body: JSON.stringify({ code, images, projectSlug: projectCommandSlug(projectInfo.projectName) })
       });
       if (response.ok) {
         setSaveStatus("saved");
@@ -916,6 +1996,32 @@ export default function App() {
     }
   };
 
+  // PanelLoadSchedule.tsx only syncs the ONE sheet currently mounted in that tab — a panel whose
+  // Load Schedule table lives on a sheet the user hasn't opened since editing Equipment Details
+  // (E-03) would otherwise keep stale voltage/charger-current/phase values until that sheet's tab
+  // happens to be visited. This runs the same per-sheet sync across EVERY sheet on any E-03
+  // Equipment Details change, so exported LISP/PDF output never depends on which tabs were opened.
+  const e03NodesKey = JSON.stringify(layouts.find(l => l.name === "E-03")?.sldEquipment?.nodes || []);
+  useEffect(() => {
+    const e03Nodes = layouts.find(l => l.name === "E-03")?.sldEquipment?.nodes || [];
+    const linkablePanelNodes = e03Nodes.filter(n => n.kind === "panel" || n.kind === "subPanel");
+    const allPanels = getAllLoadSchedulePanels(layouts);
+    let anyChanged = false;
+    const updated = layouts.map(l => {
+      const panels = getLoadSchedulePanels(l);
+      if (panels.length === 0) return l;
+      const { panels: syncedPanels, changed } = syncLoadSchedulePanels(panels, linkablePanelNodes, e03Nodes, allPanels);
+      if (!changed) return l;
+      anyChanged = true;
+      return { ...l, loadSchedulePanels: syncedPanels, loadSchedulePanel: undefined };
+    });
+    if (!anyChanged) return;
+    setLayouts(updated);
+    try { localStorage.setItem("bricscad_layouts_config", JSON.stringify(updated)); } catch {}
+    saveLispToDisk(updated);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [e03NodesKey]);
+
   const handleCopyCode = () => {
     navigator.clipboard.writeText(activeCode);
     setCopied(true);
@@ -927,7 +2033,47 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "generate_sheets.lsp";
+    a.download = `${projectCommandSlug(projectInfo.projectName)}.lsp`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // Downloads the paired Python/pywin32 COM automation script (drives a locally installed desktop
+  // BricsCAD to load this project's .lsp, run its _MAIN command, then SaveAs a real .dwg + publish
+  // a PDF) — needs to be run on whichever machine actually has BricsCAD installed, alongside the
+  // .lsp from handleDownloadLisp above (same project slug, so the filenames line up).
+  const handleDownloadPythonController = () => {
+    const code = generatePythonController(projectInfo);
+    const blob = new Blob([code], { type: "text/x-python" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${projectCommandSlug(projectInfo.projectName)}_controller.py`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // Settings > UAT Report's "Export CSV" — same Blob/download pattern as handleDownloadLisp
+  // above, just text/csv instead of text/plain. Exports whatever's CURRENTLY FILTERED (by
+  // User/Project), not every row — an admin who's already narrowed the table to one user almost
+  // certainly wants that subset, not the whole table. One CSV row per project, one column per
+  // entity (Pass/Fail/blank-if-not-reviewed), matching the table exactly.
+  const csvEscape = (v: string) => `"${v.replace(/"/g, '""')}"`;
+  const handleExportEntityReportCsv = (rows: typeof filteredProjectInfoRows, columns: typeof projectInfoEntityColumns) => {
+    const header = ["User", "Project Name", ...columns.map(c => `${c.sheet} — ${c.block}`), "Last Updated"];
+    const lines: string[][] = [header];
+    rows.forEach(r => {
+      const cells = columns.map(c => {
+        const entry = r.blockStatus.find(b => b.sheet === c.sheet && b.block === c.block);
+        return entry?.uatStatus === "pass" ? "Pass" : entry?.uatStatus === "fail" ? "Fail" : "";
+      });
+      lines.push([r.user, r.projectName, ...cells, r.updatedAt]);
+    });
+    const blob = new Blob([lines.map(cols => cols.map(csvEscape).join(",")).join("\r\n")], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `uat-entity-report-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1079,60 +2225,176 @@ export default function App() {
     }
   };
 
+  // Which workspace tabs are visible, resolved from the assigned module — a real tester's own
+  // module (testerModuleId), OR an admin currently previewing a specific user's project from
+  // Settings > Users (adminViewingModuleId, set by handleLoadServerProject) sees that same
+  // restricted set. Falls back to the catalog's own first module (not a hardcoded tab list) if the
+  // module catalog hasn't loaded yet or the moduleId isn't found in it, so this degrades to
+  // whatever the first real module currently is instead of a frozen list that drifts out of sync
+  // as uatModules.json changes (see getDefaultModuleId in server.ts for the same fix on the save
+  // side). null (plain admin, no user's project open) means unrestricted — every tab shows.
+  const restrictedModuleId = testerSlug ? testerModuleId : adminViewingModuleId;
+  const testerVisibleTabs = (testerSlug || adminViewingModuleId)
+    ? (uatModules.find(m => m.id === restrictedModuleId)?.visibleTabs || uatModules[0]?.visibleTabs || [])
+    : null;
+  // Sub-tab restrictions within an already-visible parent tab (see UAT_MODULE_SUB_TAB_OPTIONS) —
+  // isSubTabVisible returns true unconditionally once the admin isn't previewing anyone's project,
+  // so none of the sub-nav bars below need a separate "am I a tester" branch.
+  const testerVisibleSubTabs = (testerSlug || adminViewingModuleId)
+    ? (uatModules.find(m => m.id === restrictedModuleId)?.visibleSubTabs || uatModules[0]?.visibleSubTabs || {})
+    : null;
+  const isSubTabVisible = (parentId: string, subId: string) => {
+    if (!testerVisibleSubTabs) return true;
+    const restricted = testerVisibleSubTabs[parentId];
+    return !restricted || restricted.includes(subId);
+  };
+
+  // Same correction as the activeWorkspaceTab effect above, one level down — whichever sub-tab
+  // happens to be active within each parent tab (freshly defaulted, or restored from
+  // localStorage) might not be one the restricted module allows. Jumps each of the four sub-tab
+  // state groups onto their own first-allowed option once the module/catalog are known.
+  useEffect(() => {
+    if (!testerSlug && !adminViewingModuleId) return;
+    const mod = uatModules.find(m => m.id === restrictedModuleId) || uatModules[0];
+    if (!mod) return;
+    const firstAllowed = (parentId: string, options: { id: string }[]) => {
+      const restricted = mod.visibleSubTabs?.[parentId];
+      const pool = restricted && restricted.length > 0 ? options.filter(o => restricted.includes(o.id)) : options;
+      return pool[0]?.id;
+    };
+    const nextGeneral = firstAllowed("general", UAT_MODULE_SUB_TAB_OPTIONS.general);
+    if (nextGeneral && !isSubTabVisible("general", activeInputSubTab)) setActiveInputSubTab(nextGeneral as typeof activeInputSubTab);
+    const nextElectrical = firstAllowed("electrical", UAT_MODULE_SUB_TAB_OPTIONS.electrical);
+    if (nextElectrical && !isSubTabVisible("electrical", activeElectricalCalcTab)) setActiveElectricalCalcTab(nextElectrical as typeof activeElectricalCalcTab);
+    const nextLisp = firstAllowed("lisp", UAT_MODULE_SUB_TAB_OPTIONS.lisp);
+    if (nextLisp && !isSubTabVisible("lisp", lispSubTab)) setLispSubTab(nextLisp as typeof lispSubTab);
+    const nextBlocks = firstAllowed("blocks", UAT_MODULE_SUB_TAB_OPTIONS.blocks);
+    if (nextBlocks && !isSubTabVisible("blocks", activeSheetSlide)) setActiveSheetSlide(nextBlocks as typeof activeSheetSlide);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [testerSlug, testerModuleId, uatModules]);
+
   return (
     <div className="h-screen bg-page text-ink font-sans flex flex-col selection:bg-accent/30 selection:text-white overflow-hidden">
 
       {/* Sleek Top Header */}
-      <header className="flex flex-col md:flex-row items-start md:items-center justify-between border-b border-border p-4 md:px-6 bg-surface gap-4 shrink-0">
+      <header className="relative z-40 flex flex-col md:flex-row items-start md:items-center justify-between border-b border-border p-3.5 md:px-6 bg-surface shrink-0 shadow-xs">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 bg-gradient-to-tr from-accent to-accent-bright rounded flex items-center justify-center font-bold text-white text-xl shadow-lg select-none">
+          {/* Logo doubles as the Tools trigger (New Project / Projects / Project Status /
+              Settings) — admin-only, same as the button it replaced; a tester link has no click
+              handler here since those routes aren't available to them either. */}
+          <div
+            onClick={!testerSlug ? () => setShowToolsSidebar(true) : undefined}
+            title={!testerSlug ? "Project tools — New Project, Projects, Project Status, Settings" : undefined}
+            className={`w-9 h-9 rounded-lg flex items-center justify-center font-bold text-lg shadow-md select-none bg-accent text-white transition-all ${
+              !testerSlug ? "cursor-pointer hover:brightness-110 active:scale-95" : ""
+            }`}
+          >
             B
           </div>
-          <div>
-            <h1 className="text-lg font-display font-semibold text-ink tracking-tight">AutoLISP Generator</h1>
+          <div className="min-w-0">
+            <h1 className="text-base md:text-lg font-display font-semibold tracking-tight text-ink flex items-center gap-2">
+              AutoLISP Generator
+            </h1>
+            <p
+              className="text-[11px] font-mono font-semibold text-accent truncate max-w-[260px]"
+              title={projectInfo.projectName?.trim() || "Untitled Project"}
+            >
+              {projectInfo.projectName?.trim() || "Untitled Project"}
+            </p>
           </div>
-
         </div>
-        
+
         {/* Header Actions */}
-        <div className="flex items-center gap-3 w-full md:w-auto">
+        <div className="flex items-center flex-wrap gap-3 w-full md:w-auto">
 
           {/* Light/Dark mode toggle */}
-          <div className="flex gap-1 bg-surface-2 border border-border rounded-[10px] p-1">
+          <div className="flex items-center gap-1 rounded-lg p-1 bg-surface-2 border-2 border-[var(--tab-accent)] backdrop-blur-xs">
             <button
               type="button"
               onClick={() => setTheme("light")}
-              className={`px-3 py-1.5 rounded-[7px] text-xs font-semibold transition-all ${
-                theme === "light" ? "bg-accent text-white" : "text-ink-muted hover:text-ink"
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                theme === "light"
+                  ? "bg-[var(--tab-accent)] text-white shadow-md"
+                  : "text-[var(--tab-accent)] dark:text-white hover:bg-[var(--tab-accent)]/10"
               }`}
             >
-              ☀ Default
+              <Sun className={`w-3.5 h-3.5 shrink-0 ${theme === "light" ? "text-white" : "text-[var(--tab-accent)] dark:text-white"}`} />
+              <span>Default</span>
             </button>
             <button
               type="button"
               onClick={() => setTheme("dark")}
-              className={`px-3 py-1.5 rounded-[7px] text-xs font-semibold transition-all ${
-                theme === "dark" ? "bg-accent text-white" : "text-ink-muted hover:text-ink"
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                theme === "dark"
+                  ? "bg-[var(--tab-accent)] text-white shadow-md"
+                  : "text-[var(--tab-accent)] dark:text-white hover:bg-[var(--tab-accent)]/10"
               }`}
             >
-              🌙 Dark
+              <Moon className={`w-3.5 h-3.5 shrink-0 ${theme === "dark" ? "text-white" : "text-[var(--tab-accent)] dark:text-white"}`} />
+              <span>Dark</span>
             </button>
           </div>
 
-          {/* Reset Inputs — clears General Inputs back to blank (Undo/Ctrl+Z recovers it) */}
-          <button
-            type="button"
-            onClick={handleResetInputs}
-            title="Clear all project inputs"
-            className="flex items-center gap-1.5 px-3 py-2 border rounded-lg text-xs font-mono transition-all bg-surface-2 border-border text-ink-muted hover:bg-danger-tint hover:border-danger/40 hover:text-danger"
-          >
-            <RefreshCcw className="w-3.5 h-3.5" />
-            <span>Reset Inputs</span>
-          </button>
+          {testerSlug && (
+            <div className="relative" ref={testerProjectsMenuRef}>
+              <button
+                type="button"
+                onClick={() => setShowTesterProjectsMenu(!showTesterProjectsMenu)}
+                title="Your projects — switch between them or start a new one"
+                className="flex items-center gap-1.5 px-3 py-2 bg-surface-2 border-1.5 border-[var(--tab-accent)] hover:bg-[var(--tab-accent)]/10 rounded-lg text-xs font-mono font-bold text-ink transition-all cursor-pointer"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-[var(--tab-accent)]" />
+                <span>{projectInfo.projectName || "Your Project"}</span>
+                {testerProjects.length > 1 && (
+                  <span className="text-[9px] bg-[var(--tab-accent)] text-white rounded-full px-1.5 min-w-[16px] text-center font-bold">{testerProjects.length}</span>
+                )}
+              </button>
+              {showTesterProjectsMenu && (
+                <div
+                  className="absolute left-0 top-full mt-2 w-64 border-2 border-[var(--tab-accent)] rounded-lg shadow-xl p-2 font-mono text-xs max-h-80 overflow-y-auto z-50"
+                  style={{ backgroundColor: "var(--surface-2)" }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => { setNewProjectNameDraft(""); setShowNewProjectModal(true); setShowTesterProjectsMenu(false); }}
+                    className="w-full flex items-center gap-1.5 px-2 py-1.5 rounded text-accent hover:bg-accent-tint font-bold"
+                  >
+                    <Plus className="w-3 h-3" /> New Project
+                  </button>
+                  <div className="border-t border-border/60 my-1.5" />
+                  {testerProjects.map(p => (
+                    <div key={p.id} className="flex items-center justify-between gap-1 px-2 py-1.5 hover:bg-surface-2 rounded group">
+                      <button
+                        type="button"
+                        onClick={() => { handleTesterSwitchProject(p.id); setShowTesterProjectsMenu(false); }}
+                        className={`flex-1 min-w-0 text-left truncate ${p.id === activeTesterProjectId ? "text-accent font-semibold" : "text-ink-muted hover:text-ink"}`}
+                        title={p.name}
+                      >
+                        {p.name || "Untitled Project"}
+                      </button>
+                      {testerProjects.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => requestDeleteConfirm(`tester-project:${p.id}`, () => handleTesterDeleteProject(p.id))}
+                          className={`shrink-0 transition-all ${confirmDeleteKey === `tester-project:${p.id}`
+                            ? "text-danger"
+                            : "opacity-0 group-hover:opacity-100 text-ink-muted hover:text-danger"
+                          }`}
+                          title={confirmDeleteKey === `tester-project:${p.id}` ? "Click again to confirm — this cannot be undone" : "Delete this project"}
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Status indicator */}
           {saveStatus !== "idle" && (
-            <div className={`flex items-center gap-2 px-3 py-2 border rounded-lg text-xs transition-all ${
+            <div className={`flex items-center gap-2 px-3 py-2 border-1.5 rounded-lg text-xs transition-all ${
               saveStatus === "saving" ? "bg-gold-tint text-gold border-gold/20" :
               saveStatus === "saved" ? "bg-ok-tint text-ok border-ok/20" :
               "bg-danger-tint text-danger border-danger/20"
@@ -1150,64 +2412,7 @@ export default function App() {
             </div>
           )}
 
-          {/* TOP SECTION SETTINGS TOOL BUTTON */}
-          <button
-            onClick={() => setActiveWorkspaceTab("settings")}
-            className={`flex items-center gap-1.5 px-3 py-2 border rounded-lg text-xs font-mono transition-all ${
-              activeWorkspaceTab === "settings"
-                ? "bg-purple-600 text-white border-purple-500 shadow-lg shadow-purple-600/30"
-                : "bg-surface-2 border-border text-ink-muted hover:bg-surface hover:text-ink"
-            }`}
-            title="Open Tool Settings & Access Management"
-          >
-            <Settings className="w-3.5 h-3.5" />
-            <span>Settings</span>
-          </button>
-
-          {/* TAB VISIBILITY MANAGER BUTTON */}
-          <div className="relative">
-            <button
-              onClick={() => setShowTabVisibilityDropdown(!showTabVisibilityDropdown)}
-              className="flex items-center gap-1.5 px-3 py-2 bg-surface-2 border border-border hover:bg-surface rounded-lg text-xs font-mono text-ink-muted transition-all"
-              title="Hide / Unhide Workspace Tabs"
-            >
-              <Eye className="w-3.5 h-3.5 text-accent" />
-              <span>Tabs</span>
-            </button>
-            {showTabVisibilityDropdown && (
-              <div className="absolute right-0 mt-2 w-48 bg-surface border border-border rounded-lg shadow-xl z-50 p-2 font-mono text-xs">
-                <p className="text-[10px] text-ink-muted uppercase px-2 py-1 font-bold">Toggle Tab Visibility</p>
-                {["sequence", "blocks", "general", "electrical", "lisp"].map((tabKey) => {
-                  const labelMap: Record<string, string> = {
-                    sequence: "LAYOUTS",
-                    blocks: "SHEET MANAGER",
-                    general: "GENERAL INPUTS",
-                    electrical: "ELECTRICAL INPUTS",
-                    lisp: "LISP CODE"
-                  };
-                  const isHidden = hiddenTabs.includes(tabKey);
-                  return (
-                    <label key={tabKey} className="flex items-center gap-2 px-2 py-1.5 hover:bg-surface-2 rounded cursor-pointer text-ink-muted">
-                      <input
-                        type="checkbox"
-                        checked={!isHidden}
-                        onChange={() => {
-                          if (isHidden) setHiddenTabs(hiddenTabs.filter(t => t !== tabKey));
-                          else setHiddenTabs([...hiddenTabs, tabKey]);
-                        }}
-                        className="rounded border-border bg-surface-2 text-accent focus:ring-0"
-                      />
-                      <span>{labelMap[tabKey]}</span>
-                    </label>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* EXPORT PDF button — left-click publishes every sheet as one combined multi-page
-              PDF (the common case for a permit set); right-click opens sheet selection to
-              publish a deliberate subset instead */}
+          {/* EXPORT PDF button */}
           <button
             onClick={async () => {
               if (layouts.length === 0) return;
@@ -1216,12 +2421,12 @@ export default function App() {
             }}
             onContextMenu={(e) => {
               e.preventDefault();
-              setExportPdfMenu({ x: e.clientX, y: e.clientY });
+              setExportPdfMenu({ x: clampPopupX(e.clientX), y: clampPopupY(e.clientY) });
             }}
-            className="flex items-center gap-2 px-4 py-2 bg-surface-2 hover:bg-surface border border-border text-ink rounded-lg text-xs font-bold font-mono tracking-wider transition-all active:scale-95"
+            className="flex items-center gap-2 px-4 py-2 bg-surface-2 hover:bg-[var(--tab-accent)]/10 border-1.5 border-[var(--tab-accent)] text-ink rounded-lg text-xs font-bold font-mono tracking-wider transition-all active:scale-95"
             title="Click: publish all sheets as one PDF. Right-click: select specific sheets to publish."
           >
-            <FileCode2 className="w-3.5 h-3.5" />
+            <FileCode2 className="w-3.5 h-3.5 text-[var(--tab-accent)]" />
             EXPORT PDF
           </button>
 
@@ -1282,10 +2487,11 @@ export default function App() {
             );
           })()}
 
-          {/* UPDATE LISP button */}
+          {/* UPDATE LISP button — accent-bright fill so it's distinguishable from the header's
+              base accent color behind it, while staying in the same maroon/rust family */}
           <button
             onClick={() => saveLispToDisk(layouts)}
-            className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-accent to-accent-bright hover:opacity-90 text-white rounded-lg text-xs font-bold font-mono tracking-wider shadow-lg transition-all active:scale-95"
+            className="flex items-center gap-2 px-4 py-2 bg-accent-bright hover:brightness-110 text-white rounded-lg text-xs font-bold font-mono tracking-wider shadow-lg transition-all active:scale-95"
             title="Regenerate generate_sheets.lsp with all current layouts, blocks and project info"
           >
             <Save className="w-3.5 h-3.5" />
@@ -1294,154 +2500,332 @@ export default function App() {
         </div>
       </header>
 
+      {/* TOOLS sidebar — New Project / Projects / Project Status / Settings, collapsed behind
+          the header's "Tools" toggle since they're used far less often than the theme toggle /
+          Export PDF / Update Lisp. */}
+      {showToolsSidebar && !testerSlug && (
+        <>
+          {/* z-45/z-50 — the header itself sits at z-40, so this backdrop needs to be strictly
+              above it (not the same z-40) or stacking order between two same-z fixed elements
+              falls back to DOM order, which read as the sidebar "overlapping"/glitching against
+              the header instead of cleanly covering it. */}
+          <div className="fixed inset-0 z-[45] bg-black/40" onClick={() => setShowToolsSidebar(false)} />
+          {/* bg-surface-2, not bg-surface — --surface is intentionally translucent app-wide
+              (#ffe7b463, an 8-digit hex with an alpha channel, used for the parchment-layered
+              look elsewhere) which let the tab bar/content behind this drawer show through.
+              -2 has no alpha channel, so it's actually opaque. */}
+          <div className="fixed top-0 left-0 z-50 h-full w-72 bg-surface-2 border-r border-border shadow-2xl flex flex-col overflow-y-auto">
+            <div className="flex items-center justify-between px-4 py-3.5 border-b border-border shrink-0">
+              <span className="text-xs font-mono font-bold uppercase tracking-wider text-ink-muted">Project Tools</span>
+              <button type="button" onClick={() => setShowToolsSidebar(false)} className="text-ink-muted hover:text-ink">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2 p-3">
+              {/* MODE — Developer Mode sandboxes work to a single project named TEST (no New
+                  Project/Projects switching, Project Name locked); Admin Mode is the full app and
+                  additionally syncs the active project to the server so it appears in Settings >
+                  UAT Report alongside real testers. */}
+              <div className="flex items-center gap-1 rounded-lg p-1 bg-surface-2 border-1.5 border-[var(--tab-accent)] mb-1">
+                <button
+                  type="button"
+                  onClick={enterDeveloperMode}
+                  title="Sandbox to the TEST project only — no New Project/Projects, Project Name locked"
+                  className={`flex-1 px-2.5 py-1.5 rounded-md text-[11px] font-mono font-bold transition-all cursor-pointer ${
+                    appMode === "developer"
+                      ? "bg-[var(--tab-accent)] text-white shadow-md"
+                      : "text-[var(--tab-accent)] dark:text-white hover:bg-[var(--tab-accent)]/10"
+                  }`}
+                >
+                  Developer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAppMode("admin")}
+                  title="Full app — create/switch projects, UAT sign-off syncs to Settings > UAT Report"
+                  className={`flex-1 px-2.5 py-1.5 rounded-md text-[11px] font-mono font-bold transition-all cursor-pointer ${
+                    appMode === "admin"
+                      ? "bg-[var(--tab-accent)] text-white shadow-md"
+                      : "text-[var(--tab-accent)] dark:text-white hover:bg-[var(--tab-accent)]/10"
+                  }`}
+                >
+                  Admin
+                </button>
+              </div>
+
+              {appMode !== "developer" && (
+                <>
+              {/* NEW PROJECT — saves the current project and starts a blank one */}
+              <button
+                type="button"
+                onClick={() => { setNewProjectNameDraft(""); setShowNewProjectModal(true); setShowToolsSidebar(false); }}
+                title="Save the current project and start a new blank one"
+                className="flex items-center gap-1.5 px-3 py-2 bg-surface-2 border-1.5 border-[var(--tab-accent)] hover:bg-[var(--tab-accent)]/10 text-ink rounded-lg text-xs font-mono font-bold transition-all shadow-xs cursor-pointer"
+              >
+                <FilePlus className="w-3.5 h-3.5 text-[var(--tab-accent)]" />
+                <span>New Project</span>
+              </button>
+
+              {/* PROJECTS — switch between every saved project */}
+              <div ref={projectsMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setShowProjectsMenu(!showProjectsMenu)}
+                  title="Switch to a different saved project"
+                  className="w-full flex items-center gap-1.5 px-3 py-2 bg-surface-2 border-1.5 border-[var(--tab-accent)] hover:bg-[var(--tab-accent)]/10 text-ink rounded-lg text-xs font-mono font-bold transition-all shadow-xs cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-[var(--tab-accent)]" />
+                  <span>Projects</span>
+                  {savedProjects.length > 0 && (
+                    <span className="text-[9px] bg-[var(--tab-accent)] text-white rounded-full px-1.5 min-w-[16px] text-center font-bold">{savedProjects.length}</span>
+                  )}
+                </button>
+                {showProjectsMenu && (
+                  <div
+                    className="mt-2 w-full border-2 border-[var(--tab-accent)] rounded-lg shadow-xl p-2 font-mono text-xs max-h-80 overflow-y-auto"
+                    style={{ backgroundColor: 'var(--surface-2)' }}
+                  >
+                    <p className="text-[10px] text-[var(--tab-accent)] uppercase px-2 py-1 font-bold">Current</p>
+                    {renamingProjectId === "current" ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        value={renameDraft}
+                        onChange={(e) => setRenameDraft(e.target.value.toUpperCase())}
+                        onBlur={() => { handleRenameProject("current", renameDraft); setRenamingProjectId(null); }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") { handleRenameProject("current", renameDraft); setRenamingProjectId(null); }
+                          if (e.key === "Escape") setRenamingProjectId(null);
+                        }}
+                        className="w-full px-2 py-1.5 rounded bg-surface border border-accent text-ink font-semibold focus:outline-none"
+                      />
+                    ) : (
+                      <div className="flex items-center justify-between gap-1 px-2 py-1.5 rounded bg-accent-tint group">
+                        <span className="flex-1 text-accent font-semibold truncate" title={projectInfo.projectName?.trim() || "Untitled Project"}>
+                          {projectInfo.projectName?.trim() || "Untitled Project"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => { setRenamingProjectId("current"); setRenameDraft(projectInfo.projectName?.trim() || ""); }}
+                          className="opacity-0 group-hover:opacity-100 text-accent hover:text-accent-bright transition-all shrink-0"
+                          title="Rename this project"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+                    <p className="text-[10px] text-[var(--tab-accent)] uppercase px-2 py-1 font-bold mt-1.5">Saved Projects</p>
+                    {savedProjects.filter(p => p.id !== activeProjectId).length === 0 ? (
+                      <p className="px-2 py-2 text-ink-muted italic leading-snug">No other saved projects yet. Click &quot;New Project&quot; to start one.</p>
+                    ) : (
+                      savedProjects.filter(p => p.id !== activeProjectId).map(p => (
+                        <div key={p.id} className="flex items-center justify-between gap-1 px-2 py-1.5 hover:bg-surface-2 rounded group">
+                          {renamingProjectId === p.id ? (
+                            <input
+                              type="text"
+                              autoFocus
+                              value={renameDraft}
+                              onChange={(e) => setRenameDraft(e.target.value.toUpperCase())}
+                              onBlur={() => { handleRenameProject(p.id, renameDraft); setRenamingProjectId(null); }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") { handleRenameProject(p.id, renameDraft); setRenamingProjectId(null); }
+                                if (e.key === "Escape") setRenamingProjectId(null);
+                              }}
+                              className="flex-1 min-w-0 px-1.5 py-1 rounded bg-surface border border-accent text-ink focus:outline-none"
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => { handleLoadProject(p); setShowToolsSidebar(false); }}
+                              className="flex-1 text-left truncate text-ink-muted hover:text-ink"
+                              title={p.name}
+                            >
+                              {p.name}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => { setRenamingProjectId(p.id); setRenameDraft(p.name); }}
+                            className="opacity-0 group-hover:opacity-100 text-ink-muted hover:text-accent transition-all shrink-0"
+                            title="Rename this project"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => requestDeleteConfirm(`saved-project:${p.id}`, () => handleDeleteProject(p.id))}
+                            className={`shrink-0 transition-all ${confirmDeleteKey === `saved-project:${p.id}`
+                              ? "text-danger"
+                              : "opacity-0 group-hover:opacity-100 text-ink-muted hover:text-danger"
+                            }`}
+                            title={confirmDeleteKey === `saved-project:${p.id}` ? "Click again to confirm — this cannot be undone" : "Delete this saved project"}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+                </>
+              )}
+
+              {/* SETTINGS */}
+              <button
+                onClick={() => { setActiveWorkspaceTab("settings"); setShowToolsSidebar(false); }}
+                className={`flex items-center gap-1.5 px-3 py-2 border-1.5 rounded-lg text-xs font-mono font-bold transition-all ${
+                  activeWorkspaceTab === "settings"
+                    ? "bg-[var(--tab-accent)] text-white border-[var(--tab-accent)] shadow-lg"
+                    : "bg-surface-2 border-[var(--tab-accent)] text-ink hover:bg-[var(--tab-accent)]/10"
+                }`}
+                title="Open Tool Settings & Access Management"
+              >
+                <Settings className="w-3.5 h-3.5 text-[var(--tab-accent)]" />
+                <span>Settings</span>
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
       {/* Main Content Workspace Layout */}
       <main className="flex-1 p-4 md:p-6 flex flex-col overflow-hidden min-h-0">
         {/* Full Width Primary Interface Column */}
         <section className="flex-1 bg-surface border border-border rounded-xl flex flex-col overflow-hidden shadow-xl min-h-0">
 
-              {/* Tab Header Selector — each tab keeps its own identity color (unified maroon
-                  branding is reserved for the primary accent elsewhere), retuned with light/dark
-                  pairs so the tint reads correctly against both warm-paper and warm-near-black */}
-              <div className="flex border-b border-border bg-surface-2 p-1.5 gap-1.5 shrink-0">
-                {!hiddenTabs.includes("sequence") && (
+              {/* Tab Header Selector — Configurable via src/styles/theme.css. A tester only sees
+                  whichever tabs their assigned UAT module lists in visibleTabs (testerVisibleTabs,
+                  above) — every other tab is hidden entirely rather than just visually
+                  de-emphasized, since there's no other nav path to them once the Tools sidebar
+                  (which held the only route to Settings) is also hidden. */}
+              <div className="tab-pill-container shrink-0">
+                {(!testerVisibleTabs || testerVisibleTabs.includes("sequence")) && (
                   <button
                     onClick={() => setActiveWorkspaceTab("sequence")}
-                    className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
-                      activeWorkspaceTab === "sequence"
-                        ? "bg-accent-tint text-accent border border-accent/30 shadow-md"
-                        : "hover:bg-surface text-ink-muted hover:text-ink"
-                    }`}
+                    className={`tab-pill-btn ${activeWorkspaceTab === "sequence" ? "tab-active-layouts" : "tab-inactive"}`}
                   >
-                    <FileCode2 className="w-3.5 h-3.5" />
                     LAYOUTS
                   </button>
                 )}
-                {!hiddenTabs.includes("blocks") && (
+                {(!testerVisibleTabs || testerVisibleTabs.includes("blocks")) && (
                   <button
                     onClick={() => setActiveWorkspaceTab("blocks")}
-                    className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
-                      activeWorkspaceTab === "blocks"
-                        ? "bg-accent-tint text-accent border border-accent/30 shadow-md"
-                        : "hover:bg-surface text-ink-muted hover:text-ink"
-                    }`}
+                    className={`tab-pill-btn ${activeWorkspaceTab === "blocks" ? "tab-active-sheet-manager" : "tab-inactive"}`}
                   >
-                    <Cpu className="w-3.5 h-3.5" />
                     SHEET MANAGER
                   </button>
                 )}
-                {!hiddenTabs.includes("general") && (
+                {(!testerVisibleTabs || testerVisibleTabs.includes("general")) && (
                   <button
                     onClick={() => setActiveWorkspaceTab("general")}
-                    className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
-                      activeWorkspaceTab === "general"
-                        ? "bg-accent-tint text-accent border border-accent/30 shadow-md"
-                        : "hover:bg-surface text-ink-muted hover:text-ink"
-                    }`}
+                    className={`tab-pill-btn ${activeWorkspaceTab === "general" ? "tab-active-general-inputs" : "tab-inactive"}`}
                   >
-                    <ClipboardList className="w-3.5 h-3.5" />
                     GENERAL INPUTS
                   </button>
                 )}
-                {!hiddenTabs.includes("electrical") && (
+                {(!testerVisibleTabs || testerVisibleTabs.includes("electrical")) && (
                   <button
                     onClick={() => setActiveWorkspaceTab("electrical")}
-                    className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
-                      activeWorkspaceTab === "electrical"
-                        ? "bg-accent-tint text-accent border border-accent/30 shadow-md"
-                        : "hover:bg-surface text-ink-muted hover:text-ink"
-                    }`}
+                    className={`tab-pill-btn ${activeWorkspaceTab === "electrical" ? "tab-active-electrical-inputs" : "tab-inactive"}`}
                   >
-                    <Cpu className="w-3.5 h-3.5" />
                     ELECTRICAL INPUTS
                   </button>
                 )}
-                {!hiddenTabs.includes("lisp") && (
+                {(!testerVisibleTabs || testerVisibleTabs.includes("lisp")) && (
                   <button
                     onClick={() => setActiveWorkspaceTab("lisp")}
-                    className={`flex-1 py-2 text-xs font-semibold rounded-lg font-mono tracking-wider flex items-center justify-center gap-1.5 transition-all ${
-                      activeWorkspaceTab === "lisp"
-                        ? "bg-accent-tint text-accent border border-accent/30 shadow-md"
-                        : "hover:bg-surface text-ink-muted hover:text-ink"
-                    }`}
+                    className={`tab-pill-btn ${activeWorkspaceTab === "lisp" ? "tab-active-lisp-code" : "tab-inactive"}`}
                   >
-                    <FileCode2 className="w-3.5 h-3.5" />
                     LISP CODE
                   </button>
                 )}
+                {/* FEEDBACK — always visible regardless of UAT module (not gated by
+                    testerVisibleTabs like the tabs above) or project name. */}
+                <button
+                  onClick={() => setActiveWorkspaceTab("feedback")}
+                  className={`tab-pill-btn ${activeWorkspaceTab === "feedback" ? "tab-active-feedback" : "tab-inactive"}`}
+                >
+                  FEEDBACK
+                </button>
               </div>
 
               {/* Conditional Panel Rendering */}
               {activeWorkspaceTab === "sequence" ? (
                 <div className="flex flex-col flex-1 min-h-0">
                   {/* Sequence Header & Controls */}
-                  <div className="p-4 border-b border-border/60 bg-surface-2/10 flex items-center justify-end shrink-0">
-                    <div className="flex items-center gap-3">
+                  <div className="p-4 border-b border-border/80 bg-surface-2/40 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                    <div className="flex items-center gap-2">
+                      <FileCode2 className="w-4 h-4 text-rose-400" />
+                      <span className="text-xs font-mono font-bold text-ink uppercase tracking-wider">Paper Space Layout Sequence</span>
+                    </div>
+                    <div className="flex items-center gap-2">
                       <button
                         onClick={syncFromDisk}
-                        className="text-[10px] text-gold hover:opacity-70 font-mono flex items-center gap-1"
+                        className="px-3 py-1.5 text-[11px] bg-amber-500/10 text-amber-400 border border-amber-500/30 hover:bg-amber-500/20 font-mono font-semibold rounded-lg flex items-center gap-1.5 transition-all shadow-sm"
                         title="Load layout list from generate_sheets.lsp on disk"
                       >
                         <FolderSync className="w-3.5 h-3.5" />
-                        Sync
+                        <span>Sync Disk</span>
                       </button>
                       <button
                         onClick={resetToDefaultLayouts}
-                        className="text-[10px] text-accent hover:text-accent font-mono"
-                        title="Restore default sequence"
+                        className="px-3 py-1.5 text-[11px] bg-rose-500/10 text-rose-400 border border-rose-500/30 hover:bg-rose-500/20 font-mono font-semibold rounded-lg flex items-center gap-1.5 transition-all shadow-sm"
+                        title="Restore default layout sequence"
                       >
-                        Reset
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Reset Defaults</span>
                       </button>
                     </div>
                   </div>
 
                   {/* Add Layout Inline Form */}
-                  <form onSubmit={handleAddLayout} className="p-3 border-b border-border/60 bg-surface-2/20 flex gap-1.5 shrink-0">
+                  <form onSubmit={handleAddLayout} className="p-3 border-b border-border/80 bg-surface-2/20 flex items-center gap-2 shrink-0">
                     <input
                       type="text"
+                      placeholder="ENTER NEW LAYOUT NAME (e.g. E-04)..."
                       value={newLayoutName}
-                      onChange={(e) => setNewLayoutName(e.target.value)}
-                      className="flex-1 bg-surface-2 hover:bg-surface-2 focus:bg-surface-2 text-xs text-ink placeholder-ink-muted rounded border border-border px-2.5 py-1.5 focus:outline-none focus:border-accent transition-all font-mono uppercase"
+                      onChange={(e) => setNewLayoutName(e.target.value.toUpperCase())}
+                      className="flex-1 bg-surface-2 text-xs text-ink placeholder-ink-muted/60 rounded-xl border border-border focus:border-rose-500 px-3.5 py-2 focus:outline-none transition-all font-mono uppercase shadow-inner"
                     />
-                    <button
+                    <Button
                       type="submit"
-                      className="px-2.5 py-1.5 bg-accent hover:bg-accent-bright text-white rounded transition-all text-xs font-semibold flex items-center gap-1 shrink-0"
+                      variant="ok"
+                      className="inline-flex items-center gap-1.5 shrink-0 px-4 py-2 shadow-md"
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      Add
-                    </button>
+                      <Plus className="w-4 h-4" />
+                      Add Layout Sheet
+                    </Button>
                   </form>
 
                   {/* Layout Sequence Table */}
                   <div className="flex-1 overflow-auto p-4 scrollbar-thin scrollbar-thumb-border">
-                    <div className="w-full min-w-[500px]">
-                      <table className="w-full border-collapse text-left font-sans text-xs">
+                    <div className="w-full min-w-[650px] bg-surface-2/30 border border-border/80 rounded-2xl p-2 shadow-lg">
+                      <table className="w-full border-collapse text-left font-mono text-xs">
                         <thead>
-                          <tr className="border-b border-border/80 text-[10px] uppercase font-mono font-bold text-ink-muted tracking-wider">
-                            <th className="py-2.5 px-3 w-16 text-center">Tab Order</th>
-                            <th className="py-2.5 px-3 w-28">Layout Name</th>
-                            <th className="py-2.5 px-3">Sheet Title</th>
-                            <th className="py-2.5 px-3 w-20 text-center">Reorder</th>
-                            <th className="py-2.5 px-3 w-16 text-center">Actions</th>
+                          <tr className="border-b border-border/80 text-[10px] uppercase font-mono font-bold text-ink-muted tracking-wider bg-surface-2/60">
+                            <th className="py-3 px-3 w-20 text-center">Tab Order</th>
+                            <th className="py-3 px-3 w-36">Layout Name</th>
+                            <th className="py-3 px-3">Sheet Title</th>
+                            <th className="py-3 px-3 w-24 text-center">Reorder</th>
+                            <th className="py-3 px-3 w-20 text-center">Actions</th>
                           </tr>
                         </thead>
                         <tbody>
                           {/* Fixed Model Row (Always first) */}
                           <tr 
                             onClick={() => setActiveTab("Model")}
-                            className={`group border-b border-border transition-all hover:bg-surface-2/20 cursor-pointer ${
-                              activeTab === "Model" 
-                                ? "bg-surface-2/60 text-accent font-semibold" 
-                                : "text-ink-muted"
-                            }`}
+                            className="group border-b border-border/60 transition-all hover:bg-surface-2/40 cursor-pointer text-ink-muted"
                           >
-                            <td className="py-3 px-3 text-center font-mono text-[10px] text-ink-muted">TAB 00</td>
-                            <td className="py-3 px-3 font-mono font-bold">Model</td>
-                            <td className="py-3 px-3 italic text-ink-muted">Primary Model Space Workspace</td>
-                            <td className="py-3 px-3 text-center">-</td>
                             <td className="py-3 px-3 text-center">
-                              <span className="text-[10px] uppercase px-2 py-0.5 rounded-full bg-gold-tint text-gold font-mono font-bold">
-                                Protected
-                              </span>
+                              <span className="px-2 py-0.5 text-[9px] font-bold rounded bg-surface-2 text-ink-muted border border-border">TAB 00</span>
+                            </td>
+                            <td className="py-3 px-3 font-mono font-bold text-amber-400">Model</td>
+                            <td className="py-3 px-3 italic text-ink-muted text-[11px]">Primary Model Space Workspace</td>
+                            <td className="py-3 px-3 text-center text-ink-muted">-</td>
+                            <td className="py-3 px-3 text-center">
+                              <Badge tone="warning">Protected</Badge>
                             </td>
                           </tr>
 
@@ -1454,24 +2838,26 @@ export default function App() {
                               <tr 
                                 key={layout.name}
                                 onClick={() => setActiveTab(layout.name)}
-                                className={`group border-b border-border transition-all hover:bg-surface-2/30 cursor-pointer ${
+                                className={`group border-b border-border/40 transition-all hover:bg-surface-2/60 cursor-pointer ${
                                   isSelected
-                                    ? "bg-accent-tint text-accent font-semibold"
+                                    ? "bg-surface-2/40 text-ink"
                                     : "text-ink"
                                 }`}
                               >
-                                {/* Tab Order */}
-                                <td className="py-3 px-3 text-center font-mono text-[10px] text-ink-muted">
-                                  TAB {String(index + 1).padStart(2, '0')}
+                                {/* Tab Order Badge */}
+                                <td className="py-3 px-3 text-center">
+                                  <span className="px-2 py-0.5 text-[9px] font-bold font-mono rounded bg-surface-2 text-ink border border-white/80">
+                                    TAB {String(index + 1).padStart(2, '0')}
+                                  </span>
                                 </td>
                                 
                                 {/* Layout Name Input */}
-                                <td className="py-2 px-2" onClick={(e) => e.stopPropagation()}>
+                                <td className="py-2.5 px-3" onClick={(e) => e.stopPropagation()}>
                                   <input
                                     type="text"
                                     value={inputValue}
                                     onChange={(e) => {
-                                      setEditingNames(prev => ({ ...prev, [index]: e.target.value }));
+                                      setEditingNames(prev => ({ ...prev, [index]: e.target.value.toUpperCase() }));
                                     }}
                                     onKeyDown={(e) => {
                                       if (e.key === "Enter") {
@@ -1522,12 +2908,12 @@ export default function App() {
                                         return next;
                                       });
                                     }}
-                                    className="w-full bg-surface-2/60 hover:bg-surface-2 focus:bg-surface-2 text-xs text-accent font-bold placeholder-ink-muted rounded border border-border focus:border-accent/50 px-2 py-1 focus:outline-none transition-all font-mono uppercase"
+                                    className="w-full bg-surface-2 text-xs text-ink font-bold placeholder-ink-muted rounded-lg border border-white/80 focus:border-white px-3 py-1.5 focus:outline-none transition-all font-mono uppercase shadow-inner"
                                   />
                                 </td>
                                 
                                 {/* Sheet Title Input */}
-                                <td className="py-2 px-2" onClick={(e) => e.stopPropagation()}>
+                                <td className="py-2.5 px-3" onClick={(e) => e.stopPropagation()}>
                                   <input
                                     type="text"
                                     value={layout.title}
@@ -1535,27 +2921,27 @@ export default function App() {
                                       const updated = [...layouts];
                                       updated[index] = {
                                         ...updated[index],
-                                        title: e.target.value,
+                                        title: e.target.value.toUpperCase(),
                                         titleAuto: false
                                       };
                                       updateLayouts(updated, false);
                                     }}
                                     onBlur={() => saveLispToDisk(layouts)}
-                                    className="w-full bg-surface-2/60 hover:bg-surface-2 focus:bg-surface-2 text-xs text-ink placeholder-ink-muted rounded border border-border focus:border-accent/50 px-2.5 py-1 focus:outline-none transition-all"
+                                    className="w-full bg-surface-2 text-xs text-ink font-bold placeholder-ink-muted/50 rounded-lg border border-white/80 focus:border-white px-3.5 py-1.5 focus:outline-none transition-all font-mono uppercase"
                                   />
                                 </td>
                                 
                                 {/* Reorder Up/Down arrows */}
-                                <td className="py-2 px-2" onClick={(e) => e.stopPropagation()}>
-                                  <div className="flex items-center justify-center gap-1">
+                                <td className="py-2.5 px-3" onClick={(e) => e.stopPropagation()}>
+                                  <div className="flex items-center justify-center gap-1.5">
                                     <button
                                       type="button"
                                       disabled={index === 0}
                                       onClick={() => moveLayout(index, -1)}
-                                      className={`p-1 rounded transition-all ${
+                                      className={`p-1.5 rounded-lg border transition-all ${
                                         index === 0 
-                                          ? "text-ink cursor-not-allowed" 
-                                          : "text-ink-muted hover:text-accent hover:bg-surface-2"
+                                          ? "text-ink-muted/30 border-transparent cursor-not-allowed" 
+                                          : "text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20"
                                       }`}
                                       title="Move Up"
                                     >
@@ -1565,10 +2951,10 @@ export default function App() {
                                       type="button"
                                       disabled={index === layouts.length - 1}
                                       onClick={() => moveLayout(index, 1)}
-                                      className={`p-1 rounded transition-all ${
+                                      className={`p-1.5 rounded-lg border transition-all ${
                                         index === layouts.length - 1 
-                                          ? "text-ink cursor-not-allowed" 
-                                          : "text-ink-muted hover:text-accent hover:bg-surface-2"
+                                          ? "text-ink-muted/30 border-transparent cursor-not-allowed" 
+                                          : "text-cyan-400 border-cyan-500/30 hover:bg-cyan-500/20"
                                       }`}
                                       title="Move Down"
                                     >
@@ -1578,14 +2964,14 @@ export default function App() {
                                 </td>
                                 
                                 {/* Delete Layout Action */}
-                                <td className="py-2 px-2 text-center" onClick={(e) => e.stopPropagation()}>
+                                <td className="py-2.5 px-3 text-center" onClick={(e) => e.stopPropagation()}>
                                   <button
                                     type="button"
                                     onClick={() => handleRemoveLayout(index)}
-                                    className="text-ink-muted hover:text-danger p-1.5 rounded hover:bg-surface-2/55 transition-all"
+                                    className="text-rose-400 hover:text-rose-300 p-1.5 rounded-lg border border-rose-500/30 hover:bg-rose-500/20 transition-all"
                                     title={`Remove layout ${layout.name}`}
                                   >
-                                    <X className="w-3.5 h-3.5" />
+                                    <Trash2 className="w-3.5 h-3.5" />
                                   </button>
                                 </td>
                               </tr>
@@ -1672,22 +3058,21 @@ export default function App() {
 
                         return (
                           <>
-                            <div className="w-40 shrink-0 flex flex-col gap-1.5">
-                              {orderedCategories.map(([key, label, Icon]) => (
+                            <div className="w-48 shrink-0 flex flex-col gap-1.5">
+                              {orderedCategories.map(([key, label]) => (
                                 <button
                                   key={key}
                                   type="button"
                                   onClick={() => setActiveTemplateCategory(key as typeof activeTemplateCategory)}
-                                  onContextMenu={(e) => { e.preventDefault(); setTemplateBlockPopup({ x: e.clientX, y: e.clientY, key }); }}
+                                  onContextMenu={(e) => { e.preventDefault(); setTemplateBlockPopup({ x: clampPopupX(e.clientX), y: clampPopupY(e.clientY), key }); }}
                                   title="Right-click to reorder / set coordinates"
-                                  className={`px-3 py-2 text-left text-xs font-mono font-bold rounded-lg border transition-all flex items-center gap-2 ${
+                                  className={`subtab-btn ${
                                     activeTemplateCategory === key
-                                      ? "bg-accent-tint text-accent border-accent/25 shadow-md "
-                                      : "bg-surface-2/40 border-border text-ink-muted hover:text-ink hover:bg-surface-2"
+                                      ? "subtab-active-electrical"
+                                      : ""
                                   }`}
                                 >
-                                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                                  {label}
+                                  <span>{label}</span>
                                 </button>
                               ))}
                             </div>
@@ -1737,7 +3122,7 @@ export default function App() {
                                           step="0.0001"
                                           value={coord.x}
                                           onChange={(e) => updateCoord(key, "x", e.target.value === "" ? 0 : Number(e.target.value))}
-                                          className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono"
+                                          className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono"
                                         />
                                       </div>
                                       <div>
@@ -1747,7 +3132,7 @@ export default function App() {
                                           step="0.0001"
                                           value={coord.y}
                                           onChange={(e) => updateCoord(key, "y", e.target.value === "" ? 0 : Number(e.target.value))}
-                                          className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono"
+                                          className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono"
                                         />
                                       </div>
                                     </div>
@@ -1762,8 +3147,8 @@ export default function App() {
                       {/* Category content */}
                       <div className="flex-1 min-w-0 overflow-y-auto">
                         {activeTemplateCategory === "logo" ? (
-                          <div className="max-w-xl bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
-                            <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">Client Logo</h5>
+                          <Card className="max-w-xl space-y-3 font-mono">
+                            <SectionTitle>Client Logo</SectionTitle>
                             {projectInfo.clientLogoImage ? (
                               <div className="relative">
                                 <img src={projectInfo.clientLogoImage} alt="Client Logo" className="w-full max-h-48 object-contain rounded-lg border border-border bg-white p-2" />
@@ -1796,10 +3181,10 @@ export default function App() {
                                 />
                               </label>
                             )}
-                          </div>
+                          </Card>
                         ) : activeTemplateCategory === "system" ? (
-                          <div className="max-w-xl bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
-                            <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">System Information</h5>
+                          <Card className="max-w-xl space-y-3 font-mono">
+                            <SectionTitle>System Information</SectionTitle>
                             {([
                               ["EV Charger", projectInfo.evcsMfgModel],
                               ["No. of EVCS", projectInfo.numEvcs],
@@ -1816,11 +3201,10 @@ export default function App() {
                                 <span className="text-ink font-bold">{value || "—"}</span>
                               </div>
                             ))}
-                            <p className="text-[10px] text-ink-muted leading-relaxed">Edit these values in Input Tab &gt; General Inputs.</p>
-                          </div>
+                          </Card>
                         ) : activeTemplateCategory === "projectinfo" ? (
-                          <div className="max-w-xl bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
-                            <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">Project Info</h5>
+                          <Card className="max-w-xl space-y-3 font-mono">
+                            <SectionTitle>Project Info</SectionTitle>
                             {([
                               ["Project #", projectInfo.projectNum],
                               ["Project Name", projectInfo.projectName],
@@ -1836,16 +3220,15 @@ export default function App() {
                                 <span className="text-ink font-bold">{value || "—"}</span>
                               </div>
                             ))}
-                            <p className="text-[10px] text-ink-muted leading-relaxed">Edit these values in Input Tab &gt; General Inputs.</p>
-                          </div>
+                          </Card>
                         ) : activeTemplateCategory === "revhistory" ? (
-                          <div className="max-w-2xl bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
-                            <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">Revision History</h5>
+                          <Card className="max-w-2xl space-y-3 font-mono">
+                            <SectionTitle>Revision History</SectionTitle>
                             {renderRevisionHistoryEditor()}
-                          </div>
+                          </Card>
                         ) : activeTemplateCategory === "companyinfo" ? (
-                          <div className="max-w-xl bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
-                            <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">Company Information</h5>
+                          <Card className="max-w-xl space-y-3 font-mono">
+                            <SectionTitle>Company Information</SectionTitle>
                             {projectInfo.companyLogoImage ? (
                               <div className="relative">
                                 <img src={projectInfo.companyLogoImage} alt="Company Logo" className="w-full max-h-32 object-contain rounded-lg border border-border bg-white p-2" />
@@ -1881,13 +3264,13 @@ export default function App() {
                             <textarea
                               rows={6}
                               value={projectInfo.companyInfoText || ""}
-                              onChange={(e) => updateProjectInfo({ ...projectInfo, companyInfoText: e.target.value })}
+                              onChange={(e) => updateProjectInfo({ ...projectInfo, companyInfoText: e.target.value.toUpperCase() })}
                               className="w-full bg-surface-2/60 border border-border focus:border-accent px-3 py-2 rounded-lg text-ink focus:outline-none text-xs font-mono resize-y"
                             />
-                          </div>
+                          </Card>
                         ) : (
-                          <div className="max-w-xl bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
-                            <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">Sheet Information</h5>
+                          <Card className="max-w-xl space-y-3 font-mono">
+                            <SectionTitle>Sheet Information</SectionTitle>
                             <div className="flex items-center justify-between bg-surface-2 px-2.5 py-1.5 rounded border border-border text-xs font-mono">
                               <span className="text-ink-muted uppercase">Date</span>
                               <span className="text-ok font-bold">{new Date().toLocaleDateString()}</span>
@@ -1902,8 +3285,7 @@ export default function App() {
                                 <span className="text-ink font-bold">{value || "—"}</span>
                               </div>
                             ))}
-                            <p className="text-[10px] text-ink-muted leading-relaxed">Date auto-updates. Other values edit in Input Tab &gt; General Inputs.</p>
-                          </div>
+                          </Card>
                         )}
                       </div>
 
@@ -2008,7 +3390,7 @@ export default function App() {
                                 disabled={b.locked === true}
                                 onChange={(e) => {
                                   const updatedBlocks = [...blocks];
-                                  updatedBlocks[bIdx] = { ...b, textContent: e.target.value };
+                                  updatedBlocks[bIdx] = { ...b, textContent: e.target.value.toUpperCase() };
                                   const updatedLayouts = [...layouts];
                                   updatedLayouts[selectedLayoutIndex] = { ...layout, blocks: updatedBlocks };
                                   updateLayouts(updatedLayouts);
@@ -2023,7 +3405,7 @@ export default function App() {
                                 onContextMenu={(e) => {
                                   e.preventDefault();
                                   if (b.locked === true) return;
-                                  setBlockContextMenu({ key: blockKey, x: e.clientX, y: e.clientY });
+                                  setBlockContextMenu({ key: blockKey, x: clampPopupX(e.clientX), y: clampPopupY(e.clientY) });
                                 }}
                                 title={b.locked === true ? "Locked" : "Right-click to edit"}
                                 className={`w-full bg-surface-2/60 border border-border px-4 py-2.5 rounded-xl text-ink text-sm font-mono min-h-[54px] whitespace-pre-wrap select-none ${
@@ -2127,36 +3509,42 @@ export default function App() {
                       <div className="flex flex-col flex-1 min-h-0 overflow-hidden pt-3">
                         {/* Sub-slide navigation (Inputs vs. Tables vs. Notes) */}
                         <div className="flex border-b border-border bg-surface-2/20 px-4 py-1.5 gap-2 shrink-0">
-                          <button
-                            onClick={() => setActiveSheetSlide("inputs")}
-                            className={`px-4 py-1.5 text-xs font-mono rounded-lg border font-semibold transition-all ${
-                              activeSheetSlide === "inputs"
-                                ? "bg-accent-tint text-accent border-accent/20 shadow-md  font-bold"
-                                : "bg-transparent border-transparent hover:bg-surface-2 text-ink-muted hover:text-ink"
-                            }`}
-                          >
-                            Inputs (Blocks)
-                          </button>
-                          <button
-                            onClick={() => setActiveSheetSlide("tables")}
-                            className={`px-4 py-1.5 text-xs font-mono rounded-lg border font-semibold transition-all ${
-                              activeSheetSlide === "tables"
-                                ? "bg-accent-tint text-accent border-accent/20 shadow-md  font-bold"
-                                : "bg-transparent border-transparent hover:bg-surface-2 text-ink-muted hover:text-ink"
-                            }`}
-                          >
-                            Tables
-                          </button>
-                          <button
-                            onClick={() => setActiveSheetSlide("layout")}
-                            className={`px-4 py-1.5 text-xs font-mono rounded-lg border font-semibold transition-all ${
-                              activeSheetSlide === "layout"
-                                ? "bg-accent-tint text-accent border-accent/20 shadow-md  font-bold"
-                                : "bg-transparent border-transparent hover:bg-surface-2 text-ink-muted hover:text-ink"
-                            }`}
-                          >
-                            Preview
-                          </button>
+                          {isSubTabVisible("blocks", "inputs") && (
+                            <button
+                              onClick={() => setActiveSheetSlide("inputs")}
+                              className={`px-4 py-1.5 text-xs font-mono rounded-lg border font-semibold transition-all ${
+                                activeSheetSlide === "inputs"
+                                  ? "bg-accent-tint text-accent border-accent/20 shadow-md  font-bold"
+                                  : "bg-transparent border-transparent hover:bg-surface-2 text-ink-muted hover:text-ink"
+                              }`}
+                            >
+                              Inputs (Blocks)
+                            </button>
+                          )}
+                          {isSubTabVisible("blocks", "tables") && (
+                            <button
+                              onClick={() => setActiveSheetSlide("tables")}
+                              className={`px-4 py-1.5 text-xs font-mono rounded-lg border font-semibold transition-all ${
+                                activeSheetSlide === "tables"
+                                  ? "bg-accent-tint text-accent border-accent/20 shadow-md  font-bold"
+                                  : "bg-transparent border-transparent hover:bg-surface-2 text-ink-muted hover:text-ink"
+                              }`}
+                            >
+                              Tables
+                            </button>
+                          )}
+                          {isSubTabVisible("blocks", "layout") && (
+                            <button
+                              onClick={() => setActiveSheetSlide("layout")}
+                              className={`px-4 py-1.5 text-xs font-mono rounded-lg border font-semibold transition-all ${
+                                activeSheetSlide === "layout"
+                                  ? "bg-accent-tint text-accent border-accent/20 shadow-md  font-bold"
+                                  : "bg-transparent border-transparent hover:bg-surface-2 text-ink-muted hover:text-ink"
+                              }`}
+                            >
+                              Preview
+                            </button>
+                          )}
                         </div>
 
                         {activeSheetSlide === "layout" ? (
@@ -2182,6 +3570,7 @@ export default function App() {
                                   <th className="py-2 px-3">Block / Element Name</th>
                                   <th className="py-2 px-3 w-20 text-center">Visible</th>
                                   <th className="py-2 px-3 w-20 text-center">Locked</th>
+                                  <th className="py-2 px-3 w-24 text-center">UAT</th>
                                 </tr>
                               </thead>
                               <tbody>
@@ -2202,7 +3591,7 @@ export default function App() {
                                         disabled={block.locked === true}
                                         onChange={(e) => {
                                           const updatedBlocks = [...blocks];
-                                          updatedBlocks[bIdx] = { ...block, name: e.target.value };
+                                          updatedBlocks[bIdx] = { ...block, name: e.target.value.toUpperCase() };
                                           const updatedLayouts = [...layouts];
                                           updatedLayouts[selectedLayoutIndex] = { ...layout, blocks: updatedBlocks };
                                           updateLayouts(updatedLayouts);
@@ -2250,11 +3639,49 @@ export default function App() {
                                         {block.locked === true ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
                                       </button>
                                     </td>
+                                    <td className="py-1.5 px-3">
+                                      <div className="flex items-center justify-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const updatedBlocks = [...blocks];
+                                            const next = block.uatStatus === "pass" ? undefined : "pass";
+                                            updatedBlocks[bIdx] = { ...block, uatStatus: next };
+                                            const updatedLayouts = [...layouts];
+                                            updatedLayouts[selectedLayoutIndex] = { ...layout, blocks: updatedBlocks };
+                                            updateLayouts(updatedLayouts);
+                                          }}
+                                          className={`p-1 rounded transition-all ${
+                                            block.uatStatus === "pass" ? "bg-ok text-white" : "text-ink-muted hover:text-ok hover:bg-ok/10"
+                                          }`}
+                                          title="Mark this entity Pass (UAT sign-off, verified in BricsCAD)"
+                                        >
+                                          <Check className="w-3.5 h-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const updatedBlocks = [...blocks];
+                                            const next = block.uatStatus === "fail" ? undefined : "fail";
+                                            updatedBlocks[bIdx] = { ...block, uatStatus: next };
+                                            const updatedLayouts = [...layouts];
+                                            updatedLayouts[selectedLayoutIndex] = { ...layout, blocks: updatedBlocks };
+                                            updateLayouts(updatedLayouts);
+                                          }}
+                                          className={`p-1 rounded transition-all ${
+                                            block.uatStatus === "fail" ? "bg-danger text-white" : "text-ink-muted hover:text-danger hover:bg-danger/10"
+                                          }`}
+                                          title="Mark this entity Fail (UAT sign-off, did not render correctly in BricsCAD)"
+                                        >
+                                          <X className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    </td>
                                   </tr>
                                 ))}
                                 {blocks.length === 0 && (
                                   <tr>
-                                    <td colSpan={4} className="py-6 text-center text-ink-muted italic text-[11px]">
+                                    <td colSpan={5} className="py-6 text-center text-ink-muted italic text-[11px]">
                                       No blocks registered on this sheet.
                                     </td>
                                   </tr>
@@ -2316,7 +3743,7 @@ export default function App() {
                                     updateLayouts(updated);
                                     setActiveTab(newName);
                                   }}
-                                  className="mt-2 px-3 py-2 text-left text-xs font-mono font-bold rounded-lg border border-dashed border-border text-ink-muted hover:text-ok hover:border-ok/50 transition-all flex items-center gap-2"
+                                  className="mt-2 px-3 py-2 text-left text-xs font-mono font-bold rounded-lg border border-dashed border-border text-ink-muted hover:bg-accent hover:text-white hover:border-accent transition-all flex items-center gap-2"
                                   title="Clone this sheet's Load Schedule / Voltage Drop tables into a new continuation sheet"
                                 >
                                   <Plus className="w-3.5 h-3.5 shrink-0" />
@@ -2334,14 +3761,14 @@ export default function App() {
                                     <h4 className="text-xs font-mono font-bold text-accent uppercase tracking-wider">
                                       Details ({layout.name})
                                     </h4>
-                                    <button
-                                      type="button"
+                                    <Button
+                                      variant="ok"
                                       onClick={() => setIsCreateTableModalOpen(true)}
-                                      className="px-3 py-1 bg-ok hover:bg-ok text-white rounded text-xs font-semibold font-mono flex items-center gap-1 transition-all"
+                                      className="inline-flex items-center gap-1 !px-3 !py-1"
                                     >
                                       <Plus className="w-3.5 h-3.5" />
                                       Create Custom CAD Table
-                                    </button>
+                                    </Button>
                                   </div>
 
                                   {(() => {
@@ -2525,7 +3952,7 @@ export default function App() {
 
                                       {isTitleBlock ? (
                                         <div
-                                          onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: e.clientX, y: e.clientY, kind: "title" }); }}
+                                          onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: clampPopupX(e.clientX), y: clampPopupY(e.clientY), kind: "title" }); }}
                                           title="Right-click to edit"
                                           className="w-full bg-surface-2/60 border border-border px-4 py-2.5 rounded-xl text-ink text-sm font-mono min-h-[54px] whitespace-pre-wrap select-none cursor-default"
                                         >
@@ -2548,7 +3975,7 @@ export default function App() {
                                               {layouts.map((l, idx) => (
                                                 <tr
                                                   key={idx}
-                                                  onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: e.clientX, y: e.clientY, kind: "catalog", catalogRowIdx: idx }); }}
+                                                  onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: clampPopupX(e.clientX), y: clampPopupY(e.clientY), kind: "catalog", catalogRowIdx: idx }); }}
                                                   title="Right-click to edit description"
                                                   className="border-b border-border/50 cursor-default hover:bg-surface-2/20 select-none"
                                                 >
@@ -2561,7 +3988,7 @@ export default function App() {
                                         </div>
                                       ) : isApplicableCodes ? (
                                         <div
-                                          onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: e.clientX, y: e.clientY, kind: "codes" }); }}
+                                          onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: clampPopupX(e.clientX), y: clampPopupY(e.clientY), kind: "codes" }); }}
                                           title="Right-click to edit"
                                           className="w-full bg-surface-2/60 border border-border px-4 py-2.5 rounded-xl text-ink text-sm font-mono min-h-[54px] whitespace-pre-wrap select-none cursor-default"
                                         >
@@ -2569,7 +3996,7 @@ export default function App() {
                                         </div>
                                       ) : isLocationInfo ? (
                                         <div
-                                          onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: e.clientX, y: e.clientY, kind: "location" }); }}
+                                          onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: clampPopupX(e.clientX), y: clampPopupY(e.clientY), kind: "location" }); }}
                                           title="Right-click to edit"
                                           className="w-full bg-surface-2/60 border border-border rounded-xl overflow-hidden select-none cursor-default"
                                         >
@@ -2601,7 +4028,7 @@ export default function App() {
                                                 return (
                                                   <tr
                                                     key={field}
-                                                    onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: e.clientX, y: e.clientY, kind: "scope" }); }}
+                                                    onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: clampPopupX(e.clientX), y: clampPopupY(e.clientY), kind: "scope" }); }}
                                                     title="Right-click to edit"
                                                     className={`border-b border-border/50 cursor-default hover:bg-surface-2/20 select-none ${hidden ? "opacity-40" : ""}`}
                                                   >
@@ -2649,14 +4076,13 @@ export default function App() {
                                           <div className="bg-surface-2/60 border border-border rounded-xl p-4 space-y-2 font-mono">
                                             <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">Leader Label (MLeader + MText)</label>
                                             <div
-                                              onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: e.clientX, y: e.clientY, kind: "leader" }); }}
+                                              onContextMenu={(e) => { e.preventDefault(); setG01Popup({ x: clampPopupX(e.clientX), y: clampPopupY(e.clientY), kind: "leader" }); }}
                                               title="Right-click to edit"
                                               className="w-full bg-surface-2/60 border border-border px-3 py-2 rounded-lg text-ink text-sm font-mono cursor-default select-none"
                                             >
                                               {b.leaderText !== undefined ? b.leaderText : DEFAULT_LEADER_TEXT}
                                             </div>
-                                            <p className="text-[9px] text-ink-muted">Placed on the sheet as an MLeader pointing into the image, with this text as its MText label. The default usually works as-is — right-click to edit if required.</p>
-                                          </div>
+                                            </div>
 
                                           {g01Popup && g01Popup.kind === "leader" && isMapBlock && (
                                             <>
@@ -2675,7 +4101,7 @@ export default function App() {
                                                   type="text"
                                                   autoFocus
                                                   value={b.leaderText !== undefined ? b.leaderText : DEFAULT_LEADER_TEXT}
-                                                  onChange={(e) => updateLeaderText(e.target.value)}
+                                                  onChange={(e) => updateLeaderText(e.target.value.toUpperCase())}
                                                   className={titleInputCls}
                                                 />
                                               </div>
@@ -2684,7 +4110,7 @@ export default function App() {
                                         </div>
                                       ) : (
                                         <div
-                                          onContextMenu={(e) => { e.preventDefault(); if (b.locked === true) return; setG01Popup({ x: e.clientX, y: e.clientY, kind: "generic" }); }}
+                                          onContextMenu={(e) => { e.preventDefault(); if (b.locked === true) return; setG01Popup({ x: clampPopupX(e.clientX), y: clampPopupY(e.clientY), kind: "generic" }); }}
                                           title={b.locked === true ? "Locked" : "Right-click to edit"}
                                           className={`w-full bg-surface-2/60 border border-border px-4 py-2.5 rounded-xl text-ink text-sm font-mono min-h-[54px] whitespace-pre-wrap select-none ${
                                             b.locked === true ? "opacity-60 cursor-not-allowed" : "cursor-default"
@@ -2715,7 +4141,7 @@ export default function App() {
                                                 type="text"
                                                 autoFocus
                                                 value={projectInfo.projectName || ""}
-                                                onChange={(e) => updateTitleField("projectName", e.target.value)}
+                                                onChange={(e) => updateTitleField("projectName", e.target.value.toUpperCase())}
                                                 className={titleInputCls}
                                               />
                                             </div>
@@ -2724,7 +4150,7 @@ export default function App() {
                                               <input
                                                 type="text"
                                                 value={projectInfo.address || ""}
-                                                onChange={(e) => updateTitleField("address", e.target.value)}
+                                                onChange={(e) => updateTitleField("address", e.target.value.toUpperCase())}
                                                 className={titleInputCls}
                                               />
                                             </div>
@@ -2734,7 +4160,7 @@ export default function App() {
                                                 <input
                                                   type="text"
                                                   value={projectInfo.city || ""}
-                                                  onChange={(e) => updateTitleField("city", e.target.value)}
+                                                  onChange={(e) => updateTitleField("city", e.target.value.toUpperCase())}
                                                   className={titleInputCls}
                                                 />
                                               </div>
@@ -2743,7 +4169,7 @@ export default function App() {
                                                 <input
                                                   type="text"
                                                   value={projectInfo.state || ""}
-                                                  onChange={(e) => updateTitleField("state", e.target.value)}
+                                                  onChange={(e) => updateTitleField("state", e.target.value.toUpperCase())}
                                                   className={titleInputCls}
                                                 />
                                               </div>
@@ -2784,7 +4210,7 @@ export default function App() {
                                                   type="text"
                                                   autoFocus
                                                   value={row.title || ""}
-                                                  onChange={(e) => updateCatalogRowTitle(rowIdx, e.target.value)}
+                                                  onChange={(e) => updateCatalogRowTitle(rowIdx, e.target.value.toUpperCase())}
                                                   className={titleInputCls}
                                                 />
                                               </div>
@@ -2869,19 +4295,19 @@ export default function App() {
                                             <div className="grid grid-cols-2 gap-2">
                                               <div>
                                                 <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Site Coordinates</label>
-                                                <input type="text" autoFocus value={projectInfo.siteCoordinates || ""} onChange={(e) => updateLocationField("siteCoordinates", e.target.value)} className={titleInputCls} />
+                                                <input type="text" autoFocus value={projectInfo.siteCoordinates || ""} onChange={(e) => updateLocationField("siteCoordinates", e.target.value.toUpperCase())} className={titleInputCls} />
                                               </div>
                                               <div>
                                                 <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Address</label>
-                                                <input type="text" value={projectInfo.address || ""} onChange={(e) => updateLocationField("address", e.target.value)} className={titleInputCls} />
+                                                <input type="text" value={projectInfo.address || ""} onChange={(e) => updateLocationField("address", e.target.value.toUpperCase())} className={titleInputCls} />
                                               </div>
                                               <div>
                                                 <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">City</label>
-                                                <input type="text" value={projectInfo.city || ""} onChange={(e) => updateLocationField("city", e.target.value)} className={titleInputCls} />
+                                                <input type="text" value={projectInfo.city || ""} onChange={(e) => updateLocationField("city", e.target.value.toUpperCase())} className={titleInputCls} />
                                               </div>
                                               <div>
                                                 <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">State</label>
-                                                <input type="text" value={projectInfo.state || ""} onChange={(e) => updateLocationField("state", e.target.value)} className={titleInputCls} />
+                                                <input type="text" value={projectInfo.state || ""} onChange={(e) => updateLocationField("state", e.target.value.toUpperCase())} className={titleInputCls} />
                                               </div>
                                               <div>
                                                 <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Zip</label>
@@ -2889,15 +4315,15 @@ export default function App() {
                                               </div>
                                               <div>
                                                 <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">County</label>
-                                                <input type="text" value={projectInfo.county || ""} onChange={(e) => updateLocationField("county", e.target.value)} className={titleInputCls} />
+                                                <input type="text" value={projectInfo.county || ""} onChange={(e) => updateLocationField("county", e.target.value.toUpperCase())} className={titleInputCls} />
                                               </div>
                                               <div>
                                                 <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Permitting Authority</label>
-                                                <input type="text" value={projectInfo.permittingAuthority || ""} onChange={(e) => updateLocationField("permittingAuthority", e.target.value)} className={titleInputCls} />
+                                                <input type="text" value={projectInfo.permittingAuthority || ""} onChange={(e) => updateLocationField("permittingAuthority", e.target.value.toUpperCase())} className={titleInputCls} />
                                               </div>
                                               <div>
                                                 <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Utility</label>
-                                                <input type="text" value={projectInfo.utility || ""} onChange={(e) => updateLocationField("utility", e.target.value)} className={titleInputCls} />
+                                                <input type="text" value={projectInfo.utility || ""} onChange={(e) => updateLocationField("utility", e.target.value.toUpperCase())} className={titleInputCls} />
                                               </div>
                                             </div>
                                           </div>
@@ -3039,7 +4465,7 @@ export default function App() {
                                               disabled={b.locked === true}
                                               value={b.textContent !== undefined ? b.textContent : b.name.replace(/\s*\((Table|MText)\)/i, "")}
                                               onChange={(e) => updateGenericText(e.target.value)}
-                                              className="w-full bg-surface-2 border border-border focus:border-ok focus:outline-none px-2.5 py-2 rounded text-ink text-xs font-mono resize-y"
+                                              className="w-full bg-surface-2 border border-border focus:border-accent focus:outline-none px-2.5 py-2 rounded text-ink text-xs font-mono resize-y"
                                             />
                                           </div>
                                         </>
@@ -3107,7 +4533,7 @@ export default function App() {
                                                   </button>
                                                 </div>
                                                 <div
-                                                  onContextMenu={(e) => { e.preventDefault(); setG02SectionPopup({ x: e.clientX, y: e.clientY, colIdx, secIdx }); }}
+                                                  onContextMenu={(e) => { e.preventDefault(); setG02SectionPopup({ x: clampPopupX(e.clientX), y: clampPopupY(e.clientY), colIdx, secIdx }); }}
                                                   title="Right-click to edit"
                                                   className="w-full bg-surface-2/60 border border-border px-3 py-2 rounded-lg text-ink text-xs font-mono min-h-[54px] whitespace-pre-wrap select-none cursor-default"
                                                 >
@@ -3119,7 +4545,7 @@ export default function App() {
                                           <button
                                             type="button"
                                             onClick={() => addSection(colIdx)}
-                                            className="flex items-center justify-center gap-1 py-1.5 border border-dashed border-border text-ink-muted hover:text-ok hover:border-ok/50 rounded-lg text-[10px] font-mono font-bold transition-all"
+                                            className="flex items-center justify-center gap-1 py-1.5 border border-dashed border-border text-ink-muted hover:bg-accent hover:text-white hover:border-accent rounded-lg text-[10px] font-mono font-bold transition-all"
                                           >
                                             <Plus className="w-3 h-3" /> Add Section
                                           </button>
@@ -3149,7 +4575,7 @@ export default function App() {
                                                 rows={4}
                                                 value={popupSection.textContentNec || ""}
                                                 onChange={(e) => updateSection(g02SectionPopup.colIdx, g02SectionPopup.secIdx, { textContentNec: e.target.value })}
-                                                className={`w-full bg-surface-2 border focus:outline-none px-2.5 py-2 rounded text-ink text-xs font-mono resize-y ${!isCec ? "border-ok/60" : "border-border focus:border-ok"}`}
+                                                className={`w-full bg-surface-2 border focus:outline-none px-2.5 py-2 rounded text-ink text-xs font-mono resize-y ${!isCec ? "border-ok/60" : "border-border focus:border-accent"}`}
                                               />
                                             </div>
                                             <div>
@@ -3162,10 +4588,9 @@ export default function App() {
                                                 rows={4}
                                                 value={popupSection.textContentCec || ""}
                                                 onChange={(e) => updateSection(g02SectionPopup.colIdx, g02SectionPopup.secIdx, { textContentCec: e.target.value })}
-                                                className={`w-full bg-surface-2 border focus:outline-none px-2.5 py-2 rounded text-ink text-xs font-mono resize-y ${isCec ? "border-ok/60" : "border-border focus:border-ok"}`}
+                                                className={`w-full bg-surface-2 border focus:outline-none px-2.5 py-2 rounded text-ink text-xs font-mono resize-y ${isCec ? "border-ok/60" : "border-border focus:border-accent"}`}
                                               />
                                             </div>
-                                            <p className="text-[9px] text-ink-muted leading-relaxed">Active version is set by Template Details &gt; Code Reference.</p>
                                           </div>
                                         </>
                                       )}
@@ -3186,56 +4611,48 @@ export default function App() {
                 <div className="flex flex-col flex-1 min-h-0 overflow-y-auto">
                   {/* INPUT TAB SUB-NAVIGATION BAR */}
                   <div className="flex items-center gap-2 p-2 bg-surface-2/90 border-b border-border shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setActiveInputSubTab("general")}
-                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeInputSubTab === "general"
-                        ? "bg-ok text-white shadow-sm "
-                        : "bg-surface-2 text-ink-muted hover:text-ink border border-border"
-                      }`}
-                    >
-                      <ClipboardList className="w-3.5 h-3.5" />
-                      GENERAL INPUTS
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveInputSubTab("library")}
-                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeInputSubTab === "library"
-                        ? "bg-ok text-white shadow-sm "
-                        : "bg-surface-2 text-ink-muted hover:text-ink border border-border"
-                      }`}
-                    >
-                      <BookOpen className="w-3.5 h-3.5" />
-                      LIBRARY
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveInputSubTab("specs")}
-                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeInputSubTab === "specs"
-                        ? "bg-ok text-white shadow-sm "
-                        : "bg-surface-2 text-ink-muted hover:text-ink border border-border"
-                      }`}
-                    >
-                      <FileCode2 className="w-3.5 h-3.5" />
-                      SPEC SHEETS
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveInputSubTab("nectables")}
-                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeInputSubTab === "nectables"
-                        ? "bg-ok text-white shadow-sm "
-                        : "bg-surface-2 text-ink-muted hover:text-ink border border-border"
-                      }`}
-                    >
-                      <BookOpen className="w-3.5 h-3.5" />
-                      NEC CODE TABLES
-                    </button>
+                    {isSubTabVisible("general", "general") && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveInputSubTab("general")}
+                        className={`subtab-btn ${activeInputSubTab === "general" ? "subtab-active-electrical" : ""}`}
+                      >
+                        <span>GENERAL INPUTS</span>
+                      </button>
+                    )}
+                    {isSubTabVisible("general", "library") && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveInputSubTab("library")}
+                        className={`subtab-btn ${activeInputSubTab === "library" ? "subtab-active-electrical" : ""}`}
+                      >
+                        <span>LIBRARY</span>
+                      </button>
+                    )}
+                    {isSubTabVisible("general", "specs") && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveInputSubTab("specs")}
+                        className={`subtab-btn ${activeInputSubTab === "specs" ? "subtab-active-electrical" : ""}`}
+                      >
+                        <span>SPEC SHEETS</span>
+                      </button>
+                    )}
+                    {isSubTabVisible("general", "nectables") && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveInputSubTab("nectables")}
+                        className={`subtab-btn ${activeInputSubTab === "nectables" ? "subtab-active-electrical" : ""}`}
+                      >
+                        <span>NEC CODE TABLES</span>
+                      </button>
+                    )}
                   </div>
 
                   {activeInputSubTab === "general" ? (
                     <div className="flex flex-1 min-h-0 overflow-hidden">
                       {/* GENERAL INPUTS vs NOTES SWITCHER — vertical nav */}
-                      <div className="w-40 shrink-0 flex flex-col gap-1.5 p-3 border-r border-border overflow-y-auto">
+                      <div className="w-44 shrink-0 flex flex-col gap-1.5 p-3 border-r border-border/80 overflow-y-auto">
                         {([
                           ["template", "TEMPLATE DETAILS"],
                           ["inputs", "GENERAL INPUTS"],
@@ -3246,13 +4663,13 @@ export default function App() {
                             key={key}
                             type="button"
                             onClick={() => setActiveGeneralSection(key)}
-                            className={`px-2.5 py-1.5 pl-2 text-left text-[11px] font-mono font-bold rounded transition-all flex items-center gap-1 border border-border ${activeGeneralSection === key
-                              ? "bg-accent-tint text-accent"
-                              : "bg-surface-2 text-ink-muted hover:text-ink"
+                            className={`subtab-btn ${
+                              activeGeneralSection === key
+                                ? "subtab-active-electrical"
+                                : ""
                             }`}
-                            style={{ borderLeft: activeGeneralSection === key ? "3px solid var(--accent)" : undefined }}
                           >
-                            {label}
+                            <span>{label}</span>
                           </button>
                         ))}
                       </div>
@@ -3266,9 +4683,6 @@ export default function App() {
                               <h3 className="text-xs font-mono font-bold text-ok uppercase tracking-wider flex items-center gap-2">
                                 <span>General & Sheet Notes (G-01, E-01, E-03)</span>
                               </h3>
-                              <p className="text-[11px] text-ink-muted mt-1 font-mono">
-                                Select predefined notes or add custom notes. Only checked points populate into BricsCAD AutoLISP output.
-                              </p>
                             </div>
                             <span className="text-[10px] text-ok bg-ok/10 border border-ok/20 px-2.5 py-1 rounded font-mono shrink-0">
                               ✓ Live Synced to LISP Output
@@ -3280,7 +4694,7 @@ export default function App() {
                             const targetBlocks = targetNoteLayout?.blocks || [];
                             const noteBlock = targetBlocks.find(b => b.name.toUpperCase().includes("NOTE")) || {
                               name: "NOTES (MText)",
-                              textContent: `[x] SCOPE OF WORK SHALL COMPLY WITH THE 2025 CEC ART. 625 – ELECTRIC VEHICLE POWER TRANSFER SYSTEM.\n[x] ALL EQUIPMENT AND TERMINALS MUST BE MINIMUM 75°C RATED.\n[x] THE INSTALLATION OF TWO 600-AMPERE EV DISTRIBUTION PANEL BREAKERS MEETS THE COMPLIANCE REQUIREMENTS SPECIFIED IN CEC SECTION 625.43.\n[x] LOAD MANAGEMENT (SOFTWARE BASED) FOR EV CHARGER WILL LIMIT TOTAL CURRENT ON EACH PHASE TO NOT EXCEED 960A CONTINUOUS (1200A PANEL/OCPD RATING) ON THE EVCS DISTRIBUTION PANEL.`
+                              textContent: ""
                             };
 
                             return (
@@ -3311,9 +4725,6 @@ export default function App() {
                             <h3 className="text-xs font-mono font-bold text-ok uppercase tracking-wider flex items-center gap-2">
                               <span>MLeader Labels (Location Map / Vicinity Map)</span>
                             </h3>
-                            <p className="text-[11px] text-ink-muted mt-1 font-mono">
-                              Edit every MLeader + MText label placed on a map detail image, across all sheets, from one place.
-                            </p>
                           </div>
                           {(() => {
                             const mleaderTargets = layouts.flatMap((l, layoutIdx) =>
@@ -3348,12 +4759,12 @@ export default function App() {
                                         value={value}
                                         onChange={(e) => {
                                           const updatedBlocks = [...(targetLayout.blocks || [])];
-                                          updatedBlocks[blockIdx] = { ...block, leaderText: e.target.value };
+                                          updatedBlocks[blockIdx] = { ...block, leaderText: e.target.value.toUpperCase() };
                                           const updatedLayouts = [...layouts];
                                           updatedLayouts[layoutIdx] = { ...targetLayout, blocks: updatedBlocks };
                                           updateLayouts(updatedLayouts);
                                         }}
-                                        className="w-full bg-surface-2 border border-border focus:border-ok px-3 py-1.5 rounded-lg text-ink focus:outline-none text-xs font-mono"
+                                        className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-1.5 rounded-lg text-ink focus:outline-none text-xs font-mono"
                                       />
                                     </div>
                                   );
@@ -3365,8 +4776,8 @@ export default function App() {
                       ) : activeGeneralSection === "template" ? (
                         /* TEMPLATE DETAILS — moved here from Template Manager so code standard/edition can be set without leaving Input Tab */
                         <div className="flex-1 p-5 overflow-y-auto flex flex-wrap gap-5 items-start">
-                          <div className="w-full max-w-xs bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
-                            <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">Client Logo</h5>
+                          <Card className="w-full max-w-xs space-y-3 font-mono">
+                            <SectionTitle>Client Logo</SectionTitle>
                             {projectInfo.clientLogoImage ? (
                               <div className="relative">
                                 <img src={projectInfo.clientLogoImage} alt="Client Logo" className="w-full max-h-40 object-contain rounded-lg border border-border bg-white p-2" />
@@ -3399,11 +4810,9 @@ export default function App() {
                                 />
                               </label>
                             )}
-                          </div>
-                          <div className="max-w-xl bg-surface-2/60 border border-border rounded-xl p-4 space-y-4 font-mono">
-                            <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">
-                              Electrical Code Standard
-                            </h5>
+                          </Card>
+                          <Card className="max-w-xl space-y-4 font-mono">
+                            <SectionTitle>Electrical Code Standard</SectionTitle>
                             <div>
                               <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5 tracking-wider">
                                 Code Reference
@@ -3447,10 +4856,7 @@ export default function App() {
                                 <option value="Yes">Yes</option>
                               </select>
                             </div>
-                            <p className="text-[10px] text-ink-muted leading-relaxed">
-                              Determines which code standard and table references are used across all wire/OCPD calculations project-wide.
-                            </p>
-                          </div>
+                          </Card>
                         </div>
                       ) : (
                         /* GENERAL INPUTS — responsive grid so wide screens aren't wasted on a single narrow column */
@@ -3458,7 +4864,7 @@ export default function App() {
                           <div className="max-w-7xl grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-x-8 gap-y-0.5 items-start">
                             {(() => {
                               const row = (label: string, input: React.ReactNode, wide = false) => (
-                                <div key={label} className={`flex flex-col gap-1.5 py-2.5 border-b border-border/60 ${wide ? "sm:col-span-2 xl:col-span-3" : ""}`}>
+                                <div key={label} className={`flex flex-col gap-1.5 py-2.5 ${wide ? "sm:col-span-2 xl:col-span-3" : ""}`}>
                                   <label className="text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">{label}</label>
                                   {input}
                                 </div>
@@ -3466,7 +4872,7 @@ export default function App() {
                               const sectionHeader = (label: string) => (
                                 <h5 key={label} className="col-span-full text-xs font-bold text-ok uppercase tracking-wider pt-6 pb-1 first:pt-0">{label}</h5>
                               );
-                              const inputCls = "w-full bg-surface-2 border border-border focus:border-ok px-3 py-1.5 rounded-lg text-ink focus:outline-none text-xs font-mono";
+                              const inputCls = "w-full bg-surface-2 border border-border focus:border-accent px-3 py-1.5 rounded-lg text-ink focus:outline-none text-xs font-mono";
 
                               return (
                                 <>
@@ -3474,6 +4880,7 @@ export default function App() {
                                   {row("Minimum Temperature (°C)",
                                     <input
                                       type="number"
+                                      required
                                       value={projectInfo.minAmbientTemp ?? ''}
                                       onChange={(e) => updateProjectInfo({ ...projectInfo, minAmbientTemp: e.target.value === '' ? undefined : Number(e.target.value) })}
                                       className={inputCls}
@@ -3481,7 +4888,9 @@ export default function App() {
                                   )}
                                   {row("Maximum Temperature (°C)",
                                     <input
+                                      id="input-max-ambient-temp"
                                       type="number"
+                                      required
                                       value={projectInfo.maxAmbientTemp ?? ''}
                                       onChange={(e) => updateProjectInfo({ ...projectInfo, maxAmbientTemp: e.target.value === '' ? undefined : Number(e.target.value) })}
                                       className={inputCls}
@@ -3490,22 +4899,30 @@ export default function App() {
 
                                   {sectionHeader("Title Block (G-01)")}
                                   {row("Project Number",
-                                    <input type="text" value={projectInfo.projectNum || ""} onChange={(e) => updateProjectInfo({ ...projectInfo, projectNum: e.target.value })} className={inputCls} />
+                                    <input type="text" required value={projectInfo.projectNum || ""} onChange={(e) => updateProjectInfo({ ...projectInfo, projectNum: e.target.value.toUpperCase() })} className={inputCls} />
                                   )}
                                   {row("Project Name",
-                                    <input type="text" value={projectInfo.projectName || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, projectName: e.target.value })} className={inputCls} />
+                                    <input
+                                      type="text"
+                                      required
+                                      value={projectInfo.projectName || ""}
+                                      onChange={(e) => updateProjectInfoSynced({ ...projectInfo, projectName: e.target.value.toUpperCase() })}
+                                      disabled={!testerSlug && appMode === "developer"}
+                                      title={!testerSlug && appMode === "developer" ? "Locked to TEST in Developer Mode — switch to Admin Mode to rename" : undefined}
+                                      className={`${inputCls} ${!testerSlug && appMode === "developer" ? "opacity-60 cursor-not-allowed" : ""}`}
+                                    />
                                   )}
                                   {row("Address",
-                                    <input type="text" value={projectInfo.address || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, address: e.target.value })} className={inputCls} />
+                                    <input type="text" required value={projectInfo.address || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, address: e.target.value.toUpperCase() })} className={inputCls} />
                                   )}
                                   {row("City",
-                                    <input type="text" value={projectInfo.city || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, city: e.target.value })} className={inputCls} />
+                                    <input type="text" required value={projectInfo.city || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, city: e.target.value.toUpperCase() })} className={inputCls} />
                                   )}
                                   {row("State",
-                                    <input type="text" value={projectInfo.state || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, state: e.target.value })} className={inputCls} />
+                                    <input type="text" required value={projectInfo.state || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, state: e.target.value.toUpperCase() })} className={inputCls} />
                                   )}
                                   {row("Zip",
-                                    <input type="text" value={projectInfo.zip || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, zip: e.target.value })} className={inputCls} />
+                                    <input type="text" required value={projectInfo.zip || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, zip: e.target.value })} className={inputCls} />
                                   )}
                                   {row("APN", (() => {
                                     const apnList = (projectInfo.apn || "").split(",").map(s => s.trim()).filter(Boolean);
@@ -3520,7 +4937,7 @@ export default function App() {
                                               value={val}
                                               onChange={(e) => {
                                                 const next = [...displayList];
-                                                next[i] = e.target.value;
+                                                next[i] = e.target.value.toUpperCase();
                                                 updateApnList(next);
                                               }}
                                               className={inputCls}
@@ -3550,7 +4967,7 @@ export default function App() {
                                   {sectionHeader("Sheet Information")}
                                   {row("Designer Name",
                                     <>
-                                      <input type="text" list="designer-name-presets" value={projectInfo.designerName || ""} onChange={(e) => updateProjectInfo({ ...projectInfo, designerName: e.target.value })} className={inputCls} />
+                                      <input type="text" required list="designer-name-presets" value={projectInfo.designerName || ""} onChange={(e) => updateProjectInfo({ ...projectInfo, designerName: e.target.value.toUpperCase() })} className={inputCls} />
                                       <datalist id="designer-name-presets">
                                         {(projectInfo.defaultsLibrary?.designerName || []).filter(v => v && !(projectInfo.defaultsLibraryHidden?.designerName || []).includes(v)).map(v => <option key={v} value={v} />)}
                                       </datalist>
@@ -3558,14 +4975,14 @@ export default function App() {
                                   )}
                                   {row("Reviewer / QC Name",
                                     <>
-                                      <input type="text" list="reviewer-name-presets" value={projectInfo.reviewerName || ""} onChange={(e) => updateProjectInfo({ ...projectInfo, reviewerName: e.target.value })} className={inputCls} />
+                                      <input type="text" required list="reviewer-name-presets" value={projectInfo.reviewerName || ""} onChange={(e) => updateProjectInfo({ ...projectInfo, reviewerName: e.target.value.toUpperCase() })} className={inputCls} />
                                       <datalist id="reviewer-name-presets">
                                         {(projectInfo.defaultsLibrary?.reviewerName || []).filter(v => v && !(projectInfo.defaultsLibraryHidden?.reviewerName || []).includes(v)).map(v => <option key={v} value={v} />)}
                                       </datalist>
                                     </>
                                   )}
                                   {row("Revision Type",
-                                    <input type="text" value={projectInfo.revType || ""} onChange={(e) => updateProjectInfo({ ...projectInfo, revType: e.target.value })} className={inputCls} />
+                                    <input type="text" required value={projectInfo.revType || ""} onChange={(e) => updateProjectInfo({ ...projectInfo, revType: e.target.value.toUpperCase() })} className={inputCls} />
                                   )}
 
                                   {sectionHeader("Applicable Codes (G-01)")}
@@ -3610,7 +5027,7 @@ export default function App() {
                                   {row("Additional Code Notes",
                                     <textarea
                                       value={projectInfo.additionalCodeNotes ?? DEFAULT_ADDITIONAL_CODE_NOTES}
-                                      onChange={(e) => updateProjectInfoSynced({ ...projectInfo, additionalCodeNotes: e.target.value })}
+                                      onChange={(e) => updateProjectInfoSynced({ ...projectInfo, additionalCodeNotes: e.target.value.toUpperCase() })}
                                       rows={2}
                                       className={inputCls + " resize-y"}
                                     />, true
@@ -3621,7 +5038,7 @@ export default function App() {
                                     <input type="number" min={0} value={projectInfo.numEvcs || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, numEvcs: e.target.value })} className={inputCls} />
                                   )}
                                   {row("EVCS Mfg. & Model",
-                                    <input type="text" value={projectInfo.evcsMfgModel || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, evcsMfgModel: e.target.value })} className={inputCls} />
+                                    <input type="text" value={projectInfo.evcsMfgModel || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, evcsMfgModel: e.target.value.toUpperCase() })} className={inputCls} />
                                   )}
                                   {row("EVCS Mounting",
                                     <select value={projectInfo.evcsMounting || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, evcsMounting: e.target.value })} className={inputCls + " font-bold"}>
@@ -3705,7 +5122,7 @@ export default function App() {
                                     <input
                                       type="text"
                                       value={projectInfo.defaultRevisionDescription ?? ""}
-                                      onChange={(e) => updateProjectInfo({ ...projectInfo, defaultRevisionDescription: e.target.value })}
+                                      onChange={(e) => updateProjectInfo({ ...projectInfo, defaultRevisionDescription: e.target.value.toUpperCase() })}
                                       className={inputCls}
                                     />,
                                     true
@@ -3721,7 +5138,7 @@ export default function App() {
                   ) : activeInputSubTab === "library" ? (
                     <div className="flex flex-1 min-h-0 overflow-hidden">
                       {/* NOTES LIBRARY vs M-LEADERS LIBRARY vs DEFAULTS LIBRARY SWITCHER — vertical nav */}
-                      <div className="w-40 shrink-0 flex flex-col gap-1.5 p-3 border-r border-border overflow-y-auto">
+                      <div className="w-44 shrink-0 flex flex-col gap-1.5 p-3 border-r border-border/80 overflow-y-auto">
                         {([
                           ["notes", "NOTES LIBRARY"],
                           ["mleaders", "M-LEADERS LIBRARY"],
@@ -3731,13 +5148,13 @@ export default function App() {
                             key={key}
                             type="button"
                             onClick={() => setActiveLibrarySection(key)}
-                            className={`px-2.5 py-1.5 pl-2 text-left text-[11px] font-mono font-bold rounded transition-all flex items-center gap-1 border border-border ${activeLibrarySection === key
-                              ? "bg-accent-tint text-accent"
-                              : "bg-surface-2 text-ink-muted hover:text-ink"
+                            className={`subtab-btn ${
+                              activeLibrarySection === key
+                                ? "subtab-active-electrical"
+                                : ""
                             }`}
-                            style={{ borderLeft: activeLibrarySection === key ? "3px solid var(--accent)" : undefined }}
                           >
-                            {label}
+                            <span>{label}</span>
                           </button>
                         ))}
                       </div>
@@ -3826,8 +5243,8 @@ export default function App() {
                                       <input
                                         type="text"
                                         value={notesLibrarySearch}
-                                        onChange={(e) => setNotesLibrarySearch(e.target.value)}
-                                        className="w-full bg-surface-2 border border-border focus:border-ok/70 text-ink font-mono focus:outline-none transition-all placeholder-ink-muted text-[11px] pl-8 pr-7 py-1.5 rounded-lg"
+                                        onChange={(e) => setNotesLibrarySearch(e.target.value.toUpperCase())}
+                                        className="w-full bg-surface-2 border border-border focus:border-accent/70 text-ink font-mono focus:outline-none transition-all placeholder-ink-muted text-[11px] pl-8 pr-7 py-1.5 rounded-lg"
                                       />
                                       {notesLibrarySearch && (
                                         <button
@@ -3857,8 +5274,8 @@ export default function App() {
                                             <textarea
                                               rows={1}
                                               value={text}
-                                              onChange={(e) => handleEditLibraryPoint(idx, e.target.value)}
-                                              className="flex-1 bg-surface-2 border border-border focus:border-ok font-mono focus:outline-none transition-all resize-y text-[11px] p-1.5 rounded-lg min-h-[28px]"
+                                              onChange={(e) => handleEditLibraryPoint(idx, e.target.value.toUpperCase())}
+                                              className="flex-1 bg-surface-2 border border-border focus:border-accent font-mono focus:outline-none transition-all resize-y text-[11px] p-1.5 rounded-lg min-h-[28px]"
                                             />
                                             <button
                                               type="button"
@@ -3992,8 +5409,8 @@ export default function App() {
                                         <input
                                           type="text"
                                           value={mleaderLibrarySearch}
-                                          onChange={(e) => setMleaderLibrarySearch(e.target.value)}
-                                          className="w-full bg-surface-2 border border-border focus:border-ok/70 text-ink font-mono focus:outline-none transition-all placeholder-ink-muted text-[11px] pl-8 pr-7 py-1.5 rounded-lg"
+                                          onChange={(e) => setMleaderLibrarySearch(e.target.value.toUpperCase())}
+                                          className="w-full bg-surface-2 border border-border focus:border-accent/70 text-ink font-mono focus:outline-none transition-all placeholder-ink-muted text-[11px] pl-8 pr-7 py-1.5 rounded-lg"
                                         />
                                         {mleaderLibrarySearch && (
                                           <button
@@ -4023,8 +5440,8 @@ export default function App() {
                                               <textarea
                                                 rows={1}
                                                 value={text}
-                                                onChange={(e) => handleEditLibraryPoint(idx, e.target.value)}
-                                                className="flex-1 bg-surface-2 border border-border focus:border-ok font-mono focus:outline-none transition-all resize-y text-[11px] p-1.5 rounded-lg min-h-[28px]"
+                                                onChange={(e) => handleEditLibraryPoint(idx, e.target.value.toUpperCase())}
+                                                className="flex-1 bg-surface-2 border border-border focus:border-accent font-mono focus:outline-none transition-all resize-y text-[11px] p-1.5 rounded-lg min-h-[28px]"
                                               />
                                               <button
                                                 type="button"
@@ -4084,7 +5501,6 @@ export default function App() {
                               updateValueList(next);
                             };
                             const handleDeleteValue = (idx: number) => {
-                              if (!window.confirm("Delete this preset value?")) return;
                               updateValueList(valueList.filter((_, i) => i !== idx));
                             };
                             const handleAddValue = () => {
@@ -4097,8 +5513,8 @@ export default function App() {
                             };
 
                             return (
-                              <div key={category.key} className="bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
-                                <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">{category.label}</h5>
+                              <Card key={category.key} className="space-y-3 font-mono">
+                                <SectionTitle>{category.label}</SectionTitle>
 
                                 <div className="space-y-1">
                                   {valueList.map((text, idx) => {
@@ -4116,14 +5532,17 @@ export default function App() {
                                       <input
                                         type="text"
                                         value={text}
-                                        onChange={(e) => handleEditValue(idx, e.target.value)}
-                                        className="flex-1 bg-surface-2 border border-border focus:border-ok font-mono focus:outline-none transition-all text-[11px] p-1.5 rounded-lg"
+                                        onChange={(e) => handleEditValue(idx, e.target.value.toUpperCase())}
+                                        className="flex-1 bg-surface-2 border border-border focus:border-accent font-mono focus:outline-none transition-all text-[11px] p-1.5 rounded-lg"
                                       />
                                       <button
                                         type="button"
-                                        onClick={() => handleDeleteValue(idx)}
-                                        title="Delete from library"
-                                        className="text-ink-muted hover:text-danger hover:bg-surface-2 rounded-lg transition-all shrink-0 p-1"
+                                        onClick={() => requestDeleteConfirm(`library-value:${category.key}:${idx}`, () => handleDeleteValue(idx))}
+                                        title={confirmDeleteKey === `library-value:${category.key}:${idx}` ? "Click again to confirm" : "Delete from library"}
+                                        className={`rounded-lg transition-all shrink-0 p-1 ${confirmDeleteKey === `library-value:${category.key}:${idx}`
+                                          ? "text-danger bg-danger-tint"
+                                          : "text-ink-muted hover:text-danger hover:bg-surface-2"
+                                        }`}
                                       >
                                         <Trash2 className="w-3.5 h-3.5" />
                                       </button>
@@ -4145,7 +5564,7 @@ export default function App() {
                                   <Plus className="w-3.5 h-3.5" />
                                   <span>Add Preset Value</span>
                                 </button>
-                              </div>
+                              </Card>
                             );
                           })}
                         </div>
@@ -4157,9 +5576,12 @@ export default function App() {
                       <LookupTables />
                     </div>
                   ) : (
-                    <div className="flex-1 p-5 flex flex-col gap-4 overflow-y-auto">
-                      <h3 className="text-xs font-mono font-bold text-ok uppercase tracking-wider">Specification Sheets & Documents</h3>
-                      <p className="text-xs text-ink-muted font-mono">Spec sheet cutsheets & EVSE technical documentation manager.</p>
+                    <div className="flex-1 p-5 overflow-y-auto flex flex-col">
+                      <SpecSheetsManager
+                        specSheets={projectInfo.specSheets}
+                        onUpdateSpecSheets={(sheets) => updateProjectInfo({ ...projectInfo, specSheets: sheets })}
+                        availableSheets={layouts.map((l) => l.name)}
+                      />
                     </div>
                   )}
                 </div>
@@ -4168,9 +5590,9 @@ export default function App() {
                   const e03MainCandidate = e03xLayouts.find(l => l.name === "E-03.1");
                   const defaultE03xSheet = e03MainCandidate?.name || e03xLayouts[0]?.name || "";
 
-                  // Equipment Details editor (Transformer/Meter/Panel/Sub Panel/EV Charger + the
-                  // Single-Line Preview) always lives on E-03 — it's the one shared source of
-                  // truth for the equipment graph, not per-sheet like the calc tabs below.
+                  // Equipment Details editor (Transformer/Panel/Sub Panel/EV Charger) always
+                  // lives on E-03 — it's the one shared source of truth for the equipment graph,
+                  // not per-sheet like the calc tabs below.
                   const equipmentLayout = layouts.find(l => l.name === "E-03");
                   const equipmentIdx = layouts.findIndex(l => l.name === "E-03");
 
@@ -4211,14 +5633,54 @@ export default function App() {
                   const voltageDropLayout = layouts.find(l => l.name === voltageDropSheetName);
                   const voltageDropIdx = layouts.findIndex(l => l.name === voltageDropSheetName);
 
+                  // OCPD and Wire Size are separate top-level tabs — each has its own sticky
+                  // preview sidebar, so neither needs the other mounted to keep working.
                   const ELECTRICAL_CALC_TABS: [typeof activeElectricalCalcTab, string, typeof Cpu][] = [
                     ["inputs", "Inputs", ClipboardList],
                     ["ocpd", "OCPD", Cpu],
-                    ["wiresize", "Wiresize", Cpu],
-                    ["conduit", "Conduit Schedule", Table],
+                    ["wiresize", "Wire Size", Cpu],
                     ["loadschedule", "Load Schedule", Table],
                     ["voltagedrop", "Voltage Drop", Cpu],
                   ];
+
+                  // Consecutive Previous/Next nav — same pair of floating buttons on every
+                  // Electrical Calculations tab, always stepping to the immediately adjacent tab
+                  // in ELECTRICAL_CALC_TABS order (never an arbitrary jump), omitting whichever
+                  // side doesn't exist (no Previous on Inputs, no Next on Voltage Drop). Filtered
+                  // to the tester's visible sub-tabs first so Prev/Next never steps onto one
+                  // that's hidden from them.
+                  const visibleCalcTabs = ELECTRICAL_CALC_TABS.filter(([key]) => isSubTabVisible("electrical", key));
+                  const calcTabIdx = visibleCalcTabs.findIndex(([key]) => key === activeElectricalCalcTab);
+                  const prevCalcTab = calcTabIdx > 0 ? visibleCalcTabs[calcTabIdx - 1] : undefined;
+                  const nextCalcTab = calcTabIdx >= 0 && calcTabIdx < visibleCalcTabs.length - 1
+                    ? visibleCalcTabs[calcTabIdx + 1]
+                    : undefined;
+                  const renderCalcTabNav = () => (
+                    <div className="absolute bottom-4 right-4 z-10 flex items-center gap-2">
+                      {prevCalcTab && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveElectricalCalcTab(prevCalcTab[0])}
+                          title={`Back to ${prevCalcTab[1]}`}
+                          className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-mono font-bold border border-border bg-surface-2 text-ink hover:bg-surface hover:border-accent active:scale-95 transition-all shadow-lg"
+                        >
+                          <ArrowLeft className="w-3.5 h-3.5" />
+                          <span>{prevCalcTab[1]}</span>
+                        </button>
+                      )}
+                      {nextCalcTab && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveElectricalCalcTab(nextCalcTab[0])}
+                          title={`Continue to ${nextCalcTab[1]}`}
+                          className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-mono font-bold border border-accent bg-accent text-white hover:bg-accent-bright hover:border-accent-bright active:scale-95 transition-all shadow-lg shadow-accent/40"
+                        >
+                          <span>{nextCalcTab[1]}</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
 
                   const renderCalcSheetPicker = (value: string, onChange: (v: string) => void, options: LayoutConfig[] = calcSheetOptions) =>
                     options.length > 0 && (
@@ -4254,80 +5716,69 @@ export default function App() {
                   );
 
                   return (
-                <div className="flex flex-1 min-h-0 bg-page overflow-hidden">
-                  {/* OUTER VERTICAL TABS: Electrical Calculations sub-tabs */}
-                  <div className="w-48 shrink-0 flex flex-col gap-1.5 p-3 border-r border-border overflow-y-auto">
-                    <div className="px-3 py-2 text-left text-xs font-mono font-bold rounded-lg border bg-accent-tint text-accent border-accent/30 shadow-md flex items-center gap-2">
-                      <Cpu className="w-3.5 h-3.5 shrink-0" />
-                      Electrical Calculations
-                    </div>
-
-                    <div className="ml-2 mt-1 flex flex-col gap-1 border-l border-border pl-2">
-                      {ELECTRICAL_CALC_TABS.map(([key, label, Icon]) => (
-                        <button
-                          key={key}
-                          type="button"
-                          onClick={() => setActiveElectricalCalcTab(key)}
-                          className={`px-2.5 py-1.5 pl-2 text-left text-[11px] font-mono font-semibold rounded-lg border border-border transition-all flex items-center gap-1.5 ${
-                            activeElectricalCalcTab === key
-                              ? "bg-accent-tint text-accent"
-                              : "bg-surface-2 text-ink-muted hover:text-ink hover:bg-surface"
-                          }`}
-                          style={{ borderLeft: activeElectricalCalcTab === key ? "3px solid var(--accent)" : undefined }}
-                        >
-                          <Icon className="w-3 h-3 shrink-0" />
-                          {label}
-                        </button>
-                      ))}
-                    </div>
+                <div className="flex flex-col flex-1 min-h-0 bg-page overflow-hidden">
+                  {/* HORIZONTAL SUB-NAV BAR: Electrical Calculations tabs */}
+                  <div className="flex items-center gap-2 p-2 bg-surface-2/90 border-b border-border shrink-0 overflow-x-auto">
+                    {visibleCalcTabs.map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setActiveElectricalCalcTab(key)}
+                        className={`subtab-btn ${
+                          activeElectricalCalcTab === key
+                            ? "subtab-active-electrical"
+                            : ""
+                        }`}
+                      >
+                        <span>{label}</span>
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => requestDeleteConfirm("reset-electrical-inputs", handleResetElectricalInputs)}
+                      title={confirmDeleteKey === "reset-electrical-inputs"
+                        ? "Click again to confirm — this can be undone with Ctrl+Z"
+                        : "Clear Equipment Details and all derived OCPD, Wire Sizer, Conduit Schedule, Load Schedule, and Voltage Drop data"
+                      }
+                      className={`flex items-center gap-1.5 px-2.5 py-1 border rounded-lg text-[10px] font-mono transition-all ml-auto shrink-0 ${
+                        confirmDeleteKey === "reset-electrical-inputs"
+                          ? "bg-danger text-white border-danger"
+                          : "bg-surface-2 border-border text-ink-muted hover:bg-danger-tint hover:border-danger/40 hover:text-danger"
+                      }`}
+                    >
+                      <RefreshCcw className="w-3 h-3" />
+                      <span>{confirmDeleteKey === "reset-electrical-inputs" ? "Click again to confirm" : "Reset Inputs"}</span>
+                    </button>
                   </div>
 
                   {/* CONTENT */}
                   <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
                   {activeElectricalCalcTab === "inputs" ? (
-                    <div className="flex-1 min-h-0 overflow-y-auto p-5 font-mono flex gap-6">
-                      <div className="flex flex-col gap-6 flex-1 min-w-[420px]">
-                      <div className="w-full bg-surface-2/60 border border-border rounded-xl p-4 space-y-4 shrink-0">
-                        <div className="flex items-center justify-between border-b border-border pb-2">
-                          <h5 className="text-xs font-bold text-accent uppercase tracking-wider">
+                    <div className="flex-1 min-h-0 relative overflow-hidden">
+                      <div className="h-full overflow-y-auto p-5 font-mono">
+                        <Card className="w-full space-y-4">
+                          <SectionTitle>
                             Equipment Details
-                          </h5>
-                          <button
-                            type="button"
-                            onClick={handleResetElectricalInputs}
-                            title="Clear all Equipment Details (electrical inputs)"
-                            className="flex items-center gap-1.5 px-2.5 py-1 border rounded-lg text-[10px] font-mono transition-all bg-surface-2 border-border text-ink-muted hover:bg-danger-tint hover:border-danger/40 hover:text-danger"
-                          >
-                            <RefreshCcw className="w-3 h-3" />
-                            <span>Reset Inputs</span>
-                          </button>
-                        </div>
-                        {equipmentLayout && (
-                          <EquipmentTagList
-                            layout={equipmentLayout}
-                            layouts={layouts}
-                            selectedLayoutIndex={equipmentIdx}
-                            updateLayouts={updateLayouts}
-                            saveLispToDisk={saveLispToDisk}
-                          />
-                        )}
-                        <p className="text-[10px] text-ink-muted -mt-2 pt-2 border-t border-border">
-                          Charger current/count come from the EV Charger entries above. Voltage for OCPD comes from the Panel entry's Voltage setting above — no separate entry.
-                        </p>
+                          </SectionTitle>
+                          {equipmentLayout && (
+                            <EquipmentTagList
+                              layout={equipmentLayout}
+                              layouts={layouts}
+                              selectedLayoutIndex={equipmentIdx}
+                              updateLayouts={updateLayouts}
+                              saveLispToDisk={saveLispToDisk}
+                            />
+                          )}
+                        </Card>
                       </div>
-                      </div>
-
-                      <div className="w-[420px] shrink-0 bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 self-start sticky top-0">
-                        <h5 className="text-xs font-bold text-accent uppercase tracking-wider border-b border-border pb-2">
-                          Single-Line Preview
-                        </h5>
-                        <SldMiniPreview nodes={equipmentLayout?.sldEquipment?.nodes || []} />
-                      </div>
+                      {renderCalcTabNav()}
                     </div>
                   ) : activeElectricalCalcTab === "ocpd" ? (
-                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                      {renderCalcSheetPicker(ocpdSheetName, setActiveOcpdCalcSheet)}
-                      <div className="flex-1 min-h-0 overflow-y-auto p-4">
+                    // Left ~2/3: OCPD inputs, scrollable. Right 1/3: OCPD preview, sticky —
+                    // read straight from the layout's saved ocpdCalculations (persisted data, not
+                    // live component state), so no portal is needed for this tab.
+                    <div className="flex-1 min-h-0 flex overflow-hidden">
+                      <div className="flex-[2] min-w-0 overflow-y-auto p-4">
                         {ocpdLayout ? (
                           <OcpdSizer
                             layout={ocpdLayout}
@@ -4337,14 +5788,35 @@ export default function App() {
                             saveLispToDisk={saveLispToDisk}
                             projectInfo={projectInfo}
                             updateProjectInfo={updateProjectInfo}
+                            compact={true}
+                            hideCombinedPreview={true}
                           />
                         ) : emptySheetState("No E-03 / E-03.x sheet available.")}
                       </div>
+
+                      <div className="flex-1 min-w-[320px] max-w-[640px] shrink-0 border-l border-border bg-surface-2/40 flex flex-col overflow-hidden relative">
+                        <div className="px-4 pt-4 pb-3 border-b border-border/60 shrink-0">
+                          <span className="text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">OCPD Preview</span>
+                        </div>
+                        <div className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-4">
+                          {ocpdLayout && (ocpdLayout.ocpdCalculations || []).length > 0 ? (
+                            <div className="preview-card border rounded-xl flex flex-col gap-2 shadow-xl shrink-0 p-2.5">
+                              <div className="bg-surface-2 border border-border rounded-xl font-mono text-xs text-ink leading-relaxed tracking-wide select-all p-2.5">
+                                <pre className="whitespace-pre-wrap">{(ocpdLayout.ocpdCalculations || []).map(c => c.outputs.plainSummaryText).join('\n\n')}</pre>
+                              </div>
+                            </div>
+                          ) : emptySheetState("No OCPD calculation applied yet.")}
+                        </div>
+                        {renderCalcTabNav()}
+                      </div>
                     </div>
                   ) : activeElectricalCalcTab === "wiresize" ? (
-                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                      {renderCalcSheetPicker(wiresizeSheetName, setActiveWiresizeCalcSheet)}
-                      <div className="flex-1 min-h-0 overflow-y-auto p-4">
+                    // Left ~2/3: Wire Sizer inputs + Conduit Schedule, scrollable. Right 1/3: Wire
+                    // Size preview, sticky (WireSizer portals its preview column into
+                    // wireSizerPreviewEl below) so it stays visible no matter how far the left
+                    // side is scrolled.
+                    <div className="flex-1 min-h-0 flex overflow-hidden">
+                      <div className="flex-[2] min-w-0 overflow-y-auto p-4 flex flex-col gap-4">
                         {wiresizeLayout ? (
                           <WireSizer
                             layout={wiresizeLayout}
@@ -4355,27 +5827,72 @@ export default function App() {
                             codeStandard={projectInfo.codeStandard || "NEC"}
                             necYear={projectInfo.necYear || 2023}
                             maxAmbientTemp={projectInfo.maxAmbientTemp}
+                            onNavigateToMaxAmbientTemp={navigateToMaxAmbientTemp}
+                            onMaxAmbientTempChange={testerSlug ? (v => updateProjectInfo({ ...projectInfo, maxAmbientTemp: v })) : undefined}
+                            ocpdCalculations={ocpdLayout?.ocpdCalculations}
+                            previewPortalEl={wireSizerPreviewEl}
+                            previewSection="wiresize"
                           />
                         ) : emptySheetState("No E-03 / E-03.x sheet available.")}
+
+                        {conduitLayout && (
+                          <div className="border-t border-border/60 pt-4">
+                            <ConduitSchedule
+                              layout={conduitLayout}
+                              layouts={layouts}
+                              selectedLayoutIndex={conduitIdx}
+                              updateLayouts={updateLayouts}
+                              saveLispToDisk={saveLispToDisk}
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Sticky preview pane — flex-1 against the left's flex-[2] gives it exactly
+                          1/3 of the tab width, own scrollbar, always visible regardless of how far
+                          the left side is scrolled */}
+                      <div className="flex-1 min-w-[320px] max-w-[640px] shrink-0 border-l border-border bg-surface-2/40 flex flex-col overflow-hidden relative">
+                        <div className="px-4 pt-4 pb-3 border-b border-border/60 shrink-0">
+                          <span className="text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">Wire Size Preview</span>
+                        </div>
+                        <div ref={setWireSizerPreviewEl} className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-4">
+                          {!wiresizeLayout && emptySheetState("No E-03 / E-03.x sheet available.")}
+                        </div>
+                        {renderCalcTabNav()}
                       </div>
                     </div>
                   ) : activeElectricalCalcTab === "conduit" ? (
                     <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                      {renderCalcSheetPicker(conduitSheetName, setActiveConduitCalcSheet)}
-                      <div className="flex-1 min-h-0 overflow-y-auto p-4">
+                      <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
                         {conduitLayout ? (
-                          <ConduitSchedule
-                            layout={conduitLayout}
-                            layouts={layouts}
-                            selectedLayoutIndex={conduitIdx}
-                            updateLayouts={updateLayouts}
-                            saveLispToDisk={saveLispToDisk}
-                          />
+                          <>
+                            <ConduitSchedule
+                              layout={conduitLayout}
+                              layouts={layouts}
+                              selectedLayoutIndex={conduitIdx}
+                              updateLayouts={updateLayouts}
+                              saveLispToDisk={saveLispToDisk}
+                            />
+                            {ocpdLayout && (
+                              <div className="border-t border-border/60 pt-4 mt-2">
+                                <OcpdSizer
+                                  layout={ocpdLayout}
+                                  layouts={layouts}
+                                  selectedLayoutIndex={ocpdIdx}
+                                  updateLayouts={updateLayouts}
+                                  saveLispToDisk={saveLispToDisk}
+                                  projectInfo={projectInfo}
+                                  updateProjectInfo={updateProjectInfo}
+                                  compact={true}
+                                />
+                              </div>
+                            )}
+                          </>
                         ) : emptySheetState("No E-03 / E-03.x sheet available.")}
                       </div>
                     </div>
                   ) : activeElectricalCalcTab === "loadschedule" ? (
-                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden relative">
                       {renderCalcSheetPicker(loadScheduleSheetName, setActiveLoadScheduleCalcSheet, loadScheduleSheetOptions)}
                       <div className="flex-1 min-h-0 overflow-y-auto p-4">
                         {loadScheduleLayout ? (
@@ -4386,12 +5903,14 @@ export default function App() {
                             updateLayouts={updateLayouts}
                             saveLispToDisk={saveLispToDisk}
                             onNavigateToSheet={setActiveLoadScheduleCalcSheet}
+                            notesLibrary={projectInfo.notesLibrary}
                           />
                         ) : emptySheetState("No E-03.x sheet available.")}
                       </div>
+                      {renderCalcTabNav()}
                     </div>
                   ) : activeElectricalCalcTab === "voltagedrop" ? (
-                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden relative">
                       {renderCalcSheetPicker(voltageDropSheetName, setActiveVoltageDropCalcSheet)}
                       <div className="flex-1 min-h-0 overflow-y-auto p-4">
                         {voltageDropLayout ? (
@@ -4402,9 +5921,11 @@ export default function App() {
                             updateLayouts={updateLayouts}
                             saveLispToDisk={saveLispToDisk}
                             onNavigateToSheet={setActiveVoltageDropCalcSheet}
+                            notesLibrary={projectInfo.notesLibrary}
                           />
                         ) : emptySheetState("No E-03.x sheet available.")}
                       </div>
+                      {renderCalcTabNav()}
                     </div>
                   ) : null}
                   </div>
@@ -4414,28 +5935,32 @@ export default function App() {
                 <div className="flex flex-col flex-1 min-h-0 bg-surface-2">
                   {/* LISP / JSON sub-tab toggle */}
                   <div className="border-b border-border bg-surface-2/90 flex items-center gap-1.5 px-4 pt-2 shrink-0">
-                    <button
-                      onClick={() => setLispSubTab("lisp")}
-                      className={`px-3 py-1.5 text-[11px] font-semibold rounded-t-lg font-mono tracking-wider flex items-center gap-1.5 transition-all ${
-                        lispSubTab === "lisp"
-                          ? "bg-surface-2 text-accent border border-b-0 border-border"
-                          : "text-ink-muted hover:text-ink"
-                      }`}
-                    >
-                      <FileCode2 className="w-3.5 h-3.5" />
-                      LISP CODE
-                    </button>
-                    <button
-                      onClick={() => setLispSubTab("json")}
-                      className={`px-3 py-1.5 text-[11px] font-semibold rounded-t-lg font-mono tracking-wider flex items-center gap-1.5 transition-all ${
-                        lispSubTab === "json"
-                          ? "bg-surface-2 text-accent border border-b-0 border-border"
-                          : "text-ink-muted hover:text-ink"
-                      }`}
-                    >
-                      <FileCode2 className="w-3.5 h-3.5" />
-                      JSON CONFIG
-                    </button>
+                    {isSubTabVisible("lisp", "lisp") && (
+                      <button
+                        onClick={() => setLispSubTab("lisp")}
+                        className={`px-3 py-1.5 text-[11px] font-semibold rounded-t-lg font-mono tracking-wider flex items-center gap-1.5 transition-all ${
+                          lispSubTab === "lisp"
+                            ? "bg-surface-2 text-accent border border-b-0 border-border"
+                            : "text-accent hover:bg-hover-tint hover:text-hover"
+                        }`}
+                      >
+                        <FileCode2 className="w-3.5 h-3.5" />
+                        LISP CODE
+                      </button>
+                    )}
+                    {isSubTabVisible("lisp", "json") && (
+                      <button
+                        onClick={() => setLispSubTab("json")}
+                        className={`px-3 py-1.5 text-[11px] font-semibold rounded-t-lg font-mono tracking-wider flex items-center gap-1.5 transition-all ${
+                          lispSubTab === "json"
+                            ? "bg-surface-2 text-accent border border-b-0 border-border"
+                            : "text-accent hover:bg-hover-tint hover:text-hover"
+                        }`}
+                      >
+                        <FileCode2 className="w-3.5 h-3.5" />
+                        JSON CONFIG
+                      </button>
+                    )}
                   </div>
 
                   {lispSubTab === "json" ? (
@@ -4473,14 +5998,10 @@ export default function App() {
                                 {configSaveStatus === "saving" ? "Saving..." : configSaveStatus === "saved" ? "Saved!" : "Failed"}
                               </span>
                             )}
-                            <button
-                              onClick={saveConfigFileToDisk}
-                              disabled={!activeConfigFile}
-                              className="flex items-center gap-1.5 px-3 py-1.5 bg-accent hover:bg-accent-bright text-white rounded-lg font-medium text-xs font-mono transition-all active:scale-95 disabled:opacity-40"
-                            >
+                            <Button onClick={saveConfigFileToDisk} disabled={!activeConfigFile} className="inline-flex items-center gap-1.5">
                               <Save className="w-3.5 h-3.5" />
                               <span>Save to Disk</span>
-                            </button>
+                            </Button>
                           </div>
                         </div>
                         {configFileError && (
@@ -4515,14 +6036,14 @@ export default function App() {
                            "Failed"}
                         </span>
                       )}
-                      <button
+                      <Button
                         onClick={() => saveLispToDisk(layouts)}
-                        className="flex items-center gap-1.5 px-3 py-1.5 bg-accent hover:bg-accent-bright text-white rounded-lg font-medium text-xs font-mono transition-all active:scale-95"
+                        className="inline-flex items-center gap-1.5"
                         title="Save changes directly to generate_sheets.lsp on disk"
                       >
                         <Save className="w-3.5 h-3.5" />
                         <span>Save to Disk</span>
-                      </button>
+                      </Button>
                       <button
                         onClick={handleCopyCode}
                         className="flex items-center gap-1.5 px-3 py-1 bg-surface-2 hover:bg-surface-2 text-ink rounded border border-border/40 font-medium text-xs font-mono transition-all active:scale-95"
@@ -4546,6 +6067,14 @@ export default function App() {
                       >
                         <Download className="w-3.5 h-3.5" />
                         <span>Download</span>
+                      </button>
+                      <button
+                        onClick={handleDownloadPythonController}
+                        className="flex items-center gap-1.5 px-3 py-1 bg-surface-2 hover:bg-surface-2 text-ink rounded border border-border/40 font-medium text-xs font-mono transition-all active:scale-95"
+                        title="Download a Python (pywin32) script that drives a locally installed desktop BricsCAD to load this .lsp and save a real .dwg + PDF. Run it on the machine that has BricsCAD installed, in the same folder as the downloaded .lsp file."
+                      >
+                        <Cpu className="w-3.5 h-3.5" />
+                        <span>DWG Script</span>
                       </button>
                     </div>
                   </div>
@@ -4577,156 +6106,742 @@ export default function App() {
                 </div>
                   )}
                 </div>
+              ) : activeWorkspaceTab === "feedback" ? (
+                <FeedbackTab
+                  projectInfo={projectInfo}
+                  updateProjectInfo={updateProjectInfo}
+                  visibleTabs={testerVisibleTabs}
+                />
               ) : activeWorkspaceTab === "settings" ? (
                 <div className="flex flex-col flex-1 min-h-0 bg-surface-2 overflow-y-auto">
-                  {/* SETTINGS SUB-NAVIGATION BAR */}
-                  <div className="flex items-center gap-2 p-3 bg-surface-2/90 border-b border-border shrink-0">
+                  {/* SETTINGS SUB-NAVIGATION BAR — gold pill (nested/secondary tier, vs. maroon on the main tab bar) */}
+                  <div className="flex items-center gap-2 p-3 bg-surface-2/90 border-b border-border shrink-0 overflow-x-auto">
                     <button
                       type="button"
-                      onClick={() => setActiveSettingsSubTab("users")}
-                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeSettingsSubTab === "users"
-                        ? "bg-accent text-white shadow-sm shadow-accent/30"
-                        : "bg-surface-2 text-ink-muted hover:text-ink border border-border"
+                      onClick={() => setActiveSettingsSubTab("links")}
+                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all cursor-pointer active:scale-95 flex items-center gap-1.5 ${activeSettingsSubTab === "links"
+                        ? "option-block-opened"
+                        : "bg-surface-2 text-ink-muted border border-border option-block-hovered"
                       }`}
                     >
                       <Users className="w-3.5 h-3.5" />
-                      User Access Control List
+                      Users
+                      {serverProjects.length > 0 && (
+                        <span className="text-[9px] bg-[var(--tab-accent)] text-white rounded-full px-1.5 min-w-[16px] text-center font-bold">{serverProjects.length}</span>
+                      )}
                     </button>
                     <button
                       type="button"
-                      onClick={() => setActiveSettingsSubTab("permissions")}
-                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeSettingsSubTab === "permissions"
-                        ? "bg-accent text-white shadow-sm shadow-accent/30"
-                        : "bg-surface-2 text-ink-muted hover:text-ink border border-border"
+                      onClick={() => setActiveSettingsSubTab("modules")}
+                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all cursor-pointer active:scale-95 flex items-center gap-1.5 ${activeSettingsSubTab === "modules"
+                        ? "option-block-opened"
+                        : "bg-surface-2 text-ink-muted border border-border option-block-hovered"
                       }`}
                     >
-                      <Key className="w-3.5 h-3.5" />
-                      Role Permissions
+                      <Layers className="w-3.5 h-3.5" />
+                      Modules
+                      <span className="text-[9px] bg-[var(--tab-accent)] text-white rounded-full px-1.5 min-w-[16px] text-center font-bold">{uatModules.length}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSettingsSubTab("projectinfo")}
+                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all cursor-pointer active:scale-95 flex items-center gap-1.5 ${activeSettingsSubTab === "projectinfo"
+                        ? "option-block-opened"
+                        : "bg-surface-2 text-ink-muted border border-border option-block-hovered"
+                      }`}
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      UAT Report
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSettingsSubTab("themes")}
+                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all cursor-pointer active:scale-95 flex items-center gap-1.5 ${activeSettingsSubTab === "themes"
+                        ? "option-block-opened"
+                        : "bg-surface-2 text-ink-muted border border-border option-block-hovered"
+                      }`}
+                    >
+                      <Palette className="w-3.5 h-3.5" />
+                      Theme Color Presets (8 Variants)
                     </button>
                   </div>
 
-                  {activeSettingsSubTab === "users" ? (
-                    /* SUB-SECTION 2: USER ACCESS CONTROL LIST */
+                  {activeSettingsSubTab === "links" ? (
+                    /* SUB-SECTION: USERS — each user gets a generated link (yoursite.com/p/<slug>)
+                       that opens straight into their own workspace, scoped to whichever UAT
+                       module was picked at creation time (see src/config/uatModules.json and
+                       testerVisibleTabs above); Role is a separate, purely descriptive label
+                       (Designer/Engineer/QC/...) that doesn't itself affect access. One user's
+                       link can hold multiple named projects. Server-side list here is separate
+                       from the localStorage-only Saved Projects in the Tools sidebar — this one
+                       is shared across whoever opens this same deployment. */
                     <div className="p-6 space-y-6">
                       <div className="flex items-center justify-between">
-                        <div>
-                          <h3 className="text-sm font-mono font-bold text-ink uppercase flex items-center gap-2">
-                            <UserPlus className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-                            User Access Directory
-                          </h3>
-                          <p className="text-[11px] text-ink-muted font-sans">Configure authorized team members and user roles.</p>
-                        </div>
+                        <h3 className="text-sm font-mono font-bold text-ink uppercase flex items-center gap-2">
+                          <Users className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                          Users
+                        </h3>
+                        {editingTesterSlug && (
+                          <button
+                            type="button"
+                            onClick={handleCancelTesterEdit}
+                            className="text-[10px] text-ink-muted hover:text-ink font-mono font-bold"
+                          >
+                            Cancel Edit
+                          </button>
+                        )}
                       </div>
 
-                      {/* Add User Form */}
+                      {/* Add User Form — repurposed into an edit form (see editingTesterSlug) when
+                          the Users table's Edit/pencil button is clicked. */}
                       <form
-                        onSubmit={(e) => {
+                        onSubmit={async (e) => {
                           e.preventDefault();
-                          if (!newUsername.trim()) return;
-                          const newUser: UserEntry = {
-                            id: String(Date.now()),
-                            username: newUsername.trim(),
-                            role: newUserRole,
-                            status: "Active",
-                            lastAccess: "Just created"
-                          };
-                          const updated = [...userList, newUser];
-                          setUserList(updated);
-                          localStorage.setItem("bricscad_user_entries", JSON.stringify(updated));
-                          setNewUsername("");
+                          if (!newTesterName.trim()) return;
+                          if (editingTesterSlug) {
+                            await handleUpdateTester(editingTesterSlug, {
+                              ownerName: newTesterName.trim(),
+                              role: newTesterRole,
+                              moduleId: newTesterModuleId
+                            });
+                            handleCancelTesterEdit();
+                            return;
+                          }
+                          const link = await generateTesterLink(newTesterName, newTesterModuleId, newTesterRole);
+                          if (!link) { window.alert("Couldn't add this user — try a different name."); return; }
+                          await copyTextToClipboard(link);
+                          window.alert(`Link for ${newTesterName.trim()} (copied to clipboard):\n${link}`);
+                          setNewTesterName("");
                         }}
                         className="bg-surface-2/60 p-4 rounded-xl border border-border flex gap-3 items-end"
                       >
                         <div className="flex-1">
-                          <label className="block text-[10px] font-mono text-ink-muted uppercase mb-1">User Email / Username</label>
+                          <label className="block text-[10px] font-mono text-ink-muted uppercase mb-1">Name</label>
                           <input
                             type="text"
-                            value={newUsername}
-                            onChange={(e) => setNewUsername(e.target.value)}
+                            value={newTesterName}
+                            onChange={(e) => setNewTesterName(e.target.value)}
                             className="w-full bg-surface-2 border border-border px-3 py-2 rounded-lg text-ink font-mono text-xs focus:border-purple-500 focus:outline-none"
                           />
                         </div>
-                        <div className="w-40">
-                          <label className="block text-[10px] font-mono text-ink-muted uppercase mb-1">Assigned Role</label>
+                        <div className="w-36">
+                          <label className="block text-[10px] font-mono text-ink-muted uppercase mb-1">Role</label>
                           <select
-                            value={newUserRole}
-                            onChange={(e) => setNewUserRole(e.target.value as any)}
+                            value={newTesterRole}
+                            onChange={(e) => setNewTesterRole(e.target.value)}
                             className="w-full bg-surface-2 border border-border px-3 py-2 rounded-lg text-ink font-mono text-xs focus:border-purple-500 focus:outline-none"
                           >
-                            <option value="CAD Designer">CAD Designer</option>
-                            <option value="Engineer">Engineer</option>
-                            <option value="Admin">Admin</option>
-                            <option value="Viewer">Viewer</option>
+                            {USER_ROLE_OPTIONS.map(r => (
+                              <option key={r} value={r}>{r}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="w-56">
+                          <label className="block text-[10px] font-mono text-ink-muted uppercase mb-1">Module</label>
+                          <select
+                            value={newTesterModuleId}
+                            onChange={(e) => setNewTesterModuleId(e.target.value)}
+                            title={uatModules.find(m => m.id === newTesterModuleId)?.description || ""}
+                            className="w-full bg-surface-2 border border-border px-3 py-2 rounded-lg text-ink font-mono text-xs focus:border-purple-500 focus:outline-none"
+                          >
+                            {uatModules.map(m => (
+                              <option key={m.id} value={m.id}>{m.name}</option>
+                            ))}
                           </select>
                         </div>
                         <button
                           type="submit"
                           className="px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-lg text-xs font-mono font-bold flex items-center gap-1.5 shadow-md shadow-purple-600/20"
                         >
-                          <UserPlus className="w-3.5 h-3.5" />
-                          Add User
+                          {editingTesterSlug ? <Check className="w-3.5 h-3.5" /> : <UserPlus className="w-3.5 h-3.5" />}
+                          {editingTesterSlug ? "Save Changes" : "Add User"}
                         </button>
                       </form>
 
-                      {/* User List Table */}
+                      {/* Users Table */}
                       <div className="border border-border rounded-xl overflow-hidden bg-surface-2/40">
                         <table className="w-full text-left font-mono text-xs">
                           <thead>
                             <tr className="bg-surface-2 border-b border-border text-[10px] text-ink-muted uppercase font-bold">
                               <th className="py-2.5 px-4">User</th>
                               <th className="py-2.5 px-4">Role</th>
-                              <th className="py-2.5 px-4">Status</th>
+                              <th className="py-2.5 px-4">Module</th>
+                              <th className="py-2.5 px-4">Projects (Inputs + LISP)</th>
+                              <th className="py-2.5 px-4">Last Updated</th>
                               <th className="py-2.5 px-4 text-right">Actions</th>
                             </tr>
                           </thead>
                           <tbody>
-                            {userList.map((user) => (
-                              <tr key={user.id} className="border-b border-border/60 hover:bg-surface-2/40">
-                                <td className="py-2.5 px-4 text-ink">{user.username}</td>
-                                <td className="py-2.5 px-4 text-purple-600 dark:text-purple-400 font-bold">{user.role}</td>
-                                <td className="py-2.5 px-4">
-                                  <span className="px-2 py-0.5 text-[9px] bg-ok/10 text-ok border border-ok/20 rounded">
-                                    {user.status}
-                                  </span>
-                                </td>
-                                <td className="py-2.5 px-4 text-right">
-                                  <button
-                                    onClick={() => {
-                                      const updated = userList.filter(u => u.id !== user.id);
-                                      setUserList(updated);
-                                      localStorage.setItem("bricscad_user_entries", JSON.stringify(updated));
-                                    }}
-                                    className="p-1 text-ink-muted hover:text-danger rounded"
-                                    title="Remove User"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
+                            {serverProjects.length === 0 ? (
+                              <tr>
+                                <td colSpan={6} className="py-4 px-4 text-ink-muted italic text-center">
+                                  No users yet — fill in a name above and click "Add User".
                                 </td>
                               </tr>
-                            ))}
+                            ) : (
+                              serverProjects.map(p => {
+                                const mod = uatModules.find(m => m.id === p.moduleId);
+                                return (
+                                  <tr key={p.slug} className="border-b border-border/60 hover:bg-surface-2/40 align-top">
+                                    <td className="py-2.5 px-4 text-ink">{p.ownerName || p.slug}</td>
+                                    <td className="py-2.5 px-4 text-purple-600 dark:text-purple-400 font-bold">{p.role || "—"}</td>
+                                    <td className="py-2.5 px-4">
+                                      <span className="px-2 py-0.5 text-[9px] bg-accent-tint text-accent border border-accent/20 rounded" title={mod?.description || p.moduleId}>
+                                        {mod?.name || p.moduleId || "—"}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-4">
+                                      <div className="flex flex-wrap gap-1">
+                                        {p.projects.length === 0 ? (
+                                          <span className="text-ink-muted italic">none yet</span>
+                                        ) : (
+                                          p.projects.map(proj => (
+                                            <button
+                                              key={proj.id}
+                                              onClick={() => handleLoadServerProject(p.slug, proj.id, p.moduleId)}
+                                              className="px-2 py-0.5 text-[10px] bg-surface-2 border border-border hover:border-accent hover:text-accent rounded"
+                                              title={`Open "${proj.name || "Untitled Project"}" here to review its Inputs and LISP Code tabs`}
+                                            >
+                                              {proj.name || "Untitled Project"}
+                                            </button>
+                                          ))
+                                        )}
+                                      </div>
+                                    </td>
+                                    <td className="py-2.5 px-4 text-ink-muted">{p.updatedAt ? new Date(p.updatedAt).toLocaleString() : "—"}</td>
+                                    <td className="py-2.5 px-4 text-right">
+                                      <div className="flex items-center justify-end gap-1">
+                                        <button
+                                          onClick={() => handleStartEditTester(p)}
+                                          className={`p-1 rounded transition-all ${editingTesterSlug === p.slug
+                                            ? "bg-accent text-white"
+                                            : "text-ink-muted hover:text-accent"
+                                          }`}
+                                          title={`Edit ${p.ownerName || p.slug}`}
+                                        >
+                                          <Pencil className="w-3.5 h-3.5" />
+                                        </button>
+                                        <button
+                                          onClick={async () => {
+                                            const link = `${await resolveShareOrigin()}/p/${p.slug}`;
+                                            await copyTextToClipboard(link);
+                                            window.alert(`Link (copied to clipboard):\n${link}`);
+                                          }}
+                                          className="p-1 text-ink-muted hover:text-accent rounded"
+                                          title="Copy this user's link again"
+                                        >
+                                          <Copy className="w-3.5 h-3.5" />
+                                        </button>
+                                        <button
+                                          onClick={() => requestDeleteConfirm(`tester:${p.slug}`, () => handleDeleteServerProject(p.slug, p.ownerName || p.slug))}
+                                          className={`p-1 rounded transition-all ${confirmDeleteKey === `tester:${p.slug}`
+                                            ? "bg-danger text-white"
+                                            : "text-ink-muted hover:text-danger"
+                                          }`}
+                                          title={confirmDeleteKey === `tester:${p.slug}`
+                                            ? "Click again to confirm — this cannot be undone"
+                                            : "Delete this user and all their project data"
+                                          }
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  ) : activeSettingsSubTab === "modules" ? (
+                    /* SUB-SECTION: MODULES — the UAT module catalog (name, detail, which tabs/
+                       sub-tabs it exposes, how many users currently use it) with edit/delete per
+                       module, plus the form to add a new one (or edit an existing one — see
+                       editingModuleId/handleStartEditModule) below. Reads/writes
+                       src/config/uatModules.json via the app's existing generic config-file API
+                       (see handleSaveModule / handleDeleteModule). */
+                    <div className="p-6 space-y-6">
+                      <div>
+                        <h3 className="text-sm font-mono font-bold text-ink uppercase flex items-center gap-2">
+                          <Layers className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                          Modules
+                        </h3>
+                      </div>
+
+                      <div className="space-y-2">
+                        <label className="block text-[10px] font-mono text-ink-muted uppercase">Existing Modules</label>
+                        {uatModules.map(m => {
+                          const usedByCount = serverProjects.filter(p => p.moduleId === m.id).length;
+                          return (
+                            <div key={m.id} className="flex items-start justify-between gap-3 p-2.5 rounded-lg border border-border bg-surface-2">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-xs font-mono font-bold text-ink">{m.name}</span>
+                                  <span className="text-[9px] text-ink-muted">({usedByCount} user{usedByCount === 1 ? "" : "s"})</span>
+                                </div>
+                                {m.description && (
+                                  <p className="text-[10px] text-ink-muted mt-0.5">{m.description}</p>
+                                )}
+                                <div className="flex flex-wrap gap-1 mt-1.5">
+                                  {m.visibleTabs.map(t => {
+                                    const restrictedSubs = m.visibleSubTabs?.[t];
+                                    const subLabels = restrictedSubs?.map(s => UAT_MODULE_SUB_TAB_OPTIONS[t]?.find(o => o.id === s)?.label || s);
+                                    return (
+                                      <span
+                                        key={t}
+                                        className="px-1.5 py-0.5 text-[9px] bg-accent-tint text-accent border border-accent/20 rounded"
+                                        title={subLabels ? `Sub-tabs: ${subLabels.join(", ")}` : undefined}
+                                      >
+                                        {UAT_MODULE_TAB_OPTIONS.find(o => o.id === t)?.label || t}
+                                        {subLabels ? ` (${subLabels.length}/${UAT_MODULE_SUB_TAB_OPTIONS[t]?.length})` : ""}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {confirmDeleteKey === `module:${m.id}` && (
+                                  <span className="text-[9px] text-danger font-bold whitespace-nowrap">
+                                    {usedByCount > 0 ? `${usedByCount} user${usedByCount === 1 ? "" : "s"} affected — click again` : "Click again to confirm"}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handlePreviewModule(m)}
+                                  className="p-1.5 rounded transition-all text-ink-muted hover:text-ok"
+                                  title={`Preview this module's tester experience — opens in a new tab (reuses the same preview tester each time)`}
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartEditModule(m)}
+                                  className={`p-1.5 rounded transition-all ${editingModuleId === m.id
+                                    ? "bg-accent text-white"
+                                    : "text-ink-muted hover:text-accent"
+                                  }`}
+                                  title={`Edit "${m.name}"`}
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => requestDeleteConfirm(`module:${m.id}`, () => handleDeleteModule(m.id))}
+                                  className={`p-1.5 rounded transition-all ${confirmDeleteKey === `module:${m.id}`
+                                    ? "bg-danger text-white"
+                                    : "text-ink-muted hover:text-danger"
+                                  }`}
+                                  title={confirmDeleteKey === `module:${m.id}` ? "Click again to confirm — this cannot be undone" : `Delete "${m.name}"`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="bg-surface-2/60 p-4 rounded-xl border border-border space-y-3">
+                        <div className="flex items-center justify-between">
+                          <label className="block text-[10px] font-mono text-ink-muted uppercase">
+                            {editingModuleId ? `Editing "${uatModules.find(m => m.id === editingModuleId)?.name || ""}"` : "Add New Module"}
+                          </label>
+                          {editingModuleId && (
+                            <button
+                              type="button"
+                              onClick={handleCancelModuleForm}
+                              className="text-[10px] text-ink-muted hover:text-ink font-mono font-bold"
+                            >
+                              Cancel Edit
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex gap-3">
+                          <div className="flex-1">
+                            <label className="block text-[10px] font-mono text-ink-muted uppercase mb-1">Module Name</label>
+                            <input
+                              type="text"
+                              value={newModuleName}
+                              onChange={(e) => setNewModuleName(e.target.value)}
+                              placeholder="e.g. Sheet Manager Review"
+                              className="w-full bg-surface-2 border border-border px-3 py-2 rounded-lg text-ink font-mono text-xs focus:border-purple-500 focus:outline-none"
+                            />
+                          </div>
+                          <div className="flex-[2]">
+                            <label className="block text-[10px] font-mono text-ink-muted uppercase mb-1">Module Detail</label>
+                            <input
+                              type="text"
+                              value={newModuleDescription}
+                              onChange={(e) => setNewModuleDescription(e.target.value)}
+                              placeholder="What this module is for, shown to the admin when picking it"
+                              className="w-full bg-surface-2 border border-border px-3 py-2 rounded-lg text-ink font-mono text-xs focus:border-purple-500 focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-mono text-ink-muted uppercase mb-1.5">Tabs Visible To This Module</label>
+                          <div className="flex flex-col gap-2">
+                            {UAT_MODULE_TAB_OPTIONS.map(opt => {
+                              const subOptions = UAT_MODULE_SUB_TAB_OPTIONS[opt.id];
+                              const tabChecked = newModuleTabs.includes(opt.id);
+                              const checkedSubTabs = subOptions ? (newModuleSubTabs[opt.id] ?? subOptions.map(s => s.id)) : null;
+                              return (
+                                <div key={opt.id}>
+                                  <label className="flex items-center gap-1.5 text-[11px] text-ink font-mono cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={tabChecked}
+                                      onChange={(e) => {
+                                        setNewModuleTabs(prev => e.target.checked ? [...prev, opt.id] : prev.filter(t => t !== opt.id));
+                                      }}
+                                    />
+                                    {opt.label}
+                                  </label>
+                                  {tabChecked && subOptions && (
+                                    <div className="flex flex-wrap gap-3 mt-1.5 ml-5 pl-2.5 border-l border-border/60">
+                                      {subOptions.map(sub => (
+                                        <label key={sub.id} className="flex items-center gap-1.5 text-[10px] text-ink-muted font-mono cursor-pointer">
+                                          <input
+                                            type="checkbox"
+                                            checked={checkedSubTabs!.includes(sub.id)}
+                                            onChange={(e) => toggleModuleSubTab(opt.id, sub.id, e.target.checked)}
+                                          />
+                                          {sub.label}
+                                        </label>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleSaveModule}
+                          className="px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-lg text-xs font-mono font-bold flex items-center gap-1.5 shadow-md shadow-purple-600/20"
+                        >
+                          {editingModuleId ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                          {editingModuleId ? "Update Module" : "Save Module"}
+                        </button>
+                      </div>
+                    </div>
+                  ) : activeSettingsSubTab === "projectinfo" ? (
+                    /* SUB-SECTION: UAT REPORT — one row per (tester, project), one column per
+                       distinct entity (sheet block/element) any project has registered, showing
+                       that entity's BricsCAD sign-off (block.uatStatus, set via the Check/X
+                       buttons in Sheet Manager > Inputs (Blocks)). Web-app issues are reported
+                       directly, not tracked here — this is BricsCAD-output verification only. */
+                    <div className="p-6 space-y-6">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-mono font-bold text-ink uppercase flex items-center gap-2">
+                          <MessageSquare className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                          UAT Report
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => handleExportEntityReportCsv(filteredProjectInfoRows, projectInfoEntityColumns)}
+                          disabled={filteredProjectInfoRows.length === 0}
+                          title="Export the rows currently shown (after filters) as a CSV file"
+                          className="px-4 py-2 bg-purple-600 hover:bg-purple-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg text-xs font-mono font-bold flex items-center gap-1.5 shadow-md shadow-purple-600/20"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Export CSV
+                        </button>
+                      </div>
+
+                      {/* Filters */}
+                      <div className="bg-surface-2/60 p-4 rounded-xl border border-border flex gap-3 items-end flex-wrap">
+                        <div className="flex-1 min-w-[160px]">
+                          <label className="block text-[10px] font-mono text-ink-muted uppercase mb-1 flex items-center gap-1">
+                            <Filter className="w-3 h-3" /> User
+                          </label>
+                          <input
+                            type="text"
+                            value={projectInfoFilterUser}
+                            onChange={(e) => setProjectInfoFilterUser(e.target.value)}
+                            placeholder="Filter by user..."
+                            className="w-full bg-surface-2 border border-border px-3 py-2 rounded-lg text-ink font-mono text-xs focus:border-purple-500 focus:outline-none"
+                          />
+                        </div>
+                        <div className="flex-1 min-w-[160px]">
+                          <label className="block text-[10px] font-mono text-ink-muted uppercase mb-1 flex items-center gap-1">
+                            <Filter className="w-3 h-3" /> Project Name
+                          </label>
+                          <input
+                            type="text"
+                            value={projectInfoFilterProject}
+                            onChange={(e) => setProjectInfoFilterProject(e.target.value)}
+                            placeholder="Filter by project name..."
+                            className="w-full bg-surface-2 border border-border px-3 py-2 rounded-lg text-ink font-mono text-xs focus:border-purple-500 focus:outline-none"
+                          />
+                        </div>
+                        {(projectInfoFilterUser || projectInfoFilterProject) && (
+                          <button
+                            type="button"
+                            onClick={() => { setProjectInfoFilterUser(""); setProjectInfoFilterProject(""); }}
+                            className="px-3 py-2 bg-surface-2 border border-border hover:border-danger hover:text-danger text-ink-muted rounded-lg text-xs font-mono font-bold transition-all"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Table — wide (one column per entity), so it scrolls horizontally inside
+                          its own container rather than the page. */}
+                      <div className="border border-border rounded-xl overflow-x-auto bg-surface-2/40">
+                        <table className="text-left font-mono text-xs" style={{ minWidth: "100%" }}>
+                          <thead>
+                            <tr className="bg-surface-2 border-b border-border text-[10px] text-ink-muted uppercase font-bold">
+                              <th className="py-2.5 px-4 whitespace-nowrap sticky left-0 bg-surface-2 z-10">User</th>
+                              <th className="py-2.5 px-4 whitespace-nowrap">Project Name</th>
+                              {projectInfoEntityColumns.map(c => (
+                                <th key={c.key} className="py-2 px-2.5 whitespace-nowrap text-center" title={`${c.sheet} — ${c.block}`}>
+                                  <div className="text-[9px] text-ink-muted normal-case">{c.sheet}</div>
+                                  <div>{c.block}</div>
+                                </th>
+                              ))}
+                              <th className="py-2.5 px-4 whitespace-nowrap">Last Updated</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {filteredProjectInfoRows.length === 0 ? (
+                              <tr>
+                                <td colSpan={3 + projectInfoEntityColumns.length} className="py-4 px-4 text-ink-muted italic text-center">
+                                  {projectInfoRows.length === 0 ? "No projects yet." : "No rows match these filters."}
+                                </td>
+                              </tr>
+                            ) : (
+                              filteredProjectInfoRows.map(r => (
+                                <tr key={r.key} className="border-b border-border/60 hover:bg-surface-2/40 align-top">
+                                  <td className="py-2.5 px-4 text-ink whitespace-nowrap sticky left-0 bg-[var(--surface)] z-10">{r.user}</td>
+                                  <td className="py-2.5 px-4 text-ink whitespace-nowrap">{r.projectName}</td>
+                                  {projectInfoEntityColumns.map(c => {
+                                    const entry = r.blockStatus.find(b => b.sheet === c.sheet && b.block === c.block);
+                                    return (
+                                      <td key={c.key} className="py-2.5 px-2.5 text-center">
+                                        {entry?.uatStatus === "pass" ? <Check className="w-3.5 h-3.5 text-ok inline-block" />
+                                          : entry?.uatStatus === "fail" ? <X className="w-3.5 h-3.5 text-danger inline-block" />
+                                          : <span className="text-ink-muted">—</span>}
+                                      </td>
+                                    );
+                                  })}
+                                  <td className="py-2.5 px-4 text-ink-muted whitespace-nowrap">{r.updatedAt ? new Date(r.updatedAt).toLocaleString() : "—"}</td>
+                                </tr>
+                              ))
+                            )}
                           </tbody>
                         </table>
                       </div>
                     </div>
                   ) : (
-                    /* SUB-SECTION 3: ROLE PERMISSIONS */
-                    <div className="p-6 space-y-4">
-                      <h3 className="text-sm font-mono font-bold text-ink uppercase flex items-center gap-2">
-                        <Key className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-                        Role-Based Access Matrix
-                      </h3>
-                      <div className="border border-border rounded-xl overflow-hidden bg-surface-2/40 p-4 font-mono text-xs space-y-3">
-                        <div className="flex justify-between items-center py-2 border-b border-border">
-                          <span className="text-ink">Admin Role</span>
-                          <span className="text-ok">Full Template Manager & Settings Control</span>
+                    /* SUB-SECTION: THEME COLOR PRESETS & CUSTOMIZER */
+                    <div className="p-6 space-y-6">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <h3 className="text-sm font-mono font-bold text-ink uppercase flex items-center gap-2">
+                            <Palette className="w-4 h-4 text-accent" />
+                            Workspace Theme Color Presets & Customizer
+                          </h3>
+                          <p className="text-xs text-ink-muted mt-1 font-mono">
+                            Select one of the 8 curated theme variants or fine-tune your custom color scheme.
+                          </p>
                         </div>
-                        <div className="flex justify-between items-center py-2 border-b border-border">
-                          <span className="text-ink">CAD Designer Role</span>
-                          <span className="text-accent">Standard User Interface & Sheet Generator</span>
+                      </div>
+
+                      {/* Presets Grid */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                        {THEME_VARIANTS.map(v => {
+                          const isActive = themeVariant === v.id;
+                          return (
+                            <div
+                              key={v.id}
+                              onClick={() => setThemeVariant(v.id)}
+                              className={`p-4 rounded-xl border transition-all cursor-pointer flex flex-col justify-between gap-3 ${
+                                isActive
+                                  ? "bg-surface-2 border-accent shadow-lg ring-2 ring-accent/30"
+                                  : "bg-surface-2/60 border-border hover:border-accent/50 hover:bg-surface-2/80"
+                              }`}
+                            >
+                              <div className="space-y-2">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-xs font-mono font-bold text-ink">{v.name}</span>
+                                  {isActive && (
+                                    <span className="px-2 py-0.5 rounded text-[9px] font-mono font-bold bg-accent text-white uppercase">
+                                      Active
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[10px] font-mono text-ink-muted leading-tight">{v.description}</p>
+                              </div>
+
+                              {/* Color Swatch Bar */}
+                              <div className="space-y-1.5 pt-1">
+                                <div className="text-[9px] font-mono uppercase text-ink-muted">Color Swatches:</div>
+                                <div className="flex items-center gap-1.5">
+                                  <div
+                                    className="h-6 flex-1 rounded border border-border flex items-center justify-center text-[8px] font-mono font-bold text-white shadow-inner"
+                                    style={{ backgroundColor: v.active }}
+                                    title={`Active: ${v.active}`}
+                                  >
+                                    Active
+                                  </div>
+                                  <div
+                                    className="h-6 flex-1 rounded border border-border flex items-center justify-center text-[8px] font-mono font-bold text-white shadow-inner"
+                                    style={{ backgroundColor: v.hover }}
+                                    title={`Hover: ${v.hover}`}
+                                  >
+                                    Hover
+                                  </div>
+                                  <div
+                                    className="h-6 flex-1 rounded border border-border flex items-center justify-center text-[8px] font-mono text-white shadow-inner"
+                                    style={{ backgroundColor: v.previewBg }}
+                                    title={`Preview BG: ${v.previewBg}`}
+                                  >
+                                    Preview
+                                  </div>
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setThemeVariant(v.id);
+                                }}
+                                className={`w-full py-1.5 rounded-lg text-xs font-mono font-bold transition-all cursor-pointer ${
+                                  isActive
+                                    ? "bg-accent text-white shadow-md"
+                                    : "bg-surface-2 text-ink-muted border border-border hover:text-ink hover:border-accent"
+                                }`}
+                              >
+                                {isActive ? "Active Theme" : "Apply Theme"}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Custom Color Editor */}
+                      <div className="p-5 bg-surface-2/70 border border-border rounded-xl space-y-4">
+                        <div className="flex items-center justify-between">
+                          <h4 className="text-xs font-mono font-bold text-ink uppercase flex items-center gap-2">
+                            <Settings className="w-3.5 h-3.5 text-gold" />
+                            Custom Theme Color Fine-Tuning
+                          </h4>
+                          {themeVariant === "custom" && (
+                            <span className="px-2 py-0.5 rounded text-[9px] font-mono font-bold bg-gold text-black uppercase">
+                              Custom Mode Active
+                            </span>
+                          )}
                         </div>
-                        <div className="flex justify-between items-center py-2">
-                          <span className="text-ink">Viewer Role</span>
-                          <span className="text-ink-muted">Read-Only Layout Preview</span>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+                          <div className="space-y-1">
+                            <label className="block text-[10px] font-mono text-ink-muted uppercase">Active Button / Tab Color</label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="color"
+                                value={themeVariant === "custom" ? customTheme.active : (THEME_VARIANTS.find(v => v.id === themeVariant)?.active || "#4a0700")}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setCustomTheme(c => ({ ...c, active: val }));
+                                  setThemeVariant("custom");
+                                }}
+                                className="w-9 h-9 rounded cursor-pointer border border-border bg-transparent p-0"
+                              />
+                              <input
+                                type="text"
+                                value={themeVariant === "custom" ? customTheme.active : (THEME_VARIANTS.find(v => v.id === themeVariant)?.active || "#4a0700")}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setCustomTheme(c => ({ ...c, active: val }));
+                                  setThemeVariant("custom");
+                                }}
+                                className="w-full bg-surface-2 border border-border px-2 py-1.5 rounded text-xs font-mono text-ink"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="block text-[10px] font-mono text-ink-muted uppercase">Hover Color</label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="color"
+                                value={themeVariant === "custom" ? customTheme.hover : (THEME_VARIANTS.find(v => v.id === themeVariant)?.hover || "#660e03")}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setCustomTheme(c => ({ ...c, hover: val }));
+                                  setThemeVariant("custom");
+                                }}
+                                className="w-9 h-9 rounded cursor-pointer border border-border bg-transparent p-0"
+                              />
+                              <input
+                                type="text"
+                                value={themeVariant === "custom" ? customTheme.hover : (THEME_VARIANTS.find(v => v.id === themeVariant)?.hover || "#660e03")}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setCustomTheme(c => ({ ...c, hover: val }));
+                                  setThemeVariant("custom");
+                                }}
+                                className="w-full bg-surface-2 border border-border px-2 py-1.5 rounded text-xs font-mono text-ink"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="block text-[10px] font-mono text-ink-muted uppercase">Border Accent Color</label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="color"
+                                value={themeVariant === "custom" ? customTheme.border : (THEME_VARIANTS.find(v => v.id === themeVariant)?.border || "#000000")}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setCustomTheme(c => ({ ...c, border: val }));
+                                  setThemeVariant("custom");
+                                }}
+                                className="w-9 h-9 rounded cursor-pointer border border-border bg-transparent p-0"
+                              />
+                              <input
+                                type="text"
+                                value={themeVariant === "custom" ? customTheme.border : (THEME_VARIANTS.find(v => v.id === themeVariant)?.border || "#000000")}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setCustomTheme(c => ({ ...c, border: val }));
+                                  setThemeVariant("custom");
+                                }}
+                                className="w-full bg-surface-2 border border-border px-2 py-1.5 rounded text-xs font-mono text-ink"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="block text-[10px] font-mono text-ink-muted uppercase">Preview Background Color</label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="color"
+                                value={themeVariant === "custom" ? customTheme.previewBg : (THEME_VARIANTS.find(v => v.id === themeVariant)?.previewBg || "#220b0e")}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setCustomTheme(c => ({ ...c, previewBg: val }));
+                                  setThemeVariant("custom");
+                                }}
+                                className="w-9 h-9 rounded cursor-pointer border border-border bg-transparent p-0"
+                              />
+                              <input
+                                type="text"
+                                value={themeVariant === "custom" ? customTheme.previewBg : (THEME_VARIANTS.find(v => v.id === themeVariant)?.previewBg || "#220b0e")}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setCustomTheme(c => ({ ...c, previewBg: val }));
+                                  setThemeVariant("custom");
+                                }}
+                                className="w-full bg-surface-2 border border-border px-2 py-1.5 rounded text-xs font-mono text-ink"
+                              />
+                            </div>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -4739,6 +6854,61 @@ export default function App() {
             </section>
       </main>
 
+
+      {/* New Project name entry — styled modal instead of window.prompt(), which some embedded
+          hosts (e.g. a VSCode webview) block outright rather than showing anything. */}
+      {showNewProjectModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={e => { if (e.target === e.currentTarget) setShowNewProjectModal(false); }}
+        >
+          <form
+            onSubmit={e => {
+              e.preventDefault();
+              if (testerSlug) handleTesterNewProject(newProjectNameDraft);
+              else handleNewProject(newProjectNameDraft);
+              setShowNewProjectModal(false);
+            }}
+            className="bg-surface-2 border border-border/80 rounded-2xl w-full max-w-sm shadow-2xl overflow-hidden font-mono text-xs"
+          >
+            <div className="flex items-center justify-between p-4 border-b border-border bg-surface-2/60">
+              <div className="flex items-center gap-2 text-ok font-bold">
+                <FilePlus className="w-5 h-5" />
+                <span className="text-sm">New Project</span>
+              </div>
+              <button type="button" onClick={() => setShowNewProjectModal(false)} className="text-ink-muted hover:text-white p-1">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5">
+              <label className="block text-[10px] text-ink-muted uppercase mb-1">Project Name</label>
+              <input
+                type="text"
+                autoFocus
+                value={newProjectNameDraft}
+                onChange={e => setNewProjectNameDraft(e.target.value.toUpperCase())}
+                placeholder="UNTITLED PROJECT"
+                className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-2 rounded text-ink"
+              />
+            </div>
+
+            <div className="p-4 border-t border-border bg-surface-2 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowNewProjectModal(false)}
+                className="px-4 py-2 bg-surface-2 hover:bg-surface-2 text-ink rounded font-semibold text-xs"
+              >
+                Cancel
+              </button>
+              <Button variant="ok" type="submit" className="inline-flex items-center gap-1.5 shadow-md">
+                <Plus className="w-4 h-4" />
+                Create Project
+              </Button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Create Custom CAD Table Modal Dialog */}
       {isCreateTableModalOpen && (
@@ -4760,8 +6930,8 @@ export default function App() {
                 <input
                   type="text"
                   value={newTableName}
-                  onChange={(e) => setNewTableName(e.target.value)}
-                  className="w-full bg-surface-2 border border-border focus:border-ok px-3 py-2 rounded text-ink"
+                  onChange={(e) => setNewTableName(e.target.value.toUpperCase())}
+                  className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-2 rounded text-ink"
                 />
               </div>
 
@@ -4773,7 +6943,7 @@ export default function App() {
                     step="0.1"
                     value={newTableX}
                     onChange={(e) => setNewTableX(parseFloat(e.target.value) || 0)}
-                    className="w-full bg-surface-2 border border-border focus:border-ok px-3 py-2 rounded text-ink"
+                    className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-2 rounded text-ink"
                   />
                 </div>
                 <div>
@@ -4783,7 +6953,7 @@ export default function App() {
                     step="0.1"
                     value={newTableY}
                     onChange={(e) => setNewTableY(parseFloat(e.target.value) || 0)}
-                    className="w-full bg-surface-2 border border-border focus:border-ok px-3 py-2 rounded text-ink"
+                    className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-2 rounded text-ink"
                   />
                 </div>
               </div>
@@ -4795,7 +6965,7 @@ export default function App() {
                     type="number"
                     value={newTableRows}
                     onChange={(e) => setNewTableRows(parseInt(e.target.value) || 2)}
-                    className="w-full bg-surface-2 border border-border focus:border-ok px-3 py-2 rounded text-ink"
+                    className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-2 rounded text-ink"
                   />
                 </div>
                 <div>
@@ -4804,7 +6974,7 @@ export default function App() {
                     type="number"
                     value={newTableCols}
                     onChange={(e) => setNewTableCols(parseInt(e.target.value) || 1)}
-                    className="w-full bg-surface-2 border border-border focus:border-ok px-3 py-2 rounded text-ink"
+                    className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-2 rounded text-ink"
                   />
                 </div>
               </div>
@@ -4814,8 +6984,8 @@ export default function App() {
                 <input
                   type="text"
                   value={newTableHeaders}
-                  onChange={(e) => setNewTableHeaders(e.target.value)}
-                  className="w-full bg-surface-2 border border-border focus:border-ok px-3 py-2 rounded text-ink"
+                  onChange={(e) => setNewTableHeaders(e.target.value.toUpperCase())}
+                  className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-2 rounded text-ink"
                 />
               </div>
             </div>
@@ -4828,8 +6998,8 @@ export default function App() {
               >
                 Cancel
               </button>
-              <button
-                type="button"
+              <Button
+                variant="ok"
                 onClick={() => {
                   if (!newTableName.trim()) return;
                   const headersArr = newTableHeaders.split(",").map(h => h.trim());
@@ -4859,11 +7029,11 @@ export default function App() {
                   }
                   setIsCreateTableModalOpen(false);
                 }}
-                className="px-4 py-2 bg-ok hover:bg-ok text-white rounded font-semibold text-xs flex items-center gap-1.5 shadow-md "
+                className="inline-flex items-center gap-1.5 shadow-md"
               >
                 <Plus className="w-4 h-4" />
                 Create Table in CAD
-              </button>
+              </Button>
             </div>
           </div>
         </div>

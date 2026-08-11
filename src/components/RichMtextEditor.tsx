@@ -115,7 +115,7 @@ export default function RichMtextEditor({ value, onChange, rows = 8, className, 
         value={value}
         onChange={e => onChange(e.target.value)}
         rows={rows}
-        className={className || "w-full bg-surface-2 border border-border px-3 py-2 rounded-lg text-ok/90 font-mono text-xs focus:outline-none resize-none leading-relaxed"}
+        className={className || "w-full preview-textarea border border-border px-3 py-2 rounded-lg text-white font-mono text-xs focus:outline-none resize-none leading-relaxed"}
       />
     </div>
   );

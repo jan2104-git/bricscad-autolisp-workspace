@@ -1,0 +1,7 @@
+[
+  { "id": "sequence", "label": "Layouts" },
+  { "id": "blocks", "label": "Sheet Manager" },
+  { "id": "general", "label": "General Inputs" },
+  { "id": "electrical", "label": "Electrical Inputs" },
+  { "id": "lisp", "label": "LISP Code" }
+]

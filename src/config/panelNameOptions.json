@@ -1,0 +1,9 @@
+{
+  "_readme": "Preset options for the Panel/Sub Panel Name dropdown in EquipmentTagList.tsx. 'Custom Name' is always appended in code, not listed here.",
+  "options": [
+    "MAIN DISTRIBUTION PANEL",
+    "MAIN SWITCHGEAR",
+    "EV DISTRIBUTION PANEL",
+    "CUSTOMER METER PANEL"
+  ]
+}

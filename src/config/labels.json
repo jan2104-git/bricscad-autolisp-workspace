@@ -19,7 +19,6 @@
     "VICINITY MAP": { "width": 7.0625, "height": 0.875, "header": "VICINITY MAP DETAILS" }
   },
   "sld": {
-    "meterLetter": "M",
     "chargerLetter": "EV"
   },
   "defaultRevisionDescription": "EVCS PERMIT PLAN",

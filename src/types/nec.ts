@@ -11,6 +11,9 @@ export interface CalculationInputs {
   material: ConductorMaterial;
   parallelRuns: number; // Default 1
   parallelFeeders?: number; // P: Parallel Feeders
+  parallelFeedersManual?: boolean; // true when the user picked P by hand (Wire Sizer's Edit toggle) —
+                                    // uses that exact count instead of auto-increasing it to keep each
+                                    // run's conductor at/under the 600 KCMIL parallel-split threshold
   neutralOption: 'NONE' | 'Same as conductor' | 'Custom';
   neutralSizeCustom?: string;
   groundType?: 'GEC' | 'EGC' | 'NONE';   // Which NEC table governs ground sizing (250.66 vs 250.122); NONE = no ground conductor for this tag
@@ -88,8 +91,8 @@ export interface OcpdCalculationInputs {
   equipmentNodeId?: string;     // SldEquipmentNode.id this calc is scoped to — 'EV Distribution
                                  // Panel' only, so each Panel/Sub Panel keeps its own separate
                                  // OCPD result instead of one shared project-wide aggregate
-  // 'EV Distribution Panel' aggregates every charger's load (x NO. OF CHARGERS) [PER 625.40].
-  // 'EV Charger' is one charger's own branch circuit — same formula, no charger-count multiplier [PER 690.52].
+  // 'EV Distribution Panel' aggregates every charger's load (x NO. OF CHARGERS) [PER NEC 625.41].
+  // 'EV Charger' is one charger's own branch circuit — same formula, no charger-count multiplier [PER NEC 625.41].
   equipmentType?: OcpdEquipmentType; // Default 'EV Distribution Panel'
   inputMode?: OcpdInputMode;      // 'Power' | 'Current' (Default 'Current')
   maxChargerPowerVa?: number;   // MAX CHARGER POWER (VA) e.g. 19200
@@ -144,7 +147,8 @@ export interface VoltageDropRowInputs {
   conductorSize?: string;       // e.g. "350 KCMIL"
   material?: ConductorMaterial;
   ambientTempC?: number;        // Default 38°C (source sheet cell P3)
-  resistanceAdjustedOhmsPerFt?: number; // computed — cached for display/drawing output
+  baseResistanceOhmsPerFt?: number;     // computed — "Resistance at 75°C", cached for display/drawing output
+  resistanceAdjustedOhmsPerFt?: number; // computed — "Resistance at 2%DB", cached for display/drawing output
   percentVDrop?: number;        // computed — cached for display/drawing output
 
   // Set only on a row auto-generated from a NEW-status equipment node's own upstream connection
@@ -217,6 +221,9 @@ export interface PanelHeaderInfo {
   phaseConfig?: PanelPhaseConfig;
   enclosureType?: string;        // e.g. "NEMA 3R"
   continuousFactor?: number;     // Default 1.25 — demand load = connected load x this
+  footerNote?: string;           // Optional free-text note, printed as its own full-width row at
+                                  // the bottom of this panel's Load Calculations Schedule table —
+                                  // blank by default, never added unless the user types one
 
   // Per-field "still auto-synced from SavedPanel.linkedEquipmentNodeId" flags — same "auto until
   // the user touches it" rule as PanelCircuit's nameAuto/ocpdAuto/loadAuto. Default true while

@@ -431,14 +431,14 @@
           (setq c2 (vla-addcircle space pt2 (* r 0.75)))
           (vla-put-layer c2 "E-SLD-SYMBOLS")
          )
-         ((or (= kind "meter") (= kind "evCharger"))
+         ((= kind "evCharger")
           (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
           (vlax-safearray-fill pt (list x y 0.0))
           (setq c1 (vla-addcircle space pt r))
           (vla-put-layer c1 "E-SLD-SYMBOLS")
           (setq pt2 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
           (vlax-safearray-fill pt2 (list (- x (* r 0.55)) (- y (* r 0.3)) 0.0))
-          (setq mtextObj (vla-addmtext space pt2 (* r 1.5) (if (= kind "meter") "M" "EV")))
+          (setq mtextObj (vla-addmtext space pt2 (* r 1.5) "EV"))
           (vla-put-height mtextObj (* r 0.7))
           (vla-put-layer mtextObj "E-SLD-SYMBOLS")
          )
@@ -777,11 +777,10 @@
       (vlax-safearray-fill pt (list clampedX clampedY 0.0))
       
       ;; Build structured text string with bold header in Verdana (matching drawing text style table) and newline separated points
-      (setq textStr (strcat "{\fVerdana|b1|i0|c0|p34;" headerText "}"))
+      (setq textStr (strcat "{\\fVerdana|b1|i0|c0|p34;" headerText "}"))
       (setq lineIdx 1)
       (foreach noteItem notesList
-        (setq textStr (strcat textStr "
-" (itoa lineIdx) ". " noteItem))
+        (setq textStr (strcat textStr "\\P" (itoa lineIdx) ". " noteItem))
         (setq lineIdx (1+ lineIdx))
       )
       
@@ -878,12 +877,23 @@
 ;; FUNCTION: InsertRightSideTitleBlockAt
 ;; Description: Inserts standard Right-Hand Title Block Table for plan details at (x, y).
 ;; ==========================================================================
-(defun InsertRightSideTitleBlockAt (layoutName x y contentRows / acadObj doc lay block pt titleTable r val)
-  (if (not (CustomTableAtCoordinateExists layoutName x y))
-    (InsertCustomTableAt layoutName "{\fArial|b0;PROJECT & PLAN DETAILS}" x y 3.5000 23.2500 9 1 (list 3.5000) (list "SHEET TITLE & INFO") nil nil)
+(defun InsertRightSideTitleBlockAt (layoutName x y contentRows / acadObj doc lay block pt titleTable r val existingTable)
+  ;; Self-heals a stale table left over from an older generator version (previously 9 rows total —
+  ;; too short to hold all 8 content rows, so Company Info silently fell off the bottom). If a
+  ;; table already sits at this coordinate with fewer than 10 rows, delete it so the insert below
+  ;; recreates it at the current (correct) size instead of silently reusing the undersized one.
+  (setq existingTable (GetTableAtCoordinate layoutName x y))
+  (if (and existingTable (< (vla-get-rows existingTable) 10))
+    (vl-catch-all-apply 'vla-delete (list existingTable))
   )
-  ;; Populate rows 2-8 with real sheet/project/revision/company info (contentRows), same table
-  ;; every layout shares — computed per-sheet in lispGenerator.ts, not hardcoded here.
+  (if (not (CustomTableAtCoordinateExists layoutName x y))
+    (InsertCustomTableAt layoutName "{\fArial|b0;PROJECT & PLAN DETAILS}" x y 3.5000 23.2500 10 1 (list 3.5000) (list "SHEET TITLE & INFO") nil nil)
+  )
+  ;; Populate rows 2-9 with real sheet/project/revision/company info (contentRows — 8 items: Sheet,
+  ;; Project, Address, Designed By, Reviewed By, Rev, Max Ambient Temp, Company Info), same table
+  ;; every layout shares — computed per-sheet in lispGenerator.ts, not hardcoded here. Table has 10
+  ;; rows total (1 title + 1 header + 8 data) so the last item (Company Info) actually lands in a
+  ;; row instead of being dropped by the old 9-row table's bounds check.
   (if contentRows
     (progn
       (setq titleTable (GetTableAtCoordinate layoutName x y))
@@ -891,7 +901,7 @@
         (progn
           (setq r 2)
           (foreach val contentRows
-            (if (< r 9) (vl-catch-all-apply 'vla-SetText (list titleTable r 0 val)))
+            (if (< r 10) (vl-catch-all-apply 'vla-SetText (list titleTable r 0 val)))
             (setq r (1+ r))
           )
         )
@@ -1160,7 +1170,7 @@
      (princ (strcat "\nSheet Catalog table already present on layout: " layoutName ". Skipping insertion."))
     )
     (t
-     (setq numRows 10)
+     (setq numRows 11)
      (setq acadObj (vlax-get-acad-object))
      (setq doc (vla-get-activedocument acadObj))
      (setq layouts (vla-get-layouts doc))
@@ -1199,11 +1209,12 @@
          ("G-01" "COVER SHEET")
          ("G-02" "GENERAL NOTES")
          ("A-01" "SITE PLAN")
-         ("E-01" "ENLARGED EVCS SITE PLAN")
+         ("E-01" "ENLARGED SITE PLAN")
          ("E-02" "MOUNTING DETAILS")
-         ("E-03" "ELECTRICAL DIAGRAM AND CALCULATION")
-         ("E-03.1" "LOAD SCHEDULE AND CALCULATION")
-         ("SS" "SPEC SHEET")
+         ("E-03" "ELECTRICAL DIAGRAM AND CALCULATIONS")
+         ("E-03.1" "LOAD CALCULATIONS")
+         ("E-03.2" "ELECTRICAL DETAILS")
+         ("SS" "SPEC SHEETS")
           )
             (setq layoutNameStr (car item))
             (setq layoutTitleStr (cadr item))
@@ -1281,7 +1292,7 @@ Inserting OCPD calculation notes on layout: " layoutName))
        (vla-put-stylename mtextObj "Standard")
        (vla-put-height mtextObj 0.125)
        (vla-put-width mtextObj 11.5)
-       (vla-put-attachmentpoint mtextObj 1) ; 1 = acAttachmentPointTopLeft
+       (vla-put-attachmentpoint mtextObj 7) ; 7 = acAttachmentPointBottomLeft — the given pt IS the block's bottom-left corner, not its top-left
      )
   )
   (princ)
@@ -1992,7 +2003,7 @@ block_props.txt successfully written using ActiveX!")
 ;; FUNCTION: InsertLayoutBlocks
 ;; Description: Inserts layout-specific template blocks dynamically.
 ;; ==========================================================================
-(defun InsertLayoutBlocks (layoutName / name y1 y2 y3 y4 h1 h2 h3 y_map h_map y_notes h_notes tbRef scopeTable infoTable labels r label)
+(defun InsertLayoutBlocks (layoutName / name y1 y2 y3 y4 h1 h2 h3 y_map h_map y_notes h_notes tbRef scopeTable infoTable labels r c gt label)
   (setq name (strcase layoutName))
   ;; Universal Sheet Border & Right Title Block Divider Line on ALL Sheets
   (DrawSheetBorderRect layoutName 0.3750 0.3750 35.6250 23.6250)
@@ -2001,7 +2012,7 @@ block_props.txt successfully written using ActiveX!")
 
   (cond
     ((= name "G-01")
-     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: G-01 - COVER SHEET" "PROJECT: -" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: A (4/8/2026)" "MAX. AMBIENT TEMP: -%%dC" "-"))
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: G-01 - COVER SHEET" "PROJECT: EVM-EVCS-2026-30" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "MAX. AMBIENT TEMP: 30.5%%dC" "-"))
      (setq tbRef (InsertBlockAt layoutName "TITLE BLOCK" 5.8750 23.6250 1.0000))
      (if tbRef
        (vl-catch-all-apply 'vla-put-XScaleFactor (list tbRef 0.8264))
@@ -2024,7 +2035,7 @@ block_props.txt successfully written using ActiveX!")
      )
      (setq y1 21.1250)
      (if (not (CustomTableAtCoordinateExists layoutName 25.0625 y1))
-       (InsertCustomTableAt layoutName "{\\fArial|b0;LOCATION INFORMATION}" 25.0625 y1 7.0625 4.5 12 2 (list 2.96875 4.09375) nil nil nil)
+       (InsertCustomTableAt layoutName "{\\fArial|b0;LOCATION INFORMATION}" 25.0625 y1 7.0625 4.5 12 3 (list 2.96875 0.3000 3.79375) nil nil nil)
      )
      (setq h1 (GetTableHeightOrFallback layoutName 25.0625 y1 4.5))
      
@@ -2036,42 +2047,69 @@ block_props.txt successfully written using ActiveX!")
          (vl-catch-all-apply 'vla-SetRowType (list infoTable 1 4))
          
          (vla-SetText infoTable 1 0 "SITE COORDINATES")
-         (vla-SetText infoTable 1 1 "")
+         (vla-SetText infoTable 1 1 ":")
+         (vla-SetText infoTable 1 2 "")
          (vla-SetText infoTable 2 0 "ADDRESS")
-         (vla-SetText infoTable 2 1 "")
+         (vla-SetText infoTable 2 1 ":")
+         (vla-SetText infoTable 2 2 "")
          (vla-SetText infoTable 3 0 "CITY")
-         (vla-SetText infoTable 3 1 "")
+         (vla-SetText infoTable 3 1 ":")
+         (vla-SetText infoTable 3 2 "")
          (vla-SetText infoTable 4 0 "STATE")
-         (vla-SetText infoTable 4 1 "")
+         (vla-SetText infoTable 4 1 ":")
+         (vla-SetText infoTable 4 2 "")
          (vla-SetText infoTable 5 0 "ZIP")
-         (vla-SetText infoTable 5 1 "")
+         (vla-SetText infoTable 5 1 ":")
+         (vla-SetText infoTable 5 2 "")
          (vla-SetText infoTable 6 0 "COUNTY")
-         (vla-SetText infoTable 6 1 "")
+         (vla-SetText infoTable 6 1 ":")
+         (vla-SetText infoTable 6 2 "")
          (vla-SetText infoTable 7 0 "PERMITTING AUTHORITY")
-         (vla-SetText infoTable 7 1 "")
+         (vla-SetText infoTable 7 1 ":")
+         (vla-SetText infoTable 7 2 "")
          (vla-SetText infoTable 8 0 "UTILITY")
-         (vla-SetText infoTable 8 1 "")
+         (vla-SetText infoTable 8 1 ":")
+         (vla-SetText infoTable 8 2 "")
          (vla-SetText infoTable 9 0 "EV CHARGER NAME")
-         (vla-SetText infoTable 9 1 "DUAL-PORT EVSE-240V")
+         (vla-SetText infoTable 9 1 ":")
+         (vla-SetText infoTable 9 2 "DUAL-PORT EVSE-240V")
          (vla-SetText infoTable 10 0 "EV CHARGER MODEL")
-         (vla-SetText infoTable 10 1 "CPF50-L18")
+         (vla-SetText infoTable 10 1 ":")
+         (vla-SetText infoTable 10 2 "CPF50-L18")
          (vla-SetText infoTable 11 0 "MANUFACTURER")
-         (vla-SetText infoTable 11 1 "CHARGEPOINT")
+         (vla-SetText infoTable 11 1 ":")
+         (vla-SetText infoTable 11 2 "CHARGEPOINT")
          
-         ;; Format cells and gridlines
+         ;; Format cells and hide ALL gridlines on every cell first (every AcGridLineType:
+         ;; 0=top,1=horizontal-inserted,2=bottom,3=left,4=vertical-inserted,5=right) — brute-force
+         ;; over selectively hiding just the "inserted" types, since only hiding specific types
+         ;; left the inside gridlines still visible. Then restore visibility on ONLY the table's
+         ;; true outer perimeter (row 1 top, row 11 bottom, col 0 left, col 2 right), so every
+         ;; internal divider between rows/columns stays hidden while the outer border remains.
          (setq r 1)
          (while (<= r 11)
            (vl-catch-all-apply 'vla-SetCellAlignment (list infoTable r 0 4))
-           (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r 0 8 :vlax-false))
-           (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r 1 4 :vlax-false))
-           (if (< r 11)
-             (progn
-               (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r 0 2 :vlax-false))
-               (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r 1 2 :vlax-false))
-               (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable (1+ r) 0 1 :vlax-false))
-               (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable (1+ r) 1 1 :vlax-false))
+           (setq c 0)
+           (while (<= c 2)
+             (setq gt 0)
+             (while (<= gt 5)
+               (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r c gt :vlax-false))
+               (setq gt (1+ gt))
              )
+             (setq c (1+ c))
            )
+           (setq r (1+ r))
+         )
+         (setq c 0)
+         (while (<= c 2)
+           (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable 1 c 0 :vlax-true))
+           (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable 11 c 2 :vlax-true))
+           (setq c (1+ c))
+         )
+         (setq r 1)
+         (while (<= r 11)
+           (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r 0 3 :vlax-true))
+           (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r 2 5 :vlax-true))
            (setq r (1+ r))
          )
          (vl-catch-all-apply 'vla-RecomputeTable (list infoTable))
@@ -2119,59 +2157,74 @@ block_props.txt successfully written using ActiveX!")
      (InsertMLeaderAt layoutName 28.5625 3.3125 29.2000 3.9000 "PROPOSED EVCS LOCATION")
     )
     ((= name "G-02")
-     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: G-02 - GENERAL NOTES" "PROJECT: -" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: A (4/8/2026)" "MAX. AMBIENT TEMP: -%%dC" "-"))
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: G-02 - GENERAL NOTES" "PROJECT: EVM-EVCS-2026-30" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "MAX. AMBIENT TEMP: 30.5%%dC" "-"))
      (EraseElementAtCoordinate layoutName 21.6250 23.0000)
     )
     ((= name "A-01")
-     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: A-01 - SITE PLAN" "PROJECT: -" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: A (4/8/2026)" "MAX. AMBIENT TEMP: -%%dC" "-"))
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: A-01 - SITE PLAN" "PROJECT: EVM-EVCS-2026-30" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "MAX. AMBIENT TEMP: 30.5%%dC" "-"))
     )
     ((= name "E-01")
-     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: E-01 - ENLARGED EVCS SITE PLAN" "PROJECT: -" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: A (4/8/2026)" "MAX. AMBIENT TEMP: -%%dC" "-"))
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: E-01 - ENLARGED SITE PLAN" "PROJECT: EVM-EVCS-2026-30" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "MAX. AMBIENT TEMP: 30.5%%dC" "-"))
     )
     ((= name "E-02")
-     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: E-02 - MOUNTING DETAILS" "PROJECT: -" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: A (4/8/2026)" "MAX. AMBIENT TEMP: -%%dC" "-"))
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: E-02 - MOUNTING DETAILS" "PROJECT: EVM-EVCS-2026-30" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "MAX. AMBIENT TEMP: 30.5%%dC" "-"))
     )
     ((= name "E-03")
-     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: E-03 - ELECTRICAL DIAGRAM AND CALCULATION" "PROJECT: -" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: A (4/8/2026)" "MAX. AMBIENT TEMP: -%%dC" "-"))
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: E-03 - ELECTRICAL DIAGRAM AND CALCULATIONS" "PROJECT: EVM-EVCS-2026-30" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "MAX. AMBIENT TEMP: 30.5%%dC" "-"))
      (AddTextToLayout layoutName "{\\fVerdana|b1|i0|c0|p34;ELECTRICAL DIAGRAM AND CALCULATIONS}" 0.6250 23.1875 0.25 9.5)
-     (InsertNotesMTextAt layoutName "NOTES:" (list "SCOPE OF WORK SHALL COMPLY WITH THE 2025 CEC ART. 625 – ELECTRIC VEHICLE POWER TRANSFER SYSTEM." "ALL EQUIPMENT AND TERMINALS MUST BE MINIMUM 75°C RATED." "THE INSTALLATION OF TWO 600-AMPERE EV DISTRIBUTION PANEL BREAKERS MEETS THE COMPLIANCE REQUIREMENTS SPECIFIED IN CEC SECTION 625.43." "LOAD MANAGEMENT (SOFTWARE BASED) FOR EV CHARGER WILL LIMIT TOTAL CURRENT ON EACH PHASE TO NOT EXCEED 960A CONTINUOUS (1200A PANEL/OCPD RATING) ON THE EVCS DISTRIBUTION PANEL.") 0.6250 22.5000 9.5)
-     (InsertWireCalculation layoutName (list 0.6250 7.5000 0.0) (strcat "ELECTRICAL CALCULATIONS:" "\n"
+     (InsertNotesMTextAt layoutName "NOTE:" (list "NOTES") 0.6250 22.5000 9.5)
+     (InsertWireCalculation layoutName (list 0.6250 7.5000 0.0) (strcat "{\\fVerdana|b1|i0|c0|p34;\\LELECTRICAL CALCULATIONS:\\l}" "\n"
       "" "\n"
-      "WIRE SIZING (TAG 1) (Al):" "\n"
-      "NO OF PARALLEL FEEDER: 4" "\n"
-      "MAX AC OUTPUT CURRENT = MAX AC INPUT CURRENT/PARALLEL FEEDER = 1200A/4 = 300A" "\n"
+      "{\\fVerdana|b1|i0|c0|p34;\\LWIRE SIZING (TAG 1) (Cu):\\l}" "\n"
+      "{\\fVerdana|b1|i0|c0|p34;\\LNO OF PARALLEL FEEDERS: 5\\l}" "\n"
+      "MAX AC OUTPUT CURRENT = MAX AC INPUT CURRENT/PARALLEL FEEDERS = 1600A/5 = 320A" "\n"
       "ADJUSTED CONDUCTOR AMPACITY = (HIGH TEMP) [PER TABLE 310.15(B)(1)(1)] X (CONDUIT FILL)" "\n"
-      "[PER TABLE 310.15(C)(1)] X (CONDUCTOR AMPACITY) [PER TABLE 310.16] = 0.91 X 1 X 350A = 318.5A" "\n"
-      "TERMINAL RATING, [PER CEC 110.14(C)] - 500 KCMIL, 75°C RATED = 310A" "\n"
-      "310A > 300A, SO THE TERMINAL RATING GOVERNS THE CONDUCTOR SIZING" "\n"
-      "ALSO, 318.5A > 300A, AND 500 KCMIL IS SUFFICIENT" "\n"
+      "[PER TABLE 310.15(C)(1)] X (CONDUCTOR AMPACITY) [PER TABLE 310.16] = 0.96 X 0.80 X 430A = 330.24A" "\n"
+      "TERMINAL RATING, [PER CEC 110.14(C)] - {\\fVerdana|b1|i0|c0|p34;500 KCMIL}, 75%%dC RATED = 380A" "\n"
+      "330.24A > 320A, SO THE ADJUSTED CONDUCTOR AMPACITY GOVERNS THE CONDUCTOR SIZING" "\n"
+      "ALSO, 380A > 320A, AND {\\fVerdana|b1|i0|c0|p34;500 KCMIL} IS SUFFICIENT" "\n"
       "" "\n"
-      "WIRE SIZING (TAG 2) (Cu):" "\n"
-      "NO OF PARALLEL FEEDERS: 2" "\n"
-      "MAX AC OUTPUT CURRENT = MAX AC INPUT CURRENT/PARALLEL FEEDERS = 599.92A/2 = 299.96A" "\n"
+      "{\\fVerdana|b1|i0|c0|p34;\\LWIRE SIZING (TAG 2) (Cu):\\l}" "\n"
+      "{\\fVerdana|b1|i0|c0|p34;\\LNO OF PARALLEL FEEDERS: 2\\l}" "\n"
+      "MAX AC OUTPUT CURRENT = MAX AC INPUT CURRENT/PARALLEL FEEDERS = 500A/2 = 250A" "\n"
       "ADJUSTED CONDUCTOR AMPACITY = (HIGH TEMP) [PER TABLE 310.15(B)(1)(1)] X (CONDUIT FILL)" "\n"
-      "[PER TABLE 310.15(C)(1)] X (CONDUCTOR AMPACITY) [PER TABLE 310.16] = 0.91 X 1 X 350A = 318.5A" "\n"
-      "TERMINAL RATING, [PER CEC 110.14(C)] - 350 KCMIL, 75°C RATED = 310A" "\n"
-      "310A > 299.96A, SO THE TERMINAL RATING GOVERNS THE CONDUCTOR SIZING" "\n"
-      "ALSO, 318.5A > 299.96A, AND 350 KCMIL IS SUFFICIENT"))
+      "[PER TABLE 310.15(C)(1)] X (CONDUCTOR AMPACITY) [PER TABLE 310.16] = 0.96 X 0.80 X 350A = 268.8A" "\n"
+      "TERMINAL RATING, [PER CEC 110.14(C)] - {\\fVerdana|b1|i0|c0|p34;350 KCMIL}, 75%%dC RATED = 310A" "\n"
+      "268.8A > 250A, SO THE ADJUSTED CONDUCTOR AMPACITY GOVERNS THE CONDUCTOR SIZING" "\n"
+      "ALSO, 310A > 250A, AND {\\fVerdana|b1|i0|c0|p34;350 KCMIL} IS SUFFICIENT"))
      (if (not (CustomTableAtCoordinateExists layoutName 10.6250 7.0000))
-       (InsertCustomTableAt layoutName "{\\fArial|b0;CONDUIT SCHEDULE (TABLE)}" 10.6250 7.0000 16.5626 2.2500 5 6 (list 2.2183 2.6620 2.6620 3.2535 3.2535 2.5133) (list "TAG ID" "PARALLEL RUNS" "CONDUIT SIZE" "CONDUCTOR" "NEUTRAL" "GROUND") nil nil)
+       (InsertCustomTableAt layoutName "{\\fArial|b0;CONDUIT SCHEDULE (TABLE)}" 10.6250 7.0000 16.5626 1.9000 4 6 (list 2.2183 2.6620 2.6620 3.2535 3.2535 2.5133) (list "TAG ID" "PARALLEL RUNS" "CONDUIT SIZE" "CONDUCTOR" "NEUTRAL" "GROUND") (list (list "1" "5" "3\" PVC" "(3) 500 KCMIL THHN/THWN-2 (Cu)" "(1) 500 KCMIL THHN/THWN-2 (Cu)" "NONE") (list "2" "2" "3\" PVC" "(3) 350 KCMIL THHN/THWN-2 (Cu)" "(1) 350 KCMIL THHN/THWN-2 (Cu)" "(1) 2 AWG THHN/THWN-2 (Cu)")) nil)
+     )
+     (InsertOcpdCalculation layoutName (list 0.6250 8.2500 0.0) (strcat "{\\fVerdana|b1|i0|c0|p34;\\LOCPD FOR EV CHARGER:\\l}" "\n"
+      "=(CHARGER RATED CURRENT (A)) X 1.25 [PER 625.41]" "\n"
+      "=(400) X 1.25 = 500.00A = 500A OCPD"))
+     (if (not (CustomTableAtCoordinateExists layoutName 14.5000 19.5000))
+       (InsertCustomTableAt layoutName "{\\fArial|b0;VOLTAGE DROP CALCULATIONS SCHEDULE (TABLE)}" 14.5000 19.5000 29.6875 1.9000 4 13 (list 3.7000 3.7000 1.3000 2.4000 1.6000 1.6000 1.9000 1.8000 2.5000 1.3000 2.6000 2.6000 2.6875) (list "SOURCE" "TERMINATION" "TAG" "CONDUIT TYPE" "CURRENT" "VOLTAGE" "LENGTH (FT)" "# SETS PARALLEL" "CONDUCTOR" "MATERIAL" "R @75°C (Ω/FT)" "R @2%DB (Ω/FT)" "%V.DROP") (list (list "TRANSFORMER" "EV DISTRIBUTION PANEL " "1" "PVC" "1203 A" "480V" "15 FT" "6" "300 KCMIL" "CU" "0.000049" "0.000043" "0.05%") (list "EV DISTRIBUTION PANEL " "EV CHARGER 01-04" "2" "PVC" "400 A" "480V" "-" "2" "350 KCMIL" "CU" "-" "-" "-")) nil)
      )
      (DrawLineOnLayoutIfMissing layoutName 0.3750 7.9375 32.0625 7.9375)
      (DrawLineOnLayoutIfMissing layoutName 10.0000 7.9375 10.0000 0.3125)
     )
     ((= name "E-03.1")
-     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: E-03.1 - LOAD SCHEDULE AND CALCULATION" "PROJECT: -" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: A (4/8/2026)" "MAX. AMBIENT TEMP: -%%dC" "-"))
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: E-03.1 - LOAD CALCULATIONS" "PROJECT: EVM-EVCS-2026-30" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "MAX. AMBIENT TEMP: 30.5%%dC" "-"))
      (AddTextToLayout layoutName "{\\fVerdana|b1|i0|c0|p34;LOAD CALCULATIONS}" 1.3750 22.8750 0.25 9.5)
      (if (not (CustomTableAtCoordinateExists layoutName 1.3750 21.5000))
-       (InsertCustomTableAt layoutName "{\\fArial|b0;LOAD CALCULATIONS SCHEDULE (TABLE)}" 1.3750 21.5000 10.4000 2.2500 5 6 (list 1.8000 1.8000 1.6000 1.8000 1.8000 1.6000) (list "LOAD TAG / DESC" "CONNECTED (kVA)" "DEMAND FACTOR" "DEMAND LOAD (kVA)" "VOLTAGE / PHASE" "OCPD RATING") nil nil)
+       (InsertLoadScheduleTable layoutName 1.3750 21.5000 29.6875 3.1375 10 13 "(N) 1600A EV DISTRIBUTION PANEL  - 480Y/277V - 3PH - 4W" (list "CIRCUIT" "NAME" "OCPD RATING" "POLES" "CONNECTED LOAD" "A" "B" "C" "CONNECTED LOAD" "POLES" "OCPD RATING" "NAME" "CIRCUIT") (list (list "1" "EV-CHARGER 01" "500A" "3" "110,848" "277,120" "" "" "166,272" "2" "500A" "EV-CHARGER 02" "2") (list "3" "EV-CHARGER 01" "500A" "3" "110,848" "" "277,120" "" "166,272" "2" "500A" "EV-CHARGER 02" "4") (list "5" "EV-CHARGER 01" "500A" "3" "110,848" "" "" "277,120" "166,272" "2" "500A" "EV-CHARGER 03" "6") (list "7" "EV-CHARGER 04" "500A" "2" "166,272" "332,544" "" "" "166,272" "2" "500A" "EV-CHARGER 03" "8") (list "9" "EV-CHARGER 04" "500A" "2" "166,272" "" "166,272" "" "-" "-" "-" "-" "-")) (list (list "CONNECTED LOAD (VA)" "" "" "" "" "609,664" "443,392" "277,120" "TOTAL DEMAND (VA): 1,662,720" "" "" "" "") (list "DEMAND LOAD (VA)" "" "" "" "" "762,080" "554,240" "346,400" "TOTAL DEMAND (A): 2000.00" "" "" "" "") (list "LINE CURRENT (A)" "" "" "" "" "2751.19" "2000.87" "1250.54" "MAX LINE CURRENT (A): 2751.19" "" "" "" "")) (list (list 2 4 1 1) (list 2 4 2 2) (list 2 4 3 3) (list 2 3 11 11) (list 2 3 10 10) (list 2 3 9 9) (list 4 5 11 11) (list 4 5 10 10) (list 4 5 9 9) (list 5 6 1 1) (list 5 6 2 2) (list 5 6 3 3) (list 7 7 0 4) (list 7 7 8 12) (list 8 8 0 4) (list 8 8 8 12) (list 9 9 0 4) (list 9 9 8 12)))
      )
-     (if (not (CustomTableAtCoordinateExists layoutName 1.3750 21.5000))
-       (InsertCustomTableAt layoutName "{\\fArial|b0;LOAD CALCULATIONS SCHEDULE 2 (TABLE)}" 1.3750 21.5000 10.4000 2.2500 5 6 (list 1.8000 1.8000 1.6000 1.8000 1.8000 1.6000) (list "LOAD TAG / DESC" "CONNECTED (kVA)" "DEMAND FACTOR" "DEMAND LOAD (kVA)" "VOLTAGE / PHASE" "OCPD RATING") nil nil)
+     (DrawTrackedHorizontalLine layoutName 0.3750 17.3625 32.1250)
+    )
+    ((= name "E-03.2")
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: E-03.2 - ELECTRICAL DETAILS" "PROJECT: EVM-EVCS-2026-30" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "MAX. AMBIENT TEMP: 30.5%%dC" "-"))
+     (AddTextToLayout layoutName "{\\fVerdana|b1|i0|c0|p34;LOAD CALCULATIONS}" 1.3750 22.8750 0.25 9.5)
+     (AddTextToLayout layoutName "{\\fVerdana|b1|i0|c0|p34;VOLTAGE DROP CALCULATIONS}" 1.3750 13.0625 0.25 9.5)
+     (if (not (CustomTableAtCoordinateExists layoutName 0.6250 19.5000))
+       (InsertCustomTableAt layoutName "{\\fArial|b0;LOAD CALCULATIONS SCHEDULE (TABLE)}" 0.6250 19.5000 10.4000 2.2500 5 6 (list 1.8000 1.8000 1.6000 1.8000 1.8000 1.6000) (list "LOAD TAG / DESC" "CONNECTED (kVA)" "DEMAND FACTOR" "DEMAND LOAD (kVA)" "VOLTAGE / PHASE" "OCPD RATING") nil nil)
+     )
+     (if (not (CustomTableAtCoordinateExists layoutName 14.5000 19.5000))
+       (InsertCustomTableAt layoutName "{\\fArial|b0;VOLTAGE DROP CALCULATIONS SCHEDULE (TABLE)}" 14.5000 19.5000 29.6875 2.2500 5 13 (list 3.7000 3.7000 1.3000 2.4000 1.6000 1.6000 1.9000 1.8000 2.5000 1.3000 2.6000 2.6000 2.6875) (list "SOURCE" "TERMINATION" "TAG" "CONDUIT TYPE" "CURRENT" "VOLTAGE" "LENGTH (FT)" "# SETS PARALLEL" "CONDUCTOR" "MATERIAL" "R @75°C (Ω/FT)" "R @2%DB (Ω/FT)" "%V.DROP") nil nil)
      )
     )
     ((or (= name "SS") (= name "SS-01") (= name "SS"))
-     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: SS - SPEC SHEET" "PROJECT: -" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: A (4/8/2026)" "MAX. AMBIENT TEMP: -%%dC" "-"))
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: SS - SPEC SHEETS" "PROJECT: EVM-EVCS-2026-30" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "MAX. AMBIENT TEMP: 30.5%%dC" "-"))
     )
   )
   (princ)
@@ -2188,9 +2241,14 @@ block_props.txt successfully written using ActiveX!")
   (EnsureLayerExists "E-SLD-WIRES" 4)
   (PurgeLayerEntities "E-SLD-SYMBOLS")
   (PurgeLayerEntities "E-SLD-WIRES")
-  (LogMsg "\n[SLD-EQ] Placing 1 equipment node(s), touching directly — no wires...")
-  (InsertEquipmentSldNode "sld-1785834881939" "panel" "EVCS_PANEL" "" "C:\\Users\\IL010599\\OneDrive - Illumine Industries Private Limited\\00\\PROJECTS\\BLOCKS\\BLOCKS.dwg" 8.0000 "" 0 1 "" "PANEL" nil 0.0000 0.0000 nil 0.0000 0.0000 nil)
-  (CreateEquipmentSldViewport "E-03" 12.0000 -20.0000 60.0000 0.6250 9.0000 31.0000 11.5000)
+  (LogMsg "\n[SLD-EQ] Placing 6 equipment node(s), touching directly — no wires...")
+  (InsertEquipmentSldNode "sld-1786383906223" "transformer" "TRANSFORMERS" "" "C:\\Users\\IL010599\\OneDrive - Illumine Industries Private Limited\\00\\PROJECTS\\BLOCKS\\BLOCKS.dwg" 32.0000 "" 0 1 "3Ø 480Y/277V SECONDARY" "TRANSFORMER" nil 0.0000 0.0000 T -105.8125 -188.7970 nil)
+  (InsertEquipmentSldNode "sld-1786383908464" "panel" "EVCS_PANEL" "" "C:\\Users\\IL010599\\OneDrive - Illumine Industries Private Limited\\00\\PROJECTS\\BLOCKS\\BLOCKS.dwg" 0.0000 "sld-1786383906223" 0 1 "EVCS 3Ø 480Y/277V PANEL" "EV DISTRIBUTION PANEL " nil 0.0000 0.0000 nil 0.0000 0.0000 nil)
+  (InsertEquipmentSldNode "sld-1786383911705" "evCharger" "" "" "C:\\Users\\IL010599\\OneDrive - Illumine Industries Private Limited\\00\\PROJECTS\\BLOCKS\\BLOCKS.dwg" -24.0000 "sld-1786383908464" 0 1 "" "EV Charger 01" nil 0.0000 0.0000 nil 0.0000 0.0000 nil)
+  (InsertEquipmentSldNode "sld-1786384394441" "evCharger" "" "" "C:\\Users\\IL010599\\OneDrive - Illumine Industries Private Limited\\00\\PROJECTS\\BLOCKS\\BLOCKS.dwg" -8.0000 "sld-1786383908464" 0 1 "" "EV Charger 02" nil 0.0000 0.0000 nil 0.0000 0.0000 nil)
+  (InsertEquipmentSldNode "sld-1786384394961" "evCharger" "" "" "C:\\Users\\IL010599\\OneDrive - Illumine Industries Private Limited\\00\\PROJECTS\\BLOCKS\\BLOCKS.dwg" 8.0000 "sld-1786383908464" 0 1 "" "EV Charger 03" nil 0.0000 0.0000 nil 0.0000 0.0000 nil)
+  (InsertEquipmentSldNode "sld-1786384395643" "evCharger" "" "" "C:\\Users\\IL010599\\OneDrive - Illumine Industries Private Limited\\00\\PROJECTS\\BLOCKS\\BLOCKS.dwg" 24.0000 "sld-1786383908464" 0 1 "" "EV Charger 04" nil 0.0000 0.0000 nil 0.0000 0.0000 nil)
+  (CreateEquipmentSldViewport "E-03" 32.0000 -20.0000 60.0000 0.6250 9.0000 31.0000 11.5000)
   (princ)
 )
 
@@ -2385,7 +2443,7 @@ block_props.txt successfully written using ActiveX!")
   (ConfigureDrawingUnits)
   
   ;; Set standard and custom Drawing Properties (DWGPROPS)
-  (SetStandardDwgProp "Title" "")
+  (SetStandardDwgProp "Title" "EVM-EVCS-2026-30")
   (SetStandardDwgProp "Subject" "EVCS DESIGN & SIZING")
   (SetStandardDwgProp "Author" "CAD AUTOMATION ENGINE")
   (SetStandardDwgProp "Comments" ", ,  ")
@@ -2394,7 +2452,7 @@ block_props.txt successfully written using ActiveX!")
   ;; the drawing via an AutoCAD FIELD (%<\AcVar CustomDocumentProperty.<PropName>>%), the same
   ;; pattern already used for MaxAmbientTemp in the Right Side Title Block + Wire Calculations,
   ;; without duplicating a value as independent literal text in more than one place.
-  (SetCustomDwgProp "ProjectName" "")
+  (SetCustomDwgProp "ProjectName" "EVM-EVCS-2026-30")
   (SetCustomDwgProp "Address" "")
   (SetCustomDwgProp "City" "")
   (SetCustomDwgProp "State" "")
@@ -2416,7 +2474,7 @@ block_props.txt successfully written using ActiveX!")
   (SetCustomDwgProp "MeterVoltage" "")
   (SetCustomDwgProp "CodeStandard" "")
   (SetCustomDwgProp "NECYear" "")
-  (SetCustomDwgProp "MaxAmbientTemp" "")
+  (SetCustomDwgProp "MaxAmbientTemp" "30.5")
   (SetCustomDwgProp "MinAmbientTemp" "")
   (SetCustomDwgProp "CECYear" "")
   (SetCustomDwgProp "CBCYear" "")
@@ -2431,7 +2489,7 @@ block_props.txt successfully written using ActiveX!")
   (SetCustomDwgProp "BollardQty" "")
   (SetCustomDwgProp "SignageQty" "")
   (SetCustomDwgProp "NumAccessibleEVCS" "")
-  (SetCustomDwgProp "ASCE" "ASCE/SEI 7-16")
+  (SetCustomDwgProp "ASCE" "")
   (SetCustomDwgProp "WindSpeed" "")
   (SetCustomDwgProp "SnowLoad" "")
   (SetCustomDwgProp "WindExposureCat" "")
@@ -2451,6 +2509,7 @@ block_props.txt successfully written using ActiveX!")
     "E-02"
     "E-03"
     "E-03.1"
+    "E-03.2"
     "SS"
   ))
   
@@ -2484,7 +2543,7 @@ block_props.txt successfully written using ActiveX!")
 
   ;; (if (LayoutExists "E-01")
   ;;   (progn
-  ;;     (AddTextToLayout "E-01" "ENLARGED EVCS SITE PLAN" 18.0 12.0 1.5)
+  ;;     (AddTextToLayout "E-01" "ENLARGED SITE PLAN" 18.0 12.0 1.5)
   ;;     (AddTextToLayout "E-01" "Scale: N.T.S." 18.0 10.0 0.8)
   ;;   )
   ;; )
@@ -2492,33 +2551,42 @@ block_props.txt successfully written using ActiveX!")
   ;; (if (LayoutExists "E-02")
   ;;   (progn
   ;;     (AddTextToLayout "E-02" "MOUNTING DETAILS" 18.0 12.0 1.5)
-  ;;     (AddTextToLayout "E-02" "Scale: N.T.S." 18.0 10.0 0.8)
+  ;;     (AddTextToLayout "E-02" "Scale: 1/2\" = 1'-0\"" 18.0 10.0 0.8)
   ;;   )
   ;; )
 
   ;; (if (LayoutExists "E-03")
   ;;   (progn
-  ;;     (AddTextToLayout "E-03" "ELECTRICAL DIAGRAM AND CALCULATION" 18.0 12.0 1.5)
+  ;;     (AddTextToLayout "E-03" "ELECTRICAL DIAGRAM AND CALCULATIONS" 18.0 12.0 1.5)
   ;;     (AddTextToLayout "E-03" "Scale: N.T.S." 18.0 10.0 0.8)
   ;;   )
   ;; )
 
   ;; (if (LayoutExists "E-03.1")
   ;;   (progn
-  ;;     (AddTextToLayout "E-03.1" "LOAD SCHEDULE AND CALCULATION" 18.0 12.0 1.5)
+  ;;     (AddTextToLayout "E-03.1" "LOAD CALCULATIONS" 18.0 12.0 1.5)
   ;;     (AddTextToLayout "E-03.1" "Scale: N.T.S." 18.0 10.0 0.8)
+  ;;   )
+  ;; )
+
+  ;; (if (LayoutExists "E-03.2")
+  ;;   (progn
+  ;;     (AddTextToLayout "E-03.2" "ELECTRICAL DETAILS" 18.0 12.0 1.5)
+  ;;     (AddTextToLayout "E-03.2" "Scale: N.T.S." 18.0 10.0 0.8)
   ;;   )
   ;; )
 
   ;; (if (LayoutExists "SS")
   ;;   (progn
-  ;;     (AddTextToLayout "SS" "SPEC SHEET" 18.0 12.0 1.5)
+  ;;     (AddTextToLayout "SS" "SPEC SHEETS" 18.0 12.0 1.5)
   ;;     (AddTextToLayout "SS" "Scale: 1/4\" = 1'-0\"" 18.0 10.0 0.8)
   ;;   )
   ;; )
 
   ;; 4a. Title Block project information (G-01)
-  
+  (if (LayoutExists "G-01")
+  (AddTextToLayout "G-01" "EVM-EVCS-2026-30 ELECTRIC VEHICLE CHARGING STATION , , , " 0.0 0.0 0.9)
+)
 
   ;; 3b. Insert the Equipment Details SLD (manual graph, E-03) once into model space + viewport
   (InsertEquipmentSldDiagram)
@@ -2536,35 +2604,37 @@ block_props.txt successfully written using ActiveX!")
 
   (princ "\n==================================================")
   (princ "\nAutomation complete.")
-  (princ "\nType 'LAYOUTSSETUP' or 'MAIN' at any time to rerun.")
+  (princ "\nType 'EVM_EVCS_2026_30_SETUP' or 'EVM_EVCS_2026_30_MAIN' at any time to rerun.")
   (princ "\n==================================================")
-  
+
   ;; Restore standard error handler
   (setq *error* oldError)
   (princ)
 )
 
 ;; ==========================================================================
-;; COMMAND REGISTER: C:LAYOUTSSETUP & C:MAIN
-;; Description: Registers command keywords within the BricsCAD session.
+;; COMMAND REGISTER: C:EVM_EVCS_2026_30_SETUP & C:EVM_EVCS_2026_30_MAIN
+;; Description: Registers this project's own command keywords within the BricsCAD session — named
+;; from the project name (see projectCommandSlug in lispGenerator.ts) so this file's commands never
+;; collide with another project's .lsp loaded into the same session.
 ;; ==========================================================================
-(defun c:LayoutsSetup ()
+(defun c:EVM_EVCS_2026_30_SETUP ()
   (Main)
   (princ)
 )
 
-(defun c:Main ()
+(defun c:EVM_EVCS_2026_30_MAIN ()
   (Main)
   (princ)
 )
 
-(defun c:RL ()
-  (load "C:/Users/IL010599/OneDrive - Illumine Industries Private Limited/00/PROJECTS/AutoLISP/bricscad-autolisp-workspace-main-3/bricscad-autolisp-workspace-main/generate_sheets.lsp")
+(defun c:EVM_EVCS_2026_30_RL ()
+  (load "C:/Users/janan/OneDrive/Desktop/00/08-08-2026/bricscad-autolisp-workspace-main 8/bricscad-autolisp-workspace-main/generate_sheets.lsp")
   (princ "\n[SUCCESS] LISP code reloaded from disk.")
   (princ)
 )
 
 ;; Print load confirmation to command line
-(princ "\n[SUCCESS] layout-manager.lsp loaded successfully.")
-(princ "\nType 'LAYOUTSSETUP' or 'MAIN' to execute drawing automation.")
+(princ "\n[SUCCESS] EVM_EVCS_2026_30 project LISP loaded successfully.")
+(princ "\nType 'EVM_EVCS_2026_30_SETUP' or 'EVM_EVCS_2026_30_MAIN' to execute drawing automation.")
 (princ)

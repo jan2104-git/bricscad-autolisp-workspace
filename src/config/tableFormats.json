@@ -35,8 +35,8 @@
     ],
     "colWidths": [
       2.2183,
-      2.6620,
-      2.6620,
+      2.662,
+      2.662,
       3.2535,
       3.2535,
       2.5133
@@ -44,18 +44,24 @@
   },
   "voltageDropSchedule": {
     "columns": [
-      "CIRCUIT TAG",
       "SOURCE",
       "TERMINATION",
+      "TAG",
       "CONDUIT TYPE",
-      "CIRCUIT LENGTH",
-      "PARALLEL SETS",
-      "LOAD CURRENT",
-      "CONDUCTOR SIZE & MAT",
-      "VOLTAGE DROP (V)",
-      "VOLTAGE DROP (%)"
+      "CURRENT",
+      "VOLTAGE",
+      "LENGTH (FT)",
+      "# SETS PARALLEL",
+      "CONDUCTOR",
+      "MATERIAL",
+      "R @75°C (Ω/FT)",
+      "R @2%DB (Ω/FT)",
+      "%V.DROP"
     ],
     "align": [
+      "center",
+      "center",
+      "center",
       "center",
       "center",
       "center",
@@ -77,6 +83,9 @@
       false,
       false,
       false,
+      false,
+      false,
+      false,
       false
     ],
     "underline": [
@@ -89,19 +98,25 @@
       false,
       false,
       false,
+      false,
+      false,
+      false,
       false
     ],
     "colWidths": [
-      2.6473,
-      3.4035,
-      3.4035,
-      2.6473,
-      2.6473,
-      2.4581,
-      2.6473,
-      3.7818,
-      3.0253,
-      3.0253
+      3.7,
+      3.7,
+      1.3,
+      2.4,
+      1.6,
+      1.6,
+      1.9,
+      1.5309,
+      2.7691,
+      1.3,
+      2.6,
+      2.6,
+      2.6875
     ]
   }
 }

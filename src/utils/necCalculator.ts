@@ -196,6 +196,23 @@ export function calculateConductorSizingSingle(inputs: CalculationInputs, tagIdO
     }
   }
 
+  // Manual conductor size override — e.g. upsizing beyond what ampacity alone requires to meet
+  // a voltage drop limit. Recomputes w/v/u/wCheck/uCheck from the OVERRIDDEN size's own table
+  // row (not just swapping the printed string) so "TERMINAL RATING" and the SUFFICIENT/NOT
+  // SUFFICIENT check in the output text stay consistent with the size actually chosen.
+  if (inputs.conductorSizeOverride) {
+    const overrideRow = table.find(r => r.size === inputs.conductorSizeOverride);
+    if (overrideRow) {
+      matchedRow = overrideRow;
+      z = overrideRow.size;
+      w = overrideRow.amp75;
+      v = overrideRow.amp90;
+      u = Math.round((x * y * v) * 100) / 100;
+      wCheck = w >= currentToSize;
+      uCheck = u >= currentToSize;
+    }
+  }
+
   let governing = '';
   if (u < w) {
     governing = 'ADJUSTED CONDUCTOR AMPACITY GOVERNS THE CONDUCTOR SIZING';
@@ -314,11 +331,11 @@ ${check2MText}`;
   };
 }
 
-const PARALLEL_SIZE_CAP = '500 KCMIL';
+const PARALLEL_SIZE_CAP = '600 KCMIL';
 const MAX_AUTO_PARALLEL_FEEDERS = 10;
 
 /**
- * Auto-increases parallel feeders (P) when a single run would size above 500 kcmil —
+ * Auto-increases parallel feeders (P) when a single run would size above 600 kcmil —
  * splitting the load across more runs brings each run's current, and so its
  * conductor size, back down. Returns the final P actually used and whether it was raised.
  */
@@ -335,7 +352,13 @@ function resolveAutoParallelFeeders(inputs: CalculationInputs, startingP: number
     const testInputs: CalculationInputs = { ...inputs, parallelFeeders: P, parallelRuns: P };
     const testSingle = calculateConductorSizingSingle(testInputs, inputs.tagId);
     const zIndex = order.indexOf(testSingle.z);
-    if (zIndex === -1 || zIndex <= capIndex) break;
+    if (zIndex === -1) break;
+    // Keep splitting across more parallel runs until BOTH the conductor size sits at or under
+    // the 600 KCMIL practical cap AND the adjusted ampacity actually clears the per-conductor
+    // current. Checking size alone (the old behavior) could stop at 600 KCMIL while heavy
+    // combined temp/fill derating still left every size up to the table max (1000 KCMIL) short
+    // of the per-conductor current — printing NOT SUFFICIENT instead of resolving it.
+    if (zIndex <= capIndex && testSingle.result === 'SUFFICIENT') break;
     P += 1;
     wasIncreased = true;
   }
@@ -353,7 +376,10 @@ export function calculateConductorSizing(inputs: CalculationInputs): Calculation
     ? inputs.parallelFeeders
     : (inputs.parallelRuns !== undefined ? inputs.parallelRuns : 1);
 
-  const { P } = resolveAutoParallelFeeders(inputs, requestedP);
+  // A manually-picked feeder count (Wire Sizer's Edit toggle) is used exactly as entered — e.g.
+  // to intentionally run a single 600 KCMIL conductor rather than split it — instead of being
+  // auto-raised further to stay under the parallel-split threshold.
+  const P = inputs.parallelFeedersManual ? requestedP : resolveAutoParallelFeeders(inputs, requestedP).P;
   const effectiveInputs: CalculationInputs = { ...inputs, parallelFeeders: P, parallelRuns: P };
 
   return calculateConductorSizingSingle(effectiveInputs, inputs.tagId);
@@ -436,22 +462,36 @@ export function buildConduitScheduleRow(calc: SavedCalculation): ConduitSchedule
   // exact same saved calculation, so this can never drift from what Wire Sizing shows; it just
   // wasn't being printed here before.
   const materialAbbr = (inputs.material || 'Copper') === 'Copper' ? 'Cu' : 'Al';
-  const conductor = `(${inputs.numConductors}) ${conductorSize} ${materialAbbr} ${insulationType}`;
-
   const neutralSize = inputs.neutralOption === 'Same as conductor'
     ? conductorSize
     : (inputs.neutralSizeCustom || conductorSize);
   const hasNeutral = inputs.neutralOption !== 'NONE';
-  const neutral = hasNeutral ? `(1) ${neutralSize} ${materialAbbr} ${insulationType}` : 'NONE';
+  const neutral = hasNeutral ? `(1) ${neutralSize} ${insulationType} (${materialAbbr})` : 'NONE';
 
-  const hasGround = !!outputs.groundSize && outputs.groundSize !== 'NONE';
-  const ground = hasGround ? `(1) ${outputs.groundSize} ${materialAbbr} ${insulationType}` : 'NONE';
+  // inputs.numConductors is the total current-carrying count (hots + neutral, when this tag has
+  // one — see WireSizer.tsx's derivedNumConductors) used for ampacity derating and conduit fill.
+  // The CONDUCTOR column here is phase/hot conductors only — the neutral already gets its own
+  // column above — so it needs to be backed out here or a tag with a neutral double-counts it
+  // (e.g. "(4) 3 AWG" conductor + "(1) 3 AWG" neutral for what's actually only 3 hots + 1 neutral).
+  const hotConductorCount = hasNeutral ? inputs.numConductors - 1 : inputs.numConductors;
+  const conductor = `(${hotConductorCount}) ${conductorSize} ${insulationType} (${materialAbbr})`;
+
+  // inputs.groundSize is a live Conduit Schedule override (see the edit popup) on top of
+  // outputs.groundSize, which was only ever computed once at save time and never recomputed —
+  // same override-on-top-of-a-frozen-output pattern as conductorSizeOverride/z above.
+  const groundSizeRaw = inputs.groundSize || outputs.groundSize;
+  const hasGround = !!groundSizeRaw && groundSizeRaw !== 'NONE';
+  const ground = hasGround ? `(1) ${groundSizeRaw} ${insulationType} (${materialAbbr})` : 'NONE';
 
   const conduitType = inputs.conduitType || 'PVC Sch 40';
+  // hotConductorCount here too — computeConduitSize already adds the neutral's own area via the
+  // neutralSize argument below, so passing the neutral-inclusive inputs.numConductors here (as
+  // this did before) counted the neutral's cross-sectional area twice, silently recommending a
+  // conduit trade size larger than the actual fill requires whenever a tag has a neutral.
   const autoConduitTradeSize = computeConduitSize(
     conduitType,
     conductorSize,
-    inputs.numConductors,
+    hotConductorCount,
     insulationType,
     hasNeutral ? neutralSize : undefined,
     hasGround ? outputs.groundSize : undefined
@@ -479,15 +519,17 @@ export function buildConduitScheduleRow(calc: SavedCalculation): ConduitSchedule
  * Builds the flat 6-column grid consumed by the AutoLISP CONDUIT TABLE macro, kept in
  * sync with what the Conduit Schedule tab displays.
  */
-export function buildConduitTableGrid(calculations: SavedCalculation[], rowCount = 6): string[][] {
-  const grid: string[][] = Array(rowCount).fill(null).map(() => Array(6).fill('-'));
-  sortByTagId(calculations).slice(0, rowCount).forEach((calc, idx) => {
+export function buildConduitTableGrid(calculations: SavedCalculation[]): string[][] {
+  // Sized to the actual tag count, not padded to a fixed row count — the CAD table's drawn row
+  // count follows this array's length directly (see lispGenerator.ts's effectiveNumRows), so a
+  // fixed-size grid used to leave dash-filled "empty" rows on the sheet for every unused slot
+  // whenever there were fewer than 6 tags.
+  return sortByTagId(calculations).map(calc => {
     const row = buildConduitScheduleRow(calc);
-    grid[idx] = row.installedByOthers
+    return row.installedByOthers
       ? [row.tagId, String(row.parallelRuns), row.conduitSize || '-', row.note, '-', '-']
       : [row.tagId, String(row.parallelRuns), row.conduitSize || '-', row.conductor, row.neutral, row.ground];
   });
-  return grid;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -863,14 +905,15 @@ export function syncPanelCircuitsFromEquipment(
   return updated;
 }
 
-// Voltage LL/LN + Phase/Wire derived from a linked node's systemVoltage — 120/240 and 208Y/120
-// are both single-phase in this project, so both map to 1PH 3W (L1, L2, N); 480Y/277 is 3PH 4W.
+// Voltage LL/LN + Phase/Wire derived from a linked node's systemVoltage — 208Y/120 and 480Y/277
+// are both 3-phase WYE systems (the "Y" denotes wye/3-phase, 4-wire with neutral), so both map to
+// 3PH 4W; only 120/240 (split-phase) is genuinely single-phase, mapping to 1PH 3W.
 // Shared between PanelLoadSchedule.tsx (per-sheet sync while that sheet is open) and
 // syncLoadSchedulePanels below (the global pass, so every sheet's data stays correct even for a
 // sheet the user hasn't opened yet).
 export const LOAD_SCHEDULE_VOLTAGE_MAP: Record<string, { LL: number; LN: number; phase: PanelPhaseConfig }> = {
   '120/240': { LL: 240, LN: 120, phase: '1PH 3W' },
-  '208Y/120': { LL: 208, LN: 120, phase: '1PH 3W' },
+  '208Y/120': { LL: 208, LN: 120, phase: '3PH 4W' },
   '480Y/277': { LL: 480, LN: 277, phase: '3PH 4W' },
 };
 
@@ -894,6 +937,17 @@ export function transformerFullLoadAmps(kva: number | undefined, paramValue: str
   return Math.round(amps * 10) / 10;
 }
 
+/** Standard commercial dry-type transformer kVA ratings, ascending. */
+export const STANDARD_TRANSFORMER_KVA_RATINGS = [
+  15, 30, 45, 75, 112.5, 150, 225, 300, 500, 750, 1000, 1500, 2000, 2500, 3000, 3750, 5000
+];
+
+/** Finds the next standard transformer kVA rating >= minKva. */
+export function getNextStandardTransformerKva(minKva: number): number {
+  const rating = STANDARD_TRANSFORMER_KVA_RATINGS.find(r => r >= minKva);
+  return rating ?? STANDARD_TRANSFORMER_KVA_RATINGS[STANDARD_TRANSFORMER_KVA_RATINGS.length - 1];
+}
+
 /**
  * Reconciles every panel in ONE sheet's loadSchedulePanels against Equipment Details in one
  * pass — same per-field "still auto" rules as syncPanelCircuitsFromEquipment/PanelHeaderInfo.
@@ -913,6 +967,18 @@ export function syncLoadSchedulePanels(
     const syncedCircuits = syncPanelCircuitsFromEquipment(p.circuits, ln, e03Nodes, allPanels, p.header.voltageLL || 208, p.header.voltageLN || 120);
 
     const voltageInfo = LOAD_SCHEDULE_VOLTAGE_MAP[ln.systemVoltage || '208Y/120'];
+    // A 3-pole (Level 3/DC Fast) charger wired directly to this panel needs a real phase C to
+    // spread its 3rd leg across — on a 1-phase config (only 120/240 split-phase now maps to
+    // '1PH 3W'; 208Y/120 and 480Y/277 are already 3-phase WYE, only phases A/B) that leg has
+    // nowhere to go and silently wraps back onto phase A instead, double-counting it and leaving
+    // the breaker's Poles column showing 3 while its load never actually splits across 3 phases.
+    // Any directly-connected 3-pole child bumps the auto phase config up to 3-phase so the
+    // schedule can actually represent it — still skipped once the user manually picks Phase/Wire
+    // by hand (phaseConfigAuto === false).
+    const hasThreePoleChild = e03Nodes.some(n =>
+      n.kind === 'evCharger' && n.connectedToId === ln.id && (n.chargerPoles ?? 2) >= 3
+    );
+    const effectivePhase = hasThreePoleChild && !voltageInfo.phase.startsWith('3PH') ? '3PH 4W' : voltageInfo.phase;
     const h = p.header;
     const headerPatch: Partial<PanelHeaderInfo> = {};
     if (h.panelNameAuto !== false && ln.name && h.panelName !== ln.name) {
@@ -936,8 +1002,8 @@ export function syncLoadSchedulePanels(
       headerPatch.voltageLN = voltageInfo.LN;
       headerPatch.voltageAuto = true;
     }
-    if (h.phaseConfigAuto !== false && h.phaseConfig !== voltageInfo.phase) {
-      headerPatch.phaseConfig = voltageInfo.phase;
+    if (h.phaseConfigAuto !== false && h.phaseConfig !== effectivePhase) {
+      headerPatch.phaseConfig = effectivePhase;
       headerPatch.phaseConfigAuto = true;
     }
 
@@ -964,6 +1030,11 @@ function autoVoltageDropWireSize(current: number | undefined, material: Conducto
   const table = material === 'Aluminum' ? aluminumAmpacityTable : copperAmpacityTable;
   return (table.find(row => row.amp75 >= current) || table[table.length - 1])?.size;
 }
+
+// NEC 625.41 continuous-load factor already baked into a node's breakerRatingAmps (see
+// suggestedBreakerAmps in EquipmentTagList.tsx) — divided back out below so Voltage Drop sizes
+// off the actual load current, not the inflated/rounded breaker rating.
+const VOLTAGE_DROP_CONTINUOUS_FACTOR = 1.25;
 
 interface VoltageDropDesiredEntry {
   key: string;                  // stable identity stored as the row's sourceNodeId
@@ -1068,7 +1139,10 @@ export function syncVoltageDropRowsFromEquipment(
       tagId = entry.members.map(m => m.tagName?.trim()).find(t => !!t) || undefined;
     } else {
       const n = entry.members[0];
-      current = n.breakerRatingAmps;
+      // breakerRatingAmps is the OCPD/breaker size — already inflated by the 1.25 continuous-load
+      // factor (and rounded up to a standard size) per NEC 625.41. Voltage drop uses the actual
+      // load current the conductor carries, not the breaker's trip rating, so back that factor out.
+      current = n.breakerRatingAmps !== undefined ? n.breakerRatingAmps / VOLTAGE_DROP_CONTINUOUS_FACTOR : undefined;
       termination = sldNodeLabel(n).toUpperCase();
       // Reuse the termination equipment's OWN Tag ID (the same one Wire Sizing/OCPD/Conduit
       // already show for it) instead of an independently-numbered Voltage Drop-only tag.
@@ -1079,15 +1153,31 @@ export function syncVoltageDropRowsFromEquipment(
     // has no stored node id to match on directly) — takes whichever Conduit Type that tag's own
     // Conduit Size column was computed from, so Voltage Drop's conduit assumption can't silently
     // drift from what Wire Sizing already decided for the exact same run. Falls back to PVC Sch 40
-    // when no matching tag exists yet (nothing sized there to borrow from).
+    // when no matching tag exists yet (nothing sized there to borrow from). Conductor size and
+    // parallel-feeder count are borrowed the same way, in preference to autoVoltageDropWireSize's
+    // single-conductor guess — the real Wire Sizing calc already resolves both together (splitting
+    // into parallel runs once a single conductor would need to exceed the practical 600 kcmil cap;
+    // see resolveAutoParallelFeeders), which a size-only lookup can't reproduce. Without this, a
+    // heavy feeder (e.g. 960A) that no single conductor in the table can carry — even at the
+    // largest size — silently fell back to that largest size at 1 set instead of the correct
+    // multi-set run, and printed no voltage-drop result at all since nothing that undersized has a
+    // resistance entry either.
     const matchingWireCalcs = allCalculations.filter(c => (c.inputs.equipmentName || '').trim().toUpperCase() === termination);
-    const conduitType = matchingWireCalcs[matchingWireCalcs.length - 1]?.inputs.conduitType;
-    return { source: sldNodeLabel(parent).toUpperCase(), termination, voltage: voltageInfo.LL, current, tagId, conduitType };
+    const latestWireCalc = matchingWireCalcs[matchingWireCalcs.length - 1];
+    const conduitType = latestWireCalc?.inputs.conduitType;
+    const wireCalcConductorSize = latestWireCalc?.outputs.z;
+    const wireCalcParallelFeeders = latestWireCalc?.outputs.effectiveParallelFeeders;
+    return { source: sldNodeLabel(parent).toUpperCase(), termination, voltage: voltageInfo.LL, current, tagId, conduitType, wireCalcConductorSize, wireCalcParallelFeeders };
   };
 
   const withCalc = (inputs: VoltageDropRowInputs): VoltageDropRowInputs => {
     const result = calculateVoltageDrop(inputs);
-    return { ...inputs, resistanceAdjustedOhmsPerFt: result.resistanceAdjustedOhmsPerFt, percentVDrop: result.percentVDrop };
+    return {
+      ...inputs,
+      baseResistanceOhmsPerFt: result.baseResistanceOhmsPerFt,
+      resistanceAdjustedOhmsPerFt: result.resistanceAdjustedOhmsPerFt,
+      percentVDrop: result.percentVDrop
+    };
   };
 
   const updated: SavedVoltageDropRow[] = kept.map(r => {
@@ -1096,7 +1186,8 @@ export function syncVoltageDropRowsFromEquipment(
     if (!entry) return r;
     const d = resolveDesired(entry);
     const material = r.inputs.material || 'Copper';
-    const desiredConductorSize = autoVoltageDropWireSize(d.current, material);
+    const desiredConductorSize = d.wireCalcConductorSize ?? autoVoltageDropWireSize(d.current, material);
+    const desiredParallelSets = d.wireCalcParallelFeeders ?? 1;
 
     const patch: Partial<VoltageDropRowInputs> = {};
     if (r.inputs.linkAuto !== false) {
@@ -1106,6 +1197,7 @@ export function syncVoltageDropRowsFromEquipment(
     if (r.inputs.voltageAuto !== false && r.inputs.voltage !== d.voltage) patch.voltage = d.voltage;
     if (r.inputs.currentAuto !== false && r.inputs.current !== d.current) patch.current = d.current;
     if (r.inputs.conductorSizeAuto !== false && r.inputs.conductorSize !== desiredConductorSize) patch.conductorSize = desiredConductorSize;
+    if (r.inputs.conductorSizeAuto !== false && r.inputs.numParallelSets !== desiredParallelSets) patch.numParallelSets = desiredParallelSets;
     if (r.inputs.tagIdAuto !== false && d.tagId !== undefined && r.inputs.tagId !== d.tagId) patch.tagId = d.tagId;
     if (r.inputs.conduitTypeAuto !== false && d.conduitType !== undefined && r.inputs.conduitType !== d.conduitType) patch.conduitType = d.conduitType;
     if (Object.keys(patch).length === 0) return r;
@@ -1125,12 +1217,12 @@ export function syncVoltageDropRowsFromEquipment(
       termination: d.termination,
       conduitType: d.conduitType || 'PVC Sch 40',
       circuitType: 'AC 3-Phase',
-      numParallelSets: 1,
+      numParallelSets: d.wireCalcParallelFeeders ?? 1,
       material,
       ambientTempC: DEFAULT_AMBIENT_TEMP_C,
       voltage: d.voltage,
       current: d.current,
-      conductorSize: autoVoltageDropWireSize(d.current, material),
+      conductorSize: d.wireCalcConductorSize ?? autoVoltageDropWireSize(d.current, material),
       sourceNodeId: entry.key,
       linkAuto: true,
       voltageAuto: true,

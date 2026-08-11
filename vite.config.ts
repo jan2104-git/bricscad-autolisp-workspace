@@ -33,6 +33,7 @@ export default defineConfig(() => {
           '**/*.dwl2',
           '**/images/**',
           '**/src/config/notes.json',
+          '**/src/config/uatModules.json',
         ],
       },
     },

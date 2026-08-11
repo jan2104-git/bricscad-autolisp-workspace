@@ -1,17 +1,17 @@
-import React, { useState, useEffect } from 'react';
+﻿import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { LayoutConfig } from '../utils/lispGenerator';
-import { CalculationInputs, SavedCalculation, EquipmentType, CodeYear } from '../types/nec';
+import { CalculationInputs, SavedCalculation, EquipmentType, CodeYear, SavedOcpdCalculation } from '../types/nec';
 import { SldEquipmentKind, SldEquipmentNode } from '../types/sld';
-import { calculateConductorSizing, buildConduitTableGrid, sortByTagId, getNextTagId, buildWireCalcHeaderPlain, buildWireCalcHeaderMText } from '../utils/necCalculator';
+import { calculateConductorSizing, buildConduitTableGrid, sortByTagId, getNextTagId, compareTagIds, buildWireCalcHeaderPlain, buildWireCalcHeaderMText } from '../utils/necCalculator';
 import { computeEvChargerUnitRanges, formatChargerRange } from '../utils/sldTopology';
-import { Zap, Plus, Trash2, FileText, Copy, Check, Info, ShieldCheck, Pencil } from 'lucide-react';
+import { CONDUIT_TYPES, CONDUIT_TYPE_LABELS, ConduitType, copperAmpacityTable, aluminumAmpacityTable } from '../utils/necTables';
+import { Plus, Trash2, FileText, Copy, Check, Pencil, AlertTriangle } from 'lucide-react';
 import RichMtextEditor from './RichMtextEditor';
-
-const EQUIPMENT_TYPES: EquipmentType[] = ['Panel', 'EVSE Charger', 'Cabinet', 'Custom'];
+import Button from './ui/Button';
 
 const KIND_LABELS: Record<SldEquipmentKind, string> = {
   transformer: 'Transformer',
-  meter: 'Utility Meter',
   panel: 'Panel',
   subPanel: 'Sub Panel',
   evCharger: 'EV Charger'
@@ -19,7 +19,7 @@ const KIND_LABELS: Record<SldEquipmentKind, string> = {
 
 // Grounding-default category a real Equipment Details node maps to — panels/sub panels behave
 // like "Panel" (neutral, no separate ground), EV Chargers like "EVSE Charger" (ground, no
-// neutral); Transformer/Meter don't fit either pattern so they fall back to "Custom".
+// neutral); Transformer doesn't fit either pattern so it falls back to "Custom".
 function equipmentTypeForKind(kind: SldEquipmentKind): EquipmentType {
   if (kind === 'panel' || kind === 'subPanel') return 'Panel';
   if (kind === 'evCharger') return 'EVSE Charger';
@@ -55,6 +55,21 @@ interface WireSizerProps {
   maxAmbientTemp?: number; // Site design ambient temp — set centrally in Input Tab > General Inputs > Site Conditions
   compact?: boolean;
   hidePreview?: boolean; // Input Tab mode — hides the computed output/MText cards, keeps the tag form + tag selector tabs (still needed to add/edit/delete tags)
+  onNavigateToMaxAmbientTemp?: () => void; // Jumps straight to Input Tab > General Inputs > Site Conditions > Maximum Temperature when this field is still empty
+  // When provided, the Ambient Temp field below becomes directly editable here instead of a
+  // read-only "click to go to General Inputs" field — lets a UAT tester locked out of General
+  // Inputs (Electrical Calculations-only tester links) still set this without needing that tab.
+  onMaxAmbientTempChange?: (value: number | undefined) => void;
+  ocpdCalculations?: SavedOcpdCalculation[]; // OCPD tab's saved results for this sheet — shown alongside the Wire Calc preview so both calculations are visible together on the right
+  // When provided, the tag list + OCPD/Wire preview column is portaled into this DOM node instead
+  // of rendering inline next to the form — lets the caller pin it in a fixed sidebar (e.g. the
+  // Electric Calculations tab's sticky 1/3-width preview pane) while the form scrolls elsewhere.
+  // Falls back to rendering inline in its normal spot when omitted/null.
+  previewPortalEl?: HTMLElement | null;
+  // Which card(s) the portaled preview shows — lets the sidebar track the caller's current step
+  // (OCPD step -> just the OCPD Preview card, Wire Size step -> just the Wire Calc preview card)
+  // instead of always showing both. Omitted/undefined shows both, same as before.
+  previewSection?: "ocpd" | "wiresize";
 }
 
 export default function WireSizer({
@@ -67,7 +82,12 @@ export default function WireSizer({
   necYear,
   maxAmbientTemp,
   compact,
-  hidePreview
+  hidePreview,
+  onNavigateToMaxAmbientTemp,
+  onMaxAmbientTempChange,
+  ocpdCalculations,
+  previewPortalEl,
+  previewSection
 }: WireSizerProps) {
   const calculations = layout.calculations || [];
   const sortedCalculations = sortByTagId(calculations);
@@ -89,38 +109,8 @@ export default function WireSizer({
       ? `${KIND_LABELS[n.kind]} ${evChargerNumberRanges.has(n.id) ? formatChargerRange(evChargerNumberRanges.get(n.id)!) : '01'}`
       : (n.tagName ? `${KIND_LABELS[n.kind]} ${n.tagName}` : KIND_LABELS[n.kind]));
 
-  // Two Panels/Sub Panels (or two EV Chargers) with the identical rating don't need their own
-  // separate dropdown row — sizing wire twice for electrically-identical equipment is redundant.
-  // Grouped by rating signature (Panel/Sub Panel: Breaker Rating; EV Charger: mode + current or
-  // power) into one option per group, using the first member as the representative node — every
-  // member shares the same current either way, so it doesn't matter which one gets selected.
-  // Equipment with no rating entered yet (or Transformer/Meter, which don't have one comparable
-  // rating field) is never grouped, so it's never silently hidden behind another node's option.
-  const equipmentRatingKey = (n: (typeof newEquipmentNodes)[number]): string | null => {
-    if (n.kind === 'panel' || n.kind === 'subPanel') {
-      return n.breakerRatingAmps !== undefined ? `panel:${n.breakerRatingAmps}` : null;
-    }
-    if (n.kind === 'evCharger') {
-      const mode = n.chargerInputMode || 'Current';
-      const value = mode === 'Power' ? n.connectedVA : n.chargerCurrentAmps;
-      return value !== undefined ? `charger:${mode}:${value}` : null;
-    }
-    return null;
-  };
-  const equipmentOptionGroups = (() => {
-    // Map preserves insertion order, so groups naturally come out in first-occurrence order —
-    // a node with no comparable rating yet gets its own id-keyed (never-shared) group.
-    const groups = new Map<string, (typeof newEquipmentNodes)[number][]>();
-    newEquipmentNodes.forEach(n => {
-      const key = equipmentRatingKey(n) ?? `single:${n.id}`;
-      const list = groups.get(key) || [];
-      list.push(n);
-      groups.set(key, list);
-    });
-    return [...groups.values()].map(members => ({ representative: members[0], members }));
-  })();
-
-  // The label shown/stored for a group — a single member just uses its own label; a group of
+  // The label shown/stored for a group of equipment nodes sharing one Tag ID — a single member
+  // just uses its own label; a group of
   // several identically-rated EV Chargers merges their number ranges into one combined range
   // (e.g. EVA's 01-04 + EVB's 05-08 -> "01-08") instead of hiding the second member behind a
   // vague "+1 more" note, since the wire size tag really does represent every one of them.
@@ -157,6 +147,11 @@ export default function WireSizer({
   const [groundType, setGroundType] = useState<'GEC' | 'EGC' | 'NONE'>(defaultGroundNeutral('EVSE Charger').groundType);
   const [groundSize, setGroundSize] = useState('');
   const [groundSizeOverride, setGroundSizeOverride] = useState(false);
+  const [conductorSize, setConductorSize] = useState('');
+  const [conductorSizeOverride, setConductorSizeOverride] = useState(false);
+  const [parallelFeeders, setParallelFeeders] = useState(1);
+  const [parallelFeedersOverride, setParallelFeedersOverride] = useState(false);
+  const [conduitType, setConduitType] = useState<ConduitType>('PVC Sch 40');
   const [autoUpsize, setAutoUpsize] = useState(true);
   const [selectedCalcId, setSelectedCalcId] = useState<string | null>(null);
   const [copiedPlain, setCopiedPlain] = useState(false);
@@ -170,24 +165,67 @@ export default function WireSizer({
   const [manualMText, setManualMText] = useState<string | null>(null);
 
   // Which output the preview panel shows: the live in-progress form, one saved tag, or all combined
-  const [previewMode, setPreviewMode] = useState<'live' | 'all' | string>('live');
+  const [previewMode, setPreviewMode] = useState<'live' | 'all' | string>('all');
 
   // Tag ID inline rename state — right-click a saved tag's label to edit it directly
   const [editingTagCalcId, setEditingTagCalcId] = useState<string | null>(null);
   const [editingTagValue, setEditingTagValue] = useState('');
 
-  // Tag ID is assigned automatically, not typed — next plain number when adding a new tag,
-  // or the existing tag's own ID while editing it (rename that via right-click instead).
+  // Toggles the free-text entry next to the Tag picker buttons — for a Tag ID that isn't already
+  // in Equipment Details or a saved Wire Sizer tag yet.
+  const [showCustomTagInput, setShowCustomTagInput] = useState(false);
+
+  // Tag ID defaults to auto-assigned (next plain number for a new tag, or the existing tag's
+  // own ID while editing one) but is directly editable below — typing a custom value overrides
+  // it, and saving an edited tag renames it the same way the saved-tag list's right-click rename
+  // does. tagIdOverride resets to null (falls back to the auto value) on New Tag / after Save /
+  // when selecting a different saved tag to edit.
   const selectedCalc = calculations.find(c => c.id === selectedCalcId);
   const nextTagId = getNextTagId(calculations.map(c => c.inputs.tagId));
   const tagId = selectedCalc ? selectedCalc.inputs.tagId : nextTagId;
+  const [tagIdOverride, setTagIdOverride] = useState<string | null>(null);
+  const effectiveTagId = tagIdOverride !== null ? tagIdOverride : tagId;
 
-  // The currently-selected real Equipment Details node (if any) — used to size ITS OWN feeder
-  // current from ITS OWN load, so MDP/EVA/EVB each get their own real current instead of all
-  // Panels sharing one global OCPD number. equipmentName holds the GROUP's combined label (e.g.
-  // "01-08" for two merged EV Charger nodes), so it's matched back to a group first; any member
-  // works as the representative since every member in a group shares the same rating/current.
-  const selectedEquipmentNode = equipmentOptionGroups.find(g => combinedGroupLabel(g.members) === equipmentName)?.representative;
+  // Every Tag ID already entered somewhere — either on equipment in Equipment Details (E-03),
+  // e.g. "1", "2", "E", or on an already-saved Wire Sizer tag itself — so a new/edited tag can be
+  // pinned to a Tag ID that's already in use instead of typing it blind. Sorted the same
+  // numeric-then-letter way saved tags themselves sort (compareTagIds), not plain string order.
+  const equipmentDetailsTagIds = Array.from(
+    new Set(e03AllNodes.map(n => (n.tagName || '').trim()).filter(t => t !== ''))
+  ).sort(compareTagIds);
+  const enteredTagIds = Array.from(
+    new Set([...equipmentDetailsTagIds, ...calculations.map(c => c.inputs.tagId.trim()).filter(t => t !== '')])
+  ).sort(compareTagIds);
+
+  // On first open, default the Tag picker to the first entered tag instead of leaving every
+  // button unselected (the auto-assigned next tag ID rarely matches a real equipment tag, so
+  // nothing in the picker would otherwise appear active) — same effect as if the user had
+  // clicked that first button themselves.
+  useEffect(() => {
+    if (tagIdOverride === null && !selectedCalcId && enteredTagIds.length > 0) {
+      setTagIdOverride(enteredTagIds[0]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Button label for a Tag ID in the picker below — the real equipment name(s) sharing that tag
+  // when any exist (same grouping saved tags use), else just the bare Tag ID.
+  const tagButtonLabel = (id: string): string => {
+    const nodesForTag = e03AllNodes.filter(n => (n.tagName || '').trim() === id);
+    return nodesForTag.length > 0 ? combinedGroupLabel(nodesForTag) : id;
+  };
+
+  // The real Equipment Details node(s) whose own Tag ID matches this tag's Tag ID — this is what
+  // "Equipment Connection" shows/derives from below, replacing the old manual Equipment picker:
+  // a wire-sizing tag is tied to whatever equipment already carries the same physical Tag ID in
+  // Equipment Details, not a separately-chosen equipment. Used to size ITS OWN feeder current from
+  // ITS OWN load, so MDP/EVA/EVB each get their own real current instead of all Panels sharing one
+  // global OCPD number. Any member works as the representative since every member sharing a Tag ID
+  // is the same physical equipment (or an identically-rated group of it).
+  const linkedEquipmentNodes = newEquipmentNodes.length > 0
+    ? e03AllNodes.filter(n => (n.tagName || '').trim() !== '' && (n.tagName || '').trim() === effectiveTagId.trim())
+    : [];
+  const selectedEquipmentNode = linkedEquipmentNodes[0];
   // Dual Circuit (two circuits sharing one conduit run) only applies to a Level 2 (2-pole)
   // charger — a Level 3/DC Fast charger is always its own dedicated single circuit.
   const selectedChargerIsLevel3 = selectedEquipmentNode?.kind === 'evCharger' && selectedEquipmentNode.chargerPoles === 3;
@@ -208,6 +246,25 @@ export default function WireSizer({
     if (currentModeChargers.length === 0) return null;
     return currentModeChargers.reduce((sum, n) => sum + (n.chargerCurrentAmps ?? 0) * (n.chargerCount ?? 1), 0);
   })();
+
+  // Equipment Type/Name follow the Tag ID automatically when real Equipment Details data exists
+  // (replaces the old manual Equipment picker) — picking/typing a Tag ID re-derives which
+  // equipment it's linked to and resets Ground/Neutral to that equipment's sensible default, the
+  // same way choosing from the old picker used to. Gated on tagIdOverride !== null so this only
+  // fires from an actual Tag ID interaction, never right after loading an existing saved tag for
+  // editing (handleSelect already restores that tag's own saved equipment/ground/neutral values).
+  useEffect(() => {
+    if (newEquipmentNodes.length === 0 || tagIdOverride === null) return;
+    const rep = linkedEquipmentNodes[0];
+    const newType: EquipmentType = rep ? equipmentTypeForKind(rep.kind) : 'Custom';
+    setEquipmentType(newType);
+    setEquipmentName(rep ? combinedGroupLabel(linkedEquipmentNodes) : '');
+    const { groundType: newGroundType, neutralOption: newNeutralOption } = defaultGroundNeutral(newType, rep?.chargerPoles, rep?.kind);
+    setGroundType(newGroundType);
+    setNeutralOption(newNeutralOption);
+    setGroundSizeOverride(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveTagId, tagIdOverride]);
 
   // Panel and EVSE Charger default their current from a matching OCPD panel (Panel -> the 'EV
   // Distribution Panel' OCPD, EVSE Charger -> the 'EV Charger' OCPD) when one exists. Cabinet and
@@ -256,17 +313,17 @@ export default function WireSizer({
   };
 
   // Current-carrying conductor count is derived, not entered — total = hot (line) conductors +
-  // the neutral, when this tag actually has one. Hots alone: 2 for a single-phase circuit
-  // (120/240 and 208Y/120 are both single-phase in this project — same convention used in the
-  // Single-Line Preview), 3 for a three-phase one (480Y/277, or a 3-pole/Level 3 EV Charger).
-  // Falls back to the previous 3-phase-only assumption when no real equipment is selected
-  // (generic Panel/EVSE Charger/Cabinet/Custom with no systemVoltage/chargerPoles to go on).
-  // Neutral is added on top only when neutralOption isn't 'NONE' (e.g. present on a Panel/Sub
-  // Panel feeder, or a Level 3 charger branch; absent on a Level 2 charger branch — see
-  // defaultGroundNeutral above). Dual Circuit still doubles the whole hots+neutral total.
+  // the neutral, when this tag actually has one. Hots alone: 2 for a genuinely single-phase
+  // circuit (120/240 split-phase only), 3 for a three-phase one (208Y/120 and 480Y/277 are both
+  // 3-phase WYE systems, or a 3-pole/Level 3 EV Charger) — same convention used in the
+  // Single-Line Preview. Falls back to the previous 3-phase-only assumption when no real
+  // equipment is selected (generic Panel/EVSE Charger/Cabinet/Custom with no systemVoltage/
+  // chargerPoles to go on). Neutral is added on top only when neutralOption isn't 'NONE' (e.g.
+  // present on a Panel/Sub Panel feeder, or a Level 3 charger branch; absent on a Level 2 charger
+  // branch — see defaultGroundNeutral above). Dual Circuit still doubles the whole hots+neutral total.
   const baseHotConductorCount = !selectedEquipmentNode ? 3
     : selectedEquipmentNode.kind === 'evCharger' ? ((selectedEquipmentNode.chargerPoles ?? 2) >= 3 ? 3 : 2)
-    : selectedEquipmentNode.systemVoltage === '480Y/277' ? 3 : 2;
+    : selectedEquipmentNode.systemVoltage === '120/240' ? 2 : 3;
   const baseConductorCount = baseHotConductorCount + (neutralOption !== 'NONE' ? 1 : 0);
   // Dual Circuit only ever applies to a Level 2 charger (see selectedChargerIsLevel3) — gated
   // here too so a stale Dual Circuit selection left over from a previously-picked Level 2
@@ -281,23 +338,28 @@ export default function WireSizer({
     computedCurrent === null ||
     maxAmbientTemp === undefined;
 
-  // Parallel Feeders is fully automatic: always start from a single run and let
-  // calculateConductorSizing raise it as needed to keep each run ≤ 500 kcmil.
-  // Ambient temp is sourced from the project-wide Maximum Temperature (Input Tab > General Inputs),
-  // not entered per tag.
+  // Parallel Feeders defaults to fully automatic: starts from a single run and lets
+  // calculateConductorSizing raise it as needed to keep each run ≤ 600 kcmil. Editable via the
+  // Parallel Feeders field's own Edit/Reset to Auto toggle, same convention as Conductor Size/
+  // Ground Size above — e.g. to intentionally run a single 600 KCMIL conductor, or force more
+  // runs than the auto-split would pick. Ambient temp is sourced from the project-wide Maximum
+  // Temperature (Input Tab > General Inputs), not entered per tag.
   const activeInputs: CalculationInputs = {
-    tagId: tagId || '1',
+    tagId: effectiveTagId || '1',
     maxAcCurrent: computedCurrent || 0,
     ambientTemp: maxAmbientTemp !== undefined ? maxAmbientTemp : 30,
     numConductors: derivedNumConductors,
     circuitConfig: equipmentType === 'EVSE Charger' && !selectedChargerIsLevel3 ? circuitConfig : undefined,
     material,
-    parallelRuns: 1,
-    parallelFeeders: 1,
+    parallelRuns: parallelFeedersOverride ? parallelFeeders : 1,
+    parallelFeeders: parallelFeedersOverride ? parallelFeeders : 1,
+    parallelFeedersManual: parallelFeedersOverride,
     neutralOption,
     neutralSizeCustom: neutralOption === 'Custom' ? neutralSizeCustom : undefined,
     groundType,
     groundSize: groundSizeOverride && groundSize ? groundSize : undefined,
+    conductorSizeOverride: conductorSizeOverride && conductorSize ? conductorSize : undefined,
+    conduitType,
     autoUpsize,
     codeYear: codeStandard === "NEC" ? necYear : undefined,
     isIncomplete: isFormIncomplete,
@@ -381,8 +443,8 @@ export default function WireSizer({
     let changed = false;
     const resynced = calculations.map(calc => {
       if (calc.inputs.currentIsAuto === false || !calc.inputs.equipmentName) return calc;
-      const group = equipmentOptionGroups.find(g => combinedGroupLabel(g.members) === calc.inputs.equipmentName);
-      const auto = resolveAutoCurrentForEquipment(group?.representative, calc.inputs.equipmentType);
+      const linked = e03AllNodes.find(n => (n.tagName || '').trim() === calc.inputs.tagId.trim());
+      const auto = resolveAutoCurrentForEquipment(linked, calc.inputs.equipmentType);
       if (auto === null || auto === calc.inputs.customCurrent) return calc;
       changed = true;
       const newInputs: CalculationInputs = { ...calc.inputs, maxAcCurrent: auto, customCurrent: auto };
@@ -427,23 +489,15 @@ export default function WireSizer({
     setGroundType(defaultGroundNeutral('EVSE Charger').groundType);
     setGroundSize('');
     setGroundSizeOverride(false);
+    setConductorSize('');
+    setConductorSizeOverride(false);
+    setParallelFeeders(1);
+    setParallelFeedersOverride(false);
+    setConduitType('PVC Sch 40');
+    setTagIdOverride(null);
     setPreviewMode('all');
 
     syncLayoutData(updatedCalcs);
-  };
-
-  const handleNewTag = () => {
-    setSelectedCalcId(null);
-    setEquipmentType('EVSE Charger');
-    setEquipmentName('');
-    setCustomCurrent('');
-    setCircuitConfig('Single Circuit');
-    setNeutralOption(defaultGroundNeutral('EVSE Charger').neutralOption);
-    setNeutralSizeCustom('');
-    setGroundType(defaultGroundNeutral('EVSE Charger').groundType);
-    setGroundSize('');
-    setGroundSizeOverride(false);
-    setPreviewMode('live');
   };
 
   const handleRenameTag = (calcId: string, newTagId: string) => {
@@ -463,6 +517,7 @@ export default function WireSizer({
 
   const handleSelect = (calc: SavedCalculation) => {
     setSelectedCalcId(calc.id);
+    setTagIdOverride(null);
     setPreviewMode('live');
     setEquipmentType(calc.inputs.equipmentType || 'Panel');
     setEquipmentName(calc.inputs.equipmentName || '');
@@ -478,6 +533,11 @@ export default function WireSizer({
     setGroundType(calc.inputs.groundType || 'EGC');
     setGroundSizeOverride(!!calc.inputs.groundSize);
     setGroundSize(calc.inputs.groundSize || '');
+    setConductorSizeOverride(!!calc.inputs.conductorSizeOverride);
+    setConductorSize(calc.inputs.conductorSizeOverride || '');
+    setParallelFeedersOverride(!!calc.inputs.parallelFeedersManual);
+    setParallelFeeders(calc.inputs.parallelFeeders || 1);
+    setConduitType(calc.inputs.conduitType || 'PVC Sch 40');
     setAutoUpsize(calc.inputs.autoUpsize !== undefined ? calc.inputs.autoUpsize : true);
   };
 
@@ -531,314 +591,634 @@ export default function WireSizer({
     saveLispToDisk(updatedLayouts);
   };
 
+  // Tag list — kept with the form (not the preview) when portaled, so the sticky preview sidebar
+  // is dedicated entirely to the OCPD/Wire Calc output instead of giving up space to tag
+  // selection controls. Still bundled alongside the preview in the non-portaled fallback layout.
+  const tagSelectorContent = sortedCalculations.length > 0 && (
+    // Saved-tag cards — click to load one back into the form for editing/deleting. Only rendered
+    // once at least one tag has been saved; the Live/All Tags preview-mode toggle and the
+    // standalone "Add Tag" button were removed as redundant now that the Tag picker above the
+    // form already covers starting/targeting a tag. Sits inline with the header (same row as the
+    // title and Insert/Apply button), scrolling sideways instead of wrapping to its own row.
+    <div className="flex items-center gap-1.5 overflow-x-auto min-w-0">
+          {sortedCalculations.map(calc => {
+            const isActiveTab = previewMode === calc.id || selectedCalcId === calc.id;
+            return (
+            <div
+              key={calc.id}
+              role="button"
+              tabIndex={0}
+              onClick={() => handleSelect(calc)}
+              title={`${calc.inputs.tagId} — ${calc.inputs.equipmentType || 'Panel'} • ${calc.outputs.z} ${calc.inputs.material} • GND ${calc.outputs.groundSize || '—'} (${calc.outputs.groundType || 'EGC'})`}
+              className={`shrink-0 px-2 py-1 rounded-lg border transition-all flex items-center gap-1.5 cursor-pointer ${
+                isActiveTab
+                  ? 'bg-ok-tint/30 border-ok/60'
+                  : 'bg-surface-2 border-border hover:border-border'
+              }`}
+            >
+              {editingTagCalcId === calc.id ? (
+                <input
+                  type="text"
+                  autoFocus
+                  value={editingTagValue}
+                  onClick={e => e.stopPropagation()}
+                  onChange={e => setEditingTagValue(e.target.value.toUpperCase())}
+                  onBlur={() => { handleRenameTag(calc.id, editingTagValue); setEditingTagCalcId(null); }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') { handleRenameTag(calc.id, editingTagValue); setEditingTagCalcId(null); }
+                    if (e.key === 'Escape') setEditingTagCalcId(null);
+                  }}
+                  className="bg-surface-2 border border-ok/60 rounded px-1.5 py-0.5 text-[10px] font-mono font-bold text-ink w-16 focus:outline-none shrink-0"
+                />
+              ) : (
+                <span
+                  className={`text-[10px] font-mono font-bold flex items-center gap-1 shrink-0 whitespace-nowrap ${isActiveTab ? 'text-white' : 'text-ink'}`}
+                  onContextMenu={e => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setEditingTagValue(calc.inputs.tagId);
+                    setEditingTagCalcId(calc.id);
+                  }}
+                >
+                  TAG {calc.inputs.tagId}
+                  <button
+                    type="button"
+                    title="Rename tag"
+                    onClick={e => {
+                      e.stopPropagation();
+                      setEditingTagValue(calc.inputs.tagId);
+                      setEditingTagCalcId(calc.id);
+                    }}
+                    className="text-ink-muted hover:text-ok transition-all"
+                  >
+                    <Pencil className="w-2.5 h-2.5" />
+                  </button>
+                </span>
+              )}
+              <button
+                type="button"
+                title="Delete Tag"
+                onClick={(e) => { e.stopPropagation(); handleDelete(calc.id); }}
+                className="text-ink-muted hover:text-danger transition-all shrink-0"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+            );
+          })}
+    </div>
+  );
+
+  // OCPD/Wire preview only — extracted so it can be rendered either inline (Right 6 Columns,
+  // default) or portaled into a caller-provided sticky sidebar (previewPortalEl) without
+  // duplicating this JSX in both branches.
+  const previewOnlyContent = (
+    <>
+      {!hidePreview && (
+        <>
+          {/* OCPD Preview — only when the caller's current step is OCPD (previewSection), or
+              when no step is being tracked at all (previewSection undefined -> show both, same
+              as before). */}
+          {previewSection !== "wiresize" && ocpdCalculations && ocpdCalculations.length > 0 && (
+            <div className={`preview-card border rounded-xl flex flex-col gap-2 shadow-xl shrink-0 ${compact ? "p-2" : "p-2.5"}`}>
+              {/* Redundant with the sidebar's own "OCPD Preview" header when previewSection is
+                  scoped to just OCPD — only shown when both cards are displayed together
+                  (previewSection undefined), where it's needed to tell the two apart. */}
+              {previewSection !== "ocpd" && (
+                <span className="text-xs font-bold font-mono text-ink uppercase border-b border-border pb-1.5">OCPD Preview</span>
+              )}
+              {/* Sized naturally to its content — the sidebar's own outer wrapper is the single
+                  scrollbar for this whole pane, so this card doesn't need its own independent
+                  scroll (which previously either clipped the last line or double-scrolled). */}
+              <div className={`bg-surface-2 border border-border rounded-xl font-mono text-xs text-ink leading-relaxed tracking-wide select-all ${compact ? "p-2" : "p-2.5"}`}>
+                <pre className="whitespace-pre-wrap">{ocpdCalculations.map(c => c.outputs.plainSummaryText).join('\n\n')}</pre>
+              </div>
+            </div>
+          )}
+          {/* Main Output Preview Card — only when the caller's current step is Wire Size, or
+              when no step is being tracked (previewSection undefined -> show both). */}
+          {previewSection !== "ocpd" && (
+          <div className={`preview-card border rounded-xl flex flex-col gap-2 shadow-xl shrink-0 ${compact ? "p-2" : "p-2.5"}`}>
+            <div className="flex items-center justify-end border-b border-border pb-1.5">
+              <button
+                type="button"
+                onClick={handleCopyPlain}
+                className="px-2 py-0.5 bg-surface-2 hover:bg-surface-2 text-ink font-mono text-xs rounded transition-all flex items-center gap-1 border border-border"
+              >
+                {copiedPlain ? <Check className="w-3.5 h-3.5 text-ok" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedPlain ? "Copied!" : "Copy Text"}
+              </button>
+            </div>
+
+            {/* Rendered Text Box — sized naturally, same reason as the OCPD card above. */}
+            <div className={`bg-surface-2 border border-border rounded-xl font-mono text-xs text-ink leading-relaxed tracking-wide select-all ${compact ? "p-2" : "p-2.5"}`}>
+              <pre className="whitespace-pre-wrap">{previewRawText}</pre>
+            </div>
+          </div>
+          )}
+        </>
+      )}
+    </>
+  );
+
+  // Inputs table fields — built as a flat list (not fixed JSX pairs) so the 2-per-row table below
+  // packs tightly no matter which conditional fields (Circuit Config, Custom Neutral Size) are
+  // present: a fixed-position pairing left Conductor Material alone with half a row of empty
+  // space whenever Circuit Config was hidden, instead of shifting up to fill the gap.
+  const inputFields: { label: React.ReactNode; control: React.ReactNode }[] = [];
+  if (equipmentType === 'EVSE Charger' && !selectedChargerIsLevel3) {
+    inputFields.push({
+      label: 'Circuit Config',
+      control: (
+        <select
+          value={circuitConfig}
+          onChange={e => setCircuitConfig(e.target.value as 'Single Circuit' | 'Dual Circuit')}
+          className="w-full bg-surface-2 border border-border/80 px-2.5 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono font-bold"
+        >
+          <option value="Single Circuit">Single Circuit</option>
+          <option value="Dual Circuit">Dual Circuit</option>
+        </select>
+      )
+    });
+  }
+  inputFields.push({
+    label: 'Conductor Material',
+    control: (
+      <div className="grid grid-cols-2 gap-1 bg-surface-2 p-0.5 rounded-lg border border-border/80">
+        {(['Copper', 'Aluminum'] as const).map(m => (
+          <button
+            key={m}
+            type="button"
+            onClick={() => setMaterial(m)}
+            title={m === 'Copper' ? 'Copper (Cu)' : 'Aluminum (Al)'}
+            className={`px-2 py-1 rounded font-mono font-bold text-[10px] transition-all cursor-pointer ${
+              material === m
+                ? 'option-block-opened'
+                : 'bg-surface-2/60 text-ink-muted option-block-hovered border border-transparent'
+            }`}
+          >
+            {m === 'Copper' ? 'Cu' : 'Al'}
+          </button>
+        ))}
+      </div>
+    )
+  });
+  inputFields.push({
+    label: 'Ground Type',
+    control: (
+      <select
+        value={groundType}
+        onChange={e => {
+          setGroundType(e.target.value as 'GEC' | 'EGC' | 'NONE');
+          setGroundSizeOverride(false);
+        }}
+        className="w-full bg-surface-2 border border-border/80 px-2.5 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono font-bold"
+      >
+        <option value="EGC">EGC — Equipment Ground</option>
+        <option value="GEC">GEC — Grounding Electrode</option>
+        <option value="NONE">NONE</option>
+      </select>
+    )
+  });
+  inputFields.push({
+    label: 'Neutral Type',
+    control: (
+      <div className="grid grid-cols-3 gap-1 bg-surface-2 p-0.5 rounded-lg border border-border/80">
+        {([
+          ['NONE', 'None'],
+          ['Same as conductor', 'Phase'],
+          ['Custom', 'Custom']
+        ] as const).map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            onClick={() => setNeutralOption(value)}
+            title={value === 'Same as conductor' ? 'Same as Phase' : value === 'Custom' ? 'Custom Size' : 'NONE'}
+            className={`px-1 py-1 rounded font-mono font-bold text-[9px] leading-tight whitespace-nowrap overflow-hidden text-ellipsis transition-all cursor-pointer ${
+              neutralOption === value
+                ? 'option-block-opened'
+                : 'bg-surface-2/60 text-ink-muted option-block-hovered border border-transparent'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    )
+  });
+  inputFields.push({
+    label: 'Conduit Type',
+    control: (
+      <select
+        value={conduitType}
+        onChange={e => setConduitType(e.target.value as ConduitType)}
+        className="w-full bg-surface-2 border border-border/80 px-2.5 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono font-bold"
+      >
+        {CONDUIT_TYPES.map(t => (
+          <option key={t} value={t}>{CONDUIT_TYPE_LABELS[t]}</option>
+        ))}
+      </select>
+    )
+  });
+  if (neutralOption === 'Custom') {
+    inputFields.push({
+      label: 'Custom Neutral Size',
+      control: (
+        <input
+          type="text"
+          value={neutralSizeCustom}
+          onChange={e => setNeutralSizeCustom(e.target.value)}
+          className="w-full bg-surface-2 border border-border/80 px-2.5 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono"
+        />
+      )
+    });
+  }
+  inputFields.push({
+    label: (
+      <label htmlFor="autoUpsize" className="text-[10px] uppercase font-mono font-semibold text-ink-muted cursor-pointer select-none">Auto-upsize wire</label>
+    ),
+    control: (
+      <input
+        type="checkbox"
+        id="autoUpsize"
+        checked={autoUpsize}
+        onChange={e => setAutoUpsize(e.target.checked)}
+        className="rounded bg-surface-2 border-border text-ok focus:ring-0 cursor-pointer"
+      />
+    )
+  });
+  // Auto-Calculated fields — same flat-list-then-chunk approach as inputFields above, so this
+  // table packs the same way (3 fields per row, no stranded lone field with empty columns).
+  const autoCalcFields: { label: React.ReactNode; control: React.ReactNode }[] = [
+    {
+      // The source (custom/panel/OCPD) used to spell itself out as "(panel)"/"(OCPD)"/"(custom)"
+      // appended right in the label text — long enough that it alone wrapped this one label onto
+      // 2 lines while every sibling label in the same row stayed on 1, making the row look uneven
+      // even though the columns themselves were sized identically. A single colored dot + tooltip
+      // conveys the same info without changing this label's line count.
+      label: (
+        <span className="flex items-center gap-1 text-[10px] uppercase font-mono font-semibold text-ink-muted whitespace-nowrap">
+          <span>Max Current (A)</span>
+          <span
+            className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 cursor-help ${
+              customCurrent !== '' || (panelOwnLoadCurrent === null && !(ocpdEquipmentType !== undefined && latestMatchingOcpd !== undefined))
+                ? 'bg-gold'
+                : 'bg-ok'
+            }`}
+            title={customCurrent !== ''
+              ? 'Custom value'
+              : panelOwnLoadCurrent !== null
+                ? "From this panel's Breaker Rating — edit to override"
+                : ocpdEquipmentType !== undefined && latestMatchingOcpd !== undefined
+                  ? 'From OCPD — edit to override'
+                  : 'Custom value'}
+          />
+          {panelOwnLoadCurrent === null && ocpdEquipmentType !== undefined && latestMatchingOcpd === undefined && (
+            <AlertTriangle
+              className="w-3 h-3 text-gold shrink-0 cursor-help"
+              title={`No "${ocpdEquipmentType}" OCPD panel applied yet, this equipment has no Breaker Rating set in Equipment Details, and it has no directly-connected EV Chargers with a Current-mode rating — type a current above, set a Breaker Rating in Equipment Details, or go to the OCPD tab and click "Apply to CAD Sheet".`}
+            />
+          )}
+        </span>
+      ),
+      control: (
+        <input
+          type="number"
+          required
+          value={currentFieldValue}
+          onChange={e => setCustomCurrent(e.target.value === '' ? '' : Number(e.target.value))}
+          className="w-full bg-surface-2 border border-border/50 px-2.5 py-1 rounded text-ok text-xs font-mono font-bold focus:outline-none focus:border-accent"
+        />
+      )
+    },
+    {
+      label: 'Ambient Temp (°C)',
+      control: onMaxAmbientTempChange ? (
+        <input
+          type="number"
+          value={maxAmbientTemp ?? ''}
+          onChange={e => onMaxAmbientTempChange(e.target.value === '' ? undefined : Number(e.target.value))}
+          title="Site design ambient temperature — also mirrored in Input Tab → General Inputs → Site Conditions"
+          className="w-full bg-surface-2 border border-border/50 px-2.5 py-1 rounded text-ok text-xs font-mono font-bold focus:outline-none focus:border-accent"
+        />
+      ) : (
+        <input
+          type="text"
+          readOnly
+          value={maxAmbientTemp !== undefined ? maxAmbientTemp : ''}
+          onClick={() => onNavigateToMaxAmbientTemp?.()}
+          title="Click to go to Input Tab → General Inputs → Site Conditions"
+          className="w-full bg-surface-2 border border-border/50 px-2.5 py-1 rounded text-ok text-xs font-mono focus:outline-none cursor-pointer hover:border-accent"
+        />
+      )
+    },
+    {
+      label: 'Parallel Feeders',
+      control: (
+        <div
+          className="flex items-center gap-1.5"
+          title={!parallelFeedersOverride && activeOutputs.effectiveParallelFeeders > 1 ? "Split — single run exceeds 600 kcmil" : undefined}
+        >
+          {parallelFeedersOverride ? (
+            <input
+              type="number"
+              min={1}
+              max={10}
+              value={parallelFeeders}
+              onChange={e => setParallelFeeders(Math.max(1, Math.min(10, Number(e.target.value) || 1)))}
+              className="w-14 shrink-0 bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono font-bold"
+            />
+          ) : (
+            <input
+              type="text"
+              readOnly
+              value={activeOutputs.effectiveParallelFeeders}
+              className="w-14 shrink-0 bg-surface-2 border border-border/50 px-2 py-1 rounded text-ok text-xs font-mono font-bold focus:outline-none cursor-not-allowed"
+            />
+          )}
+          {parallelFeedersOverride ? (
+            <button
+              type="button"
+              onClick={() => { setParallelFeedersOverride(false); setParallelFeeders(1); }}
+              className="text-gold normal-case hover:underline text-[10px] shrink-0"
+            >
+              Reset
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => { setParallelFeeders(activeOutputs.effectiveParallelFeeders); setParallelFeedersOverride(true); }}
+              className="text-accent hover:text-accent-bright normal-case flex items-center gap-1 text-[10px] shrink-0"
+              title="Pick the run count manually — e.g. a single 600 KCMIL run, or more runs than auto-split would pick"
+            >
+              <Pencil className="w-3 h-3" />
+            </button>
+          )}
+          {!parallelFeedersOverride && activeOutputs.effectiveParallelFeeders > 1 && (
+            <AlertTriangle className="w-3 h-3 text-gold shrink-0" />
+          )}
+        </div>
+      )
+    },
+    {
+      label: 'No. of Conductors',
+      control: (
+        <input
+          type="text"
+          readOnly
+          value={derivedNumConductors}
+          className="w-full bg-surface-2 border border-border/50 px-2.5 py-1 rounded text-ok text-xs font-mono font-bold focus:outline-none cursor-not-allowed"
+        />
+      )
+    },
+    {
+      label: 'Conductor Size',
+      control: (
+        <div className="flex items-center gap-1.5">
+          {conductorSizeOverride ? (
+            <select
+              value={conductorSize}
+              onChange={e => setConductorSize(e.target.value)}
+              className="w-full bg-surface-2 border border-border/80 px-2.5 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono font-bold"
+            >
+              {(material === 'Aluminum' ? aluminumAmpacityTable : copperAmpacityTable).map(r => (
+                <option key={r.size} value={r.size}>{r.size}</option>
+              ))}
+            </select>
+          ) : (
+            <input
+              type="text"
+              readOnly
+              value={activeOutputs.z}
+              className="w-full bg-surface-2 border border-border/50 px-2.5 py-1 rounded text-ok text-xs font-mono font-bold focus:outline-none cursor-not-allowed"
+            />
+          )}
+          {conductorSizeOverride ? (
+            <button
+              type="button"
+              onClick={() => { setConductorSizeOverride(false); setConductorSize(''); }}
+              className="text-gold normal-case hover:underline text-[10px] shrink-0"
+            >
+              Reset
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => { setConductorSize(activeOutputs.z); setConductorSizeOverride(true); }}
+              className="text-accent hover:text-accent-bright normal-case flex items-center gap-1 text-[10px] shrink-0"
+              title="Upsize the conductor manually — e.g. to meet a voltage drop limit"
+            >
+              <Pencil className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      )
+    },
+    {
+      label: 'Ground Size',
+      control: (
+        <div className="flex items-center gap-1.5">
+          <input
+            type="text"
+            readOnly={groundType === 'NONE' || !groundSizeOverride}
+            value={groundType === 'NONE' ? 'NONE' : (groundSizeOverride ? groundSize : activeOutputs.groundSize)}
+            onChange={e => setGroundSize(e.target.value)}
+            className={`w-full border px-2.5 py-1 rounded text-xs font-mono focus:outline-none ${
+              groundType !== 'NONE' && groundSizeOverride
+                ? 'bg-surface-2 border-border/80 text-ink focus:border-accent'
+                : 'bg-surface-2 border-border/50 text-ok cursor-not-allowed'
+            }`}
+          />
+          {groundType !== 'NONE' && (groundSizeOverride ? (
+            <button
+              type="button"
+              onClick={() => { setGroundSizeOverride(false); setGroundSize(''); }}
+              className="text-gold normal-case hover:underline text-[10px] shrink-0"
+            >
+              Reset
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => { setGroundSize(activeOutputs.groundSize); setGroundSizeOverride(true); }}
+              className="text-accent hover:text-accent-bright normal-case flex items-center gap-1 text-[10px] shrink-0"
+              title="Edit ground size"
+            >
+              <Pencil className="w-3 h-3" />
+            </button>
+          ))}
+        </div>
+      )
+    },
+    {
+      label: 'Neutral Size',
+      control: (
+        <input
+          type="text"
+          readOnly
+          value={neutralOption === 'NONE' ? 'NONE' : neutralOption === 'Same as conductor' ? activeOutputs.z : (neutralSizeCustom || '—')}
+          className="w-full bg-surface-2 border border-border/50 px-2.5 py-1 rounded text-ok text-xs font-mono focus:outline-none cursor-not-allowed"
+        />
+      )
+    }
+  ];
+
+  // Three fields per row (not two) — packs tighter now that there's a wide, full-screen form
+  // column to work with, instead of leaving a third of each row empty.
+  const FIELD_COLS = 3;
+  const chunkFieldRows = (fields: typeof inputFields) => {
+    const rows: (typeof inputFields)[] = [];
+    for (let i = 0; i < fields.length; i += FIELD_COLS) rows.push(fields.slice(i, i + FIELD_COLS));
+    return rows;
+  };
+  const inputFieldRows = chunkFieldRows(inputFields);
+  const autoCalcFieldRows = chunkFieldRows(autoCalcFields);
+
+  // Shared renderer for both tables below — each row fills FIELD_COLS label|value pairs; a
+  // shorter last row (e.g. a lone Neutral Size) has its final value cell span the remaining
+  // columns instead of leaving them as dangling empty <td>s.
+  const renderFieldRows = (rows: (typeof inputFields)[]) => rows.map((row, i) => (
+    <tr key={i} className={i < rows.length - 1 ? "border-b border-border/30" : ""}>
+      {row.map((field, j) => {
+        const isLastInRow = j === row.length - 1;
+        return (
+          <React.Fragment key={j}>
+            <td className="py-1 pr-2 align-middle">
+              {typeof field.label === 'string'
+                ? <label className="text-[10px] uppercase font-mono font-semibold text-ink-muted whitespace-nowrap">{field.label}</label>
+                : field.label}
+            </td>
+            <td className={isLastInRow ? "" : "py-1 pr-2"} colSpan={isLastInRow ? 1 + (FIELD_COLS - row.length) * 2 : 1}>
+              {field.control}
+            </td>
+          </React.Fragment>
+        );
+      })}
+    </tr>
+  ));
+
   return (
     <div className={`bg-surface-2/90 border border-border rounded-2xl shadow-2xl flex flex-col ${compact ? "p-3 gap-3" : "p-5 gap-6"}`}>
-      {/* Top Header */}
-      <div className={`flex flex-col sm:flex-row sm:items-center justify-between border-b border-border gap-3 ${compact ? "pb-2" : "pb-4"}`}>
-        <div className="flex items-center gap-3">
-          <div className={`bg-ok/10 border border-ok/30 rounded-xl text-ok ${compact ? "p-1.5" : "p-2.5"}`}>
-            <ShieldCheck className={compact ? "w-4 h-4" : "w-5 h-5"} />
-          </div>
-          <div>
-            <h3 className={`font-bold text-ink flex items-center gap-2 ${compact ? "text-sm" : "text-base"}`}>
-              Wire Sizing & Conductor Load Calculations
-            </h3>
-            {!compact && (
-              <p className="text-xs text-ink-muted font-mono">
-                Deterministic NEC 310 Wire Sizing Engine & MText Generator
-              </p>
-            )}
-          </div>
+      {/* Top Header — title, tag picker, and the Insert/Apply button all on one row instead of
+          the tag picker wrapping to a second line underneath. */}
+      <div className={`flex items-center gap-3 border-b border-border ${compact ? "pb-2" : "pb-3"}`}>
+        <div className="flex items-center gap-3 shrink-0">
+          <h3 className={`font-bold text-ink flex items-center gap-2 whitespace-nowrap ${compact ? "text-sm" : "text-base"}`}>
+            Wire Calculations
+          </h3>
         </div>
-        <button
-          type="button"
+        {/* Tag selector stays with the header when the preview is portaled to a sidebar — keeps
+            tag selection next to what it edits, and leaves the sidebar dedicated to output. */}
+        {previewPortalEl && (
+          <div className="flex-1 min-w-0">
+            {tagSelectorContent}
+          </div>
+        )}
+        <Button
+          variant="ok"
           onClick={handleApplyToLayout}
-          className={`bg-ok hover:bg-ok text-white font-mono font-bold text-xs rounded-xl transition-all shadow-lg  flex items-center justify-center gap-2 shrink-0 ${compact ? "px-3 py-1.5" : "px-4 py-2"}`}
+          className={`inline-flex items-center justify-center gap-2 shrink-0 ml-auto ${compact ? "!px-3 !py-1" : ""}`}
         >
           <FileText className="w-4 h-4" />
           Insert / Apply to Sheet E-03
-        </button>
+        </Button>
       </div>
 
-      <div className={`grid grid-cols-1 lg:grid-cols-12 min-h-0 flex-1 ${compact ? "gap-3" : "gap-6"}`}>
-        {/* Parameters Form & Sizing runs (Left 6 Columns) */}
-        <div className={`lg:col-span-6 flex flex-col overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-border ${compact ? "gap-2.5" : "gap-5"}`}>
+      <div className={previewPortalEl
+        ? `flex flex-col min-h-0 flex-1 ${compact ? "gap-3" : "gap-6"}`
+        : `grid grid-cols-1 lg:grid-cols-12 min-h-0 flex-1 ${compact ? "gap-3" : "gap-6"}`
+      }>
+        {/* Parameters Form & Sizing runs (full width when the preview column is portaled into a
+            sidebar elsewhere, else Left 6 Columns) */}
+        <div className={`${previewPortalEl ? "w-full" : "lg:col-span-6"} flex flex-col overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-border ${compact ? "gap-2.5" : "gap-5"}`}>
 
           {/* Form panel */}
-          <form onSubmit={handleSaveCalculation} className={`bg-surface-2/60 border border-border/80 rounded-xl flex flex-col shadow-xl ${compact ? "p-3 gap-2.5" : "p-5 gap-4"}`}>
-            <div className="flex items-center justify-between border-b border-border/50 pb-2">
-              <h3 className="text-xs font-mono font-bold text-ok uppercase tracking-wider flex items-center gap-1.5">
-                <Zap className="w-3.5 h-3.5" />
-                {selectedCalcId ? 'Edit Tag' : 'New Tag'}
-              </h3>
-              {selectedCalcId && (
-                <button
-                  type="button"
-                  onClick={handleNewTag}
-                  className="text-[10px] font-mono text-gold hover:underline"
-                >
-                  Clear Edit
-                </button>
-              )}
-            </div>
-
-            {/* ───────────────────────── INPUTS — fields you fill in ───────────────────────── */}
-            <p className="text-[10px] uppercase font-mono font-bold text-ink-muted tracking-widest">Inputs</p>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5">
-                  Tag ID <span className="text-ok normal-case">{selectedCalc ? '(editing)' : '(auto)'}</span>
-                </label>
-                <input
-                  type="text"
-                  readOnly
-                  value={tagId}
-                  title="Right-click a saved tag below to rename it"
-                  className="w-full bg-surface-2 border border-border/50 px-2.5 py-1.5 rounded text-ok text-xs font-mono focus:outline-none cursor-not-allowed"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5">Equipment</label>
-                <select
-                  value={newEquipmentNodes.length > 0
-                    // Resolve to the GROUP's representative id, not just any node matching the
-                    // stored name — a non-representative member's id was deliberately dropped
-                    // from the option list above, so selecting it directly would leave the
-                    // dropdown showing blank.
-                    ? (equipmentOptionGroups.find(g => combinedGroupLabel(g.members) === equipmentName)?.representative.id ?? '')
-                    : equipmentType}
-                  onChange={e => {
-                    let newType: EquipmentType;
-                    let chargerPoles: 2 | 3 | undefined;
-                    let nodeKind: SldEquipmentKind | undefined;
-                    if (newEquipmentNodes.length > 0) {
-                      const group = equipmentOptionGroups.find(g => g.representative.id === e.target.value);
-                      if (!group) return;
-                      newType = equipmentTypeForKind(group.representative.kind);
-                      chargerPoles = group.representative.chargerPoles;
-                      nodeKind = group.representative.kind;
-                      setEquipmentName(combinedGroupLabel(group.members));
-                    } else {
-                      newType = e.target.value as EquipmentType;
-                    }
-                    setEquipmentType(newType);
-                    const { groundType: newGroundType, neutralOption: newNeutralOption } = defaultGroundNeutral(newType, chargerPoles, nodeKind);
-                    setGroundType(newGroundType);
-                    setNeutralOption(newNeutralOption);
-                    setGroundSizeOverride(false);
-                  }}
-                  className="w-full bg-surface-2 border border-border/80 px-2.5 py-1.5 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono font-bold"
-                >
-                  {newEquipmentNodes.length > 0 ? (
-                    <>
-                      <option value="">Select equipment…</option>
-                      {equipmentOptionGroups.map(({ representative: n, members }) => {
-                        const label = combinedGroupLabel(members);
-                        const kindLabel = KIND_LABELS[n.kind];
-                        const suffix = label !== kindLabel && !label.startsWith(`${kindLabel} `) ? ` (${kindLabel})` : '';
-                        return (
-                          <option key={n.id} value={n.id}>{label}{suffix}</option>
-                        );
-                      })}
-                    </>
-                  ) : (
-                    EQUIPMENT_TYPES.map(t => (
-                      <option key={t} value={t}>{t}</option>
-                    ))
-                  )}
-                </select>
+          <form
+            onSubmit={handleSaveCalculation}
+            className={`bg-surface border border-border rounded-[14px] flex flex-col shadow-xl w-full ${compact ? "p-3 gap-2" : "px-4 py-3.5 gap-2.5"}`}
+            style={{ borderTop: '3px solid var(--maroon-active)' }}
+          >
+            {/* Tag picker — buttons (same pattern as the equipment tags created in the Input
+                tab / Equipment Details) instead of a Tag ID dropdown + a separate read-only
+                Equipment field: picking a tag button IS picking the equipment, since Equipment
+                Type/Name/Ground/Neutral all auto-derive from whichever tag is selected below. */}
+            <div>
+              <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1">
+                Tag <span className="text-ok normal-case">{tagIdOverride !== null ? '(custom)' : selectedCalc ? '(editing)' : '(auto)'}</span>
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {enteredTagIds.map(id => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => { setShowCustomTagInput(false); setTagIdOverride(id); }}
+                    title={id}
+                    className={`px-2.5 py-1 rounded-lg font-mono font-bold text-[10px] border transition-all cursor-pointer ${
+                      effectiveTagId === id
+                        ? 'option-block-opened'
+                        : 'bg-surface-2/60 text-ink-muted option-block-hovered border-transparent'
+                    }`}
+                  >
+                    {tagButtonLabel(id)}
+                  </button>
+                ))}
+                {showCustomTagInput ? (
+                  <input
+                    type="text"
+                    autoFocus
+                    value={tagIdOverride ?? ''}
+                    onChange={e => setTagIdOverride(e.target.value.toUpperCase())}
+                    onBlur={() => { if (!effectiveTagId) setShowCustomTagInput(false); }}
+                    placeholder="Custom Tag ID…"
+                    className="w-28 bg-surface-2 border border-accent px-2 py-1 rounded text-ok text-[10px] font-mono font-bold focus:outline-none"
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomTagInput(true)}
+                    title="Type a custom Tag ID not listed above"
+                    className="px-2.5 py-1 rounded-lg font-mono font-bold text-[10px] border border-dashed border-border text-ink-muted hover:text-ink hover:border-accent transition-all flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" /> Custom
+                  </button>
+                )}
               </div>
             </div>
 
-            {/* Equipment-specific fields — vary by selected equipment type. Dual Circuit only
-                ever applies to a Level 2 charger, so this is hidden entirely for a Level 3/DC
-                Fast selection (always its own dedicated single circuit). */}
-            {equipmentType === 'EVSE Charger' && !selectedChargerIsLevel3 && (
-              <div className="bg-surface-2/40 border border-border/60 rounded-lg p-3">
-                <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5">Circuit Config</label>
-                <select
-                  value={circuitConfig}
-                  onChange={e => setCircuitConfig(e.target.value as 'Single Circuit' | 'Dual Circuit')}
-                  className="w-full bg-surface-2 border border-border/80 px-2.5 py-1.5 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono font-bold"
-                >
-                  <option value="Single Circuit">Single Circuit</option>
-                  <option value="Dual Circuit">Dual Circuit</option>
-                </select>
-              </div>
-            )}
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5">Conductor Material</label>
-                <select
-                  value={material}
-                  onChange={e => setMaterial(e.target.value as any)}
-                  className="w-full bg-surface-2 border border-border/80 px-2.5 py-1.5 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono font-bold"
-                >
-                  <option value="Aluminum">Aluminum (Al)</option>
-                  <option value="Copper">Copper (Cu)</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5">Ground Type</label>
-                <select
-                  value={groundType}
-                  onChange={e => {
-                    setGroundType(e.target.value as 'GEC' | 'EGC' | 'NONE');
-                    setGroundSizeOverride(false);
-                  }}
-                  className="w-full bg-surface-2 border border-border/80 px-2.5 py-1.5 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono font-bold"
-                >
-                  <option value="EGC">EGC — Equipment Ground</option>
-                  <option value="GEC">GEC — Grounding Electrode</option>
-                  <option value="NONE">NONE</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5">Neutral Type</label>
-                <select
-                  value={neutralOption}
-                  onChange={e => setNeutralOption(e.target.value as 'NONE' | 'Same as conductor' | 'Custom')}
-                  className="w-full bg-surface-2 border border-border/80 px-2.5 py-1.5 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono font-bold"
-                >
-                  <option value="NONE">NONE</option>
-                  <option value="Same as conductor">Same as Phase</option>
-                  <option value="Custom">Custom Size</option>
-                </select>
-              </div>
-            </div>
-
-            {neutralOption === 'Custom' && (
-              <div>
-                <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5">Custom Neutral Size</label>
-                <input
-                  type="text"
-                  value={neutralSizeCustom}
-                  onChange={e => setNeutralSizeCustom(e.target.value)}
-                  className="w-full bg-surface-2 border border-border/80 px-2.5 py-1.5 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono"
-                />
-              </div>
-            )}
-
-            <div className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                id="autoUpsize"
-                checked={autoUpsize}
-                onChange={e => setAutoUpsize(e.target.checked)}
-                className="rounded bg-surface-2 border-border text-ok focus:ring-0 cursor-pointer"
-              />
-              <label htmlFor="autoUpsize" className="text-[10px] uppercase font-mono font-semibold text-ink-muted cursor-pointer select-none">Auto-upsize wire</label>
-            </div>
+            {/* A table (two fields per row, label | value | label | value) instead of a
+                multi-column grid — a fixed 2/3/4-col grid left an orphaned item wrapping to its
+                own row whenever the field count wasn't a clean multiple of the column count
+                ("floating" fields), and pairing fields two-per-row uses the form column's full
+                width instead of leaving it mostly empty. Rows are packed dynamically from
+                inputFields above so a hidden conditional field (Circuit Config, Custom Neutral
+                Size) never leaves the next field stranded alone with a half-empty row — table-fixed
+                keeps every select/input a consistent, sensible size regardless of option text
+                length. */}
+            <table className="w-full table-fixed text-xs font-mono border-separate border-spacing-0">
+              <colgroup>
+                <col className="w-[14%]" /><col className="w-[19.3%]" />
+                <col className="w-[14%]" /><col className="w-[19.3%]" />
+                <col className="w-[14%]" /><col className="w-[19.3%]" />
+              </colgroup>
+              <tbody>
+                {renderFieldRows(inputFieldRows)}
+              </tbody>
+            </table>
 
             {/* ───────────────────────── AUTO-CALCULATED — derived, read-only ───────────────────────── */}
-            <div className="border-t border-border/50 pt-3 flex flex-col gap-3">
+            <div className="border-t border-border/50 pt-2 flex flex-col gap-1.5">
               <p className="text-[10px] uppercase font-mono font-bold text-ok tracking-widest">Auto-Calculated</p>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5">
-                    Max AC Current (A) {customCurrent !== ''
-                      ? <span className="text-gold normal-case">(custom)</span>
-                      : panelOwnLoadCurrent !== null
-                        ? <span className="text-ok normal-case">(from this panel's Breaker Rating — edit to override)</span>
-                        : ocpdEquipmentType !== undefined && latestMatchingOcpd !== undefined
-                          ? <span className="text-ok normal-case">(from OCPD — edit to override)</span>
-                          : <span className="text-gold normal-case">(custom)</span>}
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    value={currentFieldValue}
-                    onChange={e => setCustomCurrent(e.target.value === '' ? '' : Number(e.target.value))}
-                    className="w-full bg-surface-2 border border-border/50 px-2.5 py-1.5 rounded text-ok text-xs font-mono font-bold focus:outline-none focus:border-ok"
-                  />
-                  {panelOwnLoadCurrent === null && ocpdEquipmentType !== undefined && latestMatchingOcpd === undefined && (
-                    <p className="text-[9px] font-mono text-gold mt-1.5">
-                      No "{ocpdEquipmentType}" OCPD panel applied yet, this equipment has no Breaker Rating set in Equipment Details, and it has no directly-connected EV Chargers with a Current-mode rating — type a current above, set a Breaker Rating in Equipment Details, or go to the OCPD tab and click "Apply to CAD Sheet".
-                    </p>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5">Ambient Temp (°C)</label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={maxAmbientTemp !== undefined ? maxAmbientTemp : ''}
-                    className="w-full bg-surface-2 border border-border/50 px-2.5 py-1.5 rounded text-ok text-xs font-mono focus:outline-none cursor-not-allowed"
-                  />
-                  {maxAmbientTemp === undefined && (
-                    <p className="text-[9px] font-mono text-gold mt-1">Set in Input Tab → General Inputs → Site Conditions</p>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5">Parallel Feeders (P)</label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={activeOutputs.effectiveParallelFeeders}
-                    className="w-full bg-surface-2 border border-border/50 px-2.5 py-1.5 rounded text-ok text-xs font-mono font-bold focus:outline-none cursor-not-allowed"
-                  />
-                  {activeOutputs.effectiveParallelFeeders > 1 && (
-                    <p className="text-[9px] font-mono text-gold mt-1">Split — single run &gt; 500 KCMIL</p>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5">No. of Conductors</label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={derivedNumConductors}
-                    className="w-full bg-surface-2 border border-border/50 px-2.5 py-1.5 rounded text-ok text-xs font-mono font-bold focus:outline-none cursor-not-allowed"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="flex items-center justify-between text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5">
-                    <span>Ground Size</span>
-                    {groundType !== 'NONE' && (groundSizeOverride ? (
-                      <button
-                        type="button"
-                        onClick={() => { setGroundSizeOverride(false); setGroundSize(''); }}
-                        className="text-gold normal-case hover:underline"
-                      >
-                        Reset to Auto
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => { setGroundSize(activeOutputs.groundSize); setGroundSizeOverride(true); }}
-                        className="text-ink-muted hover:text-ok normal-case flex items-center gap-1"
-                        title="Edit ground size"
-                      >
-                        <Pencil className="w-3 h-3" /> Edit
-                      </button>
-                    ))}
-                  </label>
-                  <input
-                    type="text"
-                    readOnly={groundType === 'NONE' || !groundSizeOverride}
-                    value={groundType === 'NONE' ? 'NONE' : (groundSizeOverride ? groundSize : activeOutputs.groundSize)}
-                    onChange={e => setGroundSize(e.target.value)}
-                    className={`w-full border px-2.5 py-1.5 rounded text-xs font-mono focus:outline-none ${
-                      groundType !== 'NONE' && groundSizeOverride
-                        ? 'bg-surface-2 border-border/80 text-ink focus:border-ok'
-                        : 'bg-surface-2 border-border/50 text-ok cursor-not-allowed'
-                    }`}
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5">Neutral Size</label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={neutralOption === 'NONE' ? 'NONE' : neutralOption === 'Same as conductor' ? activeOutputs.z : (neutralSizeCustom || '—')}
-                    className="w-full bg-surface-2 border border-border/50 px-2.5 py-1.5 rounded text-ok text-xs font-mono focus:outline-none cursor-not-allowed"
-                  />
-                </div>
-              </div>
+              <table className="w-full table-fixed text-xs font-mono border-separate border-spacing-0">
+                <colgroup>
+                  <col className="w-[14%]" /><col className="w-[19.3%]" />
+                  <col className="w-[14%]" /><col className="w-[19.3%]" />
+                  <col className="w-[14%]" /><col className="w-[19.3%]" />
+                </colgroup>
+                <tbody>
+                  {renderFieldRows(autoCalcFieldRows)}
+                </tbody>
+              </table>
             </div>
 
             {isFormIncomplete && (
@@ -848,8 +1228,9 @@ export default function WireSizer({
                   : 'Enter a Current (A) value above first'}
               </p>
             )}
-            <button
+            <Button
               type="submit"
+              variant="primary"
               disabled={isFormIncomplete}
               title={
                 maxAmbientTemp === undefined
@@ -858,187 +1239,32 @@ export default function WireSizer({
                     ? 'Enter a Current (A) value above first'
                     : undefined
               }
-              className="w-full py-2 bg-ok hover:bg-ok disabled:bg-surface-2 disabled:text-ink-muted text-white rounded-lg font-mono font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all shadow-md  mt-1"
+              style={!isFormIncomplete ? { backgroundColor: 'var(--maroon-active)', borderColor: 'var(--maroon-border)', color: 'var(--text-on-accent)' } : undefined}
+              className="w-full inline-flex items-center justify-center gap-1.5 disabled:bg-surface-2 disabled:text-ink-muted disabled:border-border/50 disabled:opacity-50 mt-1 transition-all"
             >
               <Plus className="w-4 h-4" />
               {selectedCalcId ? 'Update Tag' : 'Add Tag'}
-            </button>
+            </Button>
           </form>
 
         </div>
 
-        {/* Live Output & Visual LISP Preview (Right 6 Columns) */}
-        <div className={`lg:col-span-6 flex flex-col ${compact ? "gap-2.5" : "gap-4"}`}>
-          {/* Tag list — one row per saved tag, plus Live (current form) and All Tags (combined) */}
-          <div className="flex flex-col gap-1 max-h-[220px] overflow-y-auto pr-0.5">
-            <button
-              type="button"
-              onClick={() => setPreviewMode('live')}
-              className={`w-full text-left px-2.5 py-1 text-[10px] font-mono font-bold rounded-lg border transition-all ${
-                previewMode === 'live'
-                  ? 'bg-ok text-white border-ok'
-                  : 'bg-surface-2 text-ink-muted border-border hover:text-ink'
-              }`}
-            >
-              Live
-            </button>
-            {sortedCalculations.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setPreviewMode('all')}
-                className={`w-full text-left px-2.5 py-1 text-[10px] font-mono font-bold rounded-lg border transition-all ${
-                  previewMode === 'all'
-                    ? 'bg-ok text-white border-ok'
-                    : 'bg-surface-2 text-ink-muted border-border hover:text-ink'
-                }`}
-              >
-                All Tags ({sortedCalculations.length})
-              </button>
-            )}
-            {sortedCalculations.map(calc => {
-              const isActiveTab = previewMode === calc.id || selectedCalcId === calc.id;
-              return (
-              <div
-                key={calc.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => handleSelect(calc)}
-                title="Click to edit this tag"
-                className={`w-full px-2.5 py-1 rounded-lg border transition-all flex items-center gap-2 cursor-pointer ${
-                  isActiveTab
-                    ? 'bg-ok-tint/30 border-ok/60'
-                    : 'bg-surface-2 border-border hover:border-border'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                  {editingTagCalcId === calc.id ? (
-                    <input
-                      type="text"
-                      autoFocus
-                      value={editingTagValue}
-                      onClick={e => e.stopPropagation()}
-                      onChange={e => setEditingTagValue(e.target.value)}
-                      onBlur={() => { handleRenameTag(calc.id, editingTagValue); setEditingTagCalcId(null); }}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter') { handleRenameTag(calc.id, editingTagValue); setEditingTagCalcId(null); }
-                        if (e.key === 'Escape') setEditingTagCalcId(null);
-                      }}
-                      className="bg-surface-2 border border-ok/60 rounded px-1.5 py-0.5 text-[10px] font-mono font-bold text-ink w-16 focus:outline-none shrink-0"
-                    />
-                  ) : (
-                    <span
-                      className={`text-[10px] font-mono font-bold flex items-center gap-1 shrink-0 ${isActiveTab ? 'text-white' : 'text-ink'}`}
-                      onContextMenu={e => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setEditingTagValue(calc.inputs.tagId);
-                        setEditingTagCalcId(calc.id);
-                      }}
-                    >
-                      TAG {calc.inputs.tagId}
-                      <button
-                        type="button"
-                        title="Rename tag"
-                        onClick={e => {
-                          e.stopPropagation();
-                          setEditingTagValue(calc.inputs.tagId);
-                          setEditingTagCalcId(calc.id);
-                        }}
-                        className="text-ink-muted hover:text-ok transition-all"
-                      >
-                        <Pencil className="w-2.5 h-2.5" />
-                      </button>
-                    </span>
-                  )}
-                  <span className="text-[9px] font-mono text-ink-muted truncate">
-                    {calc.inputs.equipmentType || 'Panel'} &bull; <span className="text-ok font-bold">{calc.outputs.z}</span> {calc.inputs.material} &bull; GND <span className="text-ink font-bold">{calc.outputs.groundSize || '—'}</span> ({calc.outputs.groundType || 'EGC'})
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  title="Delete Tag"
-                  onClick={(e) => { e.stopPropagation(); handleDelete(calc.id); }}
-                  className="text-ink-muted hover:text-danger transition-all shrink-0"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              </div>
-              );
-            })}
-            <button
-              type="button"
-              onClick={handleNewTag}
-              title="Start a new tag"
-              className="w-full px-2.5 py-1 text-[10px] font-mono font-bold rounded-lg border border-dashed border-border text-ink-muted hover:text-ok hover:border-ok/50 transition-all flex items-center gap-1"
-            >
-              <Plus className="w-3 h-3" />
-              Add Tag
-            </button>
+        {/* Live Output & Visual LISP Preview — rendered inline as the Right 6 Columns (tag
+            selector + preview together), unless previewPortalEl points the preview-only part at
+            a sticky sidebar elsewhere (tagSelectorContent then moves up next to the form above). */}
+        {!previewPortalEl && (
+          <div className={`lg:col-span-6 flex flex-col ${compact ? "gap-2.5" : "gap-4"}`}>
+            {tagSelectorContent}
+            {previewOnlyContent}
           </div>
-
-          {!hidePreview && (
-            <>
-              {/* Main Output Preview Card */}
-              <div className={`bg-surface-2/90 border border-ok/40 rounded-xl flex flex-col gap-3 shadow-xl ${compact ? "p-2.5" : "p-4"}`}>
-                <div className="flex items-center justify-between border-b border-border pb-2">
-                  <span className="text-xs font-bold font-mono text-ok uppercase flex items-center gap-1.5">
-                    <Info className="w-4 h-4 text-ok" />
-                    {previewMode === 'live' ? 'Live Electrical Calculation Output' : previewMode === 'all' ? 'All Tags — Combined Output' : 'Saved Tag Output'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleCopyPlain}
-                    className="px-2.5 py-1 bg-surface-2 hover:bg-surface-2 text-ink font-mono text-xs rounded transition-all flex items-center gap-1 border border-border"
-                  >
-                    {copiedPlain ? <Check className="w-3.5 h-3.5 text-ok" /> : <Copy className="w-3.5 h-3.5" />}
-                    {copiedPlain ? "Copied!" : "Copy Text"}
-                  </button>
-                </div>
-
-                {/* Rendered Text Box */}
-                <div className={`bg-surface-2 border border-border rounded-xl font-mono text-xs text-ink leading-relaxed tracking-wide select-all overflow-y-auto ${compact ? "p-2.5 max-h-[180px]" : "p-4 max-h-[300px]"}`}>
-                  <pre className="whitespace-pre-wrap">{previewRawText}</pre>
-                </div>
-              </div>
-
-              {/* Formatted AutoLISP MText Code Box — collapsed by default, only needed when pasting into BricsCAD */}
-              <div className={`bg-surface-2/60 border border-border rounded-xl flex flex-col gap-2 ${compact ? "p-2.5" : "p-4"}`}>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold font-mono text-ink uppercase flex items-center gap-1">
-                    Visual LISP MText Output (AutoCAD / BricsCAD Format)
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    {showLispCode && (
-                      <button
-                        type="button"
-                        onClick={handleCopyMText}
-                        className="px-2.5 py-1 bg-surface-2 hover:bg-surface-2 text-ink font-mono text-xs rounded transition-all flex items-center gap-1 border border-border"
-                      >
-                        {copiedMText ? <Check className="w-3.5 h-3.5 text-ok" /> : <Copy className="w-3.5 h-3.5" />}
-                        {copiedMText ? "Copied!" : "Copy LISP MText"}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setShowLispCode(v => !v)}
-                      className="px-2.5 py-1 bg-surface-2 hover:bg-surface-2 text-ink font-mono text-xs rounded transition-all border border-border"
-                    >
-                      {showLispCode ? "Hide" : "Show LISP MText"}
-                    </button>
-                  </div>
-                </div>
-                {showLispCode && (
-                  <RichMtextEditor
-                    value={editableMText}
-                    onChange={handleMTextEdit}
-                    rows={compact ? 3 : 6}
-                  />
-                )}
-              </div>
-            </>
-          )}
-        </div>
+        )}
       </div>
+      {previewPortalEl && createPortal(
+        <div className={`flex flex-col ${compact ? "gap-2.5" : "gap-4"}`}>
+          {previewOnlyContent}
+        </div>,
+        previewPortalEl
+      )}
     </div>
   );
 }

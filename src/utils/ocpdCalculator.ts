@@ -19,15 +19,22 @@ export function getNextStandardOcpdRating(minAmps: number): number {
 
 /**
  * OCPD Load Calculation — two equipment types share the same Power/Current formula shape,
- * differing only in whether the load is aggregated across NO. OF CHARGERS:
+ * differing only in whether the load is aggregated across NO. OF CHARGERS. Both the feeder
+ * (Distribution Panel) and the single charger's own branch circuit are sized off the same
+ * NEC 625.41 rule (overcurrent device/conductors not less than 125% of maximum load) — 1.25 is
+ * applied to the WHOLE current/power result, never partway through:
  *
- * EV Distribution Panel (aggregate, feeds multiple chargers) [PER 625.40]:
- *   =(MAX CHARGER POWER (VA) X NO. OF CHARGERS)/(V X 1.732) X 1.25
+ * EV Distribution Panel (aggregate, feeds multiple chargers) [PER 625.41]:
+ *   =((MAX CHARGER POWER (kVA) X NO. OF CHARGERS)/(V X 1.732)) X 1.25
  *   =(CHARGER RATED CURRENT (A) X NO. OF CHARGERS) X 1.25
  *
- * EV Charger (single charger's own branch circuit, no charger-count multiplier) [PER 690.52]:
- *   =(MAX CHARGER POWER) / (V X 1.732) X 1.25
+ * EV Charger (single charger's own branch circuit, no charger-count multiplier) [PER 625.41]:
+ *   =((MAX CHARGER POWER (kVA))/(V X 1.732)) X 1.25
  *   =(CHARGER RATED CURRENT (A)) X 1.25
+ *
+ * MAX CHARGER POWER is entered/stored in VA (maxChargerPowerVa) for the actual math — only the
+ * printed formula text above scales it to kVA for readability (e.g. 266000 -> "266kVA"), matching
+ * how this reads on a real engineering calc sheet.
  */
 export function calculateOcpd(inputs: OcpdCalculationInputs): OcpdCalculationOutputs {
   const {
@@ -47,7 +54,7 @@ export function calculateOcpd(inputs: OcpdCalculationInputs): OcpdCalculationOut
   // The panel aggregates every charger's load; a single charger's own branch circuit doesn't.
   const effectiveChargerCount = isPanel ? numChargers : 1;
 
-  const defaultCodeRef = isPanel ? '625.40' : '690.52';
+  const defaultCodeRef = '625.41';
   const codeReference = inputs.codeReference && inputs.codeReference.trim() ? inputs.codeReference.trim() : defaultCodeRef;
 
   let totalApparentPowerVa = 0;
@@ -90,6 +97,10 @@ export function calculateOcpd(inputs: OcpdCalculationInputs): OcpdCalculationOut
   const minAmpsStr = (Math.round(totalMinRequiredAmps * 100) / 100).toFixed(2);
   const voltageStr = voltage.toString();
   const phaseFactorStr = isThreePhase !== false ? '1.732' : '1.0';
+  // Displayed in kVA (matching how MAX CHARGER POWER reads on a real engineering calc sheet) even
+  // though maxChargerPowerVa itself stays in VA for the actual math — only the printed formula
+  // text is scaled, e.g. 266000 -> "266kVA".
+  const maxChargerPowerKvaStr = (maxChargerPowerVa / 1000).toString();
 
   let formulaTemplateLine = '';
   let calculatedValuesLine = '';
@@ -104,11 +115,11 @@ export function calculateOcpd(inputs: OcpdCalculationInputs): OcpdCalculationOut
     }
   } else {
     if (isPanel) {
-      formulaTemplateLine = `=(MAX CHARGER POWER (VA) X NO. OF CHARGERS)/(${voltageStr} X ${phaseFactorStr}) X ${continuousFactor} [PER ${codeReference}]`;
-      calculatedValuesLine = `=(${maxChargerPowerVa} X ${effectiveChargerCount})/(${voltageStr} X ${phaseFactorStr}) X ${continuousFactor} = ${minAmpsStr}A = ${selectedAmpacity}A OCPD LOAD CALCULATIONS`;
+      formulaTemplateLine = `=((MAX CHARGER POWER (kVA) X NO. OF CHARGERS)/(${voltageStr} X ${phaseFactorStr})) X ${continuousFactor} [PER ${codeReference}]`;
+      calculatedValuesLine = `=((${maxChargerPowerKvaStr}kVA X ${effectiveChargerCount})/(${voltageStr} X ${phaseFactorStr})) X ${continuousFactor} = ${minAmpsStr}A = ${selectedAmpacity}A OCPD LOAD CALCULATIONS`;
     } else {
-      formulaTemplateLine = `=(MAX CHARGER POWER) / (${voltageStr} X ${phaseFactorStr}) X ${continuousFactor} [PER ${codeReference}]`;
-      calculatedValuesLine = `=(${maxChargerPowerVa}) / (${voltageStr} X ${phaseFactorStr}) X ${continuousFactor} = ${minAmpsStr}A = ${selectedAmpacity}A OCPD`;
+      formulaTemplateLine = `=((MAX CHARGER POWER (kVA))/(${voltageStr} X ${phaseFactorStr})) X ${continuousFactor} [PER ${codeReference}]`;
+      calculatedValuesLine = `=((${maxChargerPowerKvaStr}kVA)/(${voltageStr} X ${phaseFactorStr})) X ${continuousFactor} = ${minAmpsStr}A = ${selectedAmpacity}A OCPD`;
     }
   }
 

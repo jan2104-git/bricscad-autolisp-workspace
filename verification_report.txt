@@ -2,14 +2,18 @@
 Drawing: Drawing1.dwg
 
 
-[SLD-EQ] Placing 2 equipment node(s), touching directly — no wires...
+[SLD-EQ] Placing 4 equipment node(s), touching directly — no wires...
 
 [SLD] NOTE: Block 'TRANSFORMERS' already exists in this drawing — reusing it as-is, NOT re-imported from 'C:\Users\IL010599\OneDrive - Illumine Industries Private Limited\00\PROJECTS\BLOCKS\BLOCKS.dwg'. If it looks wrong/empty, that pre-existing definition (not your library file) is the problem — purge it and regenerate.
 
-[SLD-EQ] OK: 'TRANSFORMERS' placed for sld-1785482606252.
+[SLD-EQ] OK: 'TRANSFORMERS' placed for sld-1785923818388.
 
 [SLD] NOTE: Block 'UTILITY_METER' already exists in this drawing — reusing it as-is, NOT re-imported from 'C:\Users\IL010599\OneDrive - Illumine Industries Private Limited\00\PROJECTS\BLOCKS\BLOCKS.dwg'. If it looks wrong/empty, that pre-existing definition (not your library file) is the problem — purge it and regenerate.
 
-[SLD-EQ] OK: 'UTILITY_METER' placed for sld-1785475552108.
+[SLD-EQ] OK: 'UTILITY_METER' placed for sld-1785923818797.
+
+[SLD] MISSING: Block 'EVCS_PANEL' not found inside library file 'C:\Users\IL010599\OneDrive - Illumine Industries Private Limited\00\PROJECTS\BLOCKS\BLOCKS.dwg' — check the exact name in that file's Blocks panel (case/spacing must match exactly).
+
+[SLD-EQ] SKIPPED: Block 'EVCS_PANEL' still not available — insert skipped.
 
 [SLD-EQ] OK: Created viewport on E-03 framing the model-space SLD.

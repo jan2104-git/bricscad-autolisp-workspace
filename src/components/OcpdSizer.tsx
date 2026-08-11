@@ -5,6 +5,9 @@ import { SldEquipmentNode } from '../types/sld';
 import { calculateOcpd, STANDARD_OCPD_RATINGS } from '../utils/ocpdCalculator';
 import { ShieldCheck, Copy, Check, Info, FileText, Eye, EyeOff, AlertTriangle } from 'lucide-react';
 import RichMtextEditor from './RichMtextEditor';
+import Card from './ui/Card';
+import Button from './ui/Button';
+import { clampPopupX, clampPopupY } from '../utils/popupPosition';
 
 interface OcpdSizerProps {
   layout: LayoutConfig;
@@ -16,6 +19,7 @@ interface OcpdSizerProps {
   updateProjectInfo: (info: ProjectInfo) => void;
   compact?: boolean;
   hidePreview?: boolean; // Input Tab mode — inputs only; right-click the panel header to reveal the calculation preview
+  hideCombinedPreview?: boolean; // Hides just the bottom "Combined OCPD Preview" + raw MText blocks — for when that same combined output is already shown elsewhere (e.g. the Electric Calculations tab's sticky preview sidebar), so it isn't duplicated here
 }
 
 interface OcpdResultPanelProps {
@@ -45,16 +49,21 @@ interface OcpdResultPanelProps {
   // WHY (no chargers connected yet / mismatched specs across chargers / mismatched specs across
   // panels), covering the single-panel case too, not just when multiple are selected.
   syncDiagnostic?: string | null;
+  // Collapses this card down to just its header — a separate on/off switch per card (Panel vs
+  // Charger) so a project that only needs one of the two OCPD calcs can declutter the other
+  // without losing whatever's already been entered/applied there.
+  hidden?: boolean;
+  onToggleHidden?: () => void;
 }
 
 // Renders one equipment type's OCPD result — charger current/count come from the manual entry
 // fields above (resolved once in OcpdSizer below), so this panel is pure output: NO. OF
-// CHARGERS only matters for the Distribution Panel feeder (625.40), nothing extra for the
-// single charger branch circuit (690.52).
+// CHARGERS only matters for the Distribution Panel feeder, nothing extra for the single
+// charger branch circuit. Both are sized per NEC 625.41.
 function OcpdResultPanel({
   equipmentType, inputMode, chargerCurrentAmps, maxChargerPowerVa, numChargers, voltage,
   layout, layouts, selectedLayoutIndex, updateLayouts, saveLispToDisk, projectInfo, updateProjectInfo, compact, hidePreview,
-  panelOptions, selectedPanelNodeIds, onTogglePanelNode, syncDiagnostic
+  panelOptions, selectedPanelNodeIds, onTogglePanelNode, syncDiagnostic, hidden, onToggleHidden
 }: OcpdResultPanelProps) {
   const isPanel = equipmentType === 'EV Distribution Panel';
   const selectedIds = selectedPanelNodeIds || [];
@@ -162,26 +171,64 @@ function OcpdResultPanel({
   };
 
   return (
-    <div className={`bg-surface-2/60 border border-border/80 rounded-xl flex flex-col ${compact ? "p-2.5 gap-2.5" : "p-4 gap-4"}`}>
+    <Card className={`flex flex-col ${compact ? "gap-2.5 !p-2.5" : "gap-4"}`}>
       <div
         onContextMenu={(e) => {
           if (!hidePreview) return;
           e.preventDefault();
-          setPreviewMenu({ x: e.clientX, y: e.clientY });
+          setPreviewMenu({ x: clampPopupX(e.clientX), y: clampPopupY(e.clientY) });
         }}
         title={hidePreview ? "Right-click to show/hide preview" : undefined}
         className={`flex items-center justify-between border-b border-border/50 ${compact ? "pb-1.5" : "pb-2"} ${hidePreview ? "cursor-context-menu" : ""}`}
       >
-        <h4 className={`font-mono font-bold text-ok uppercase tracking-wider flex items-center gap-1.5 ${compact ? "text-[11px]" : "text-xs"}`}>
+        <h4 className={`font-display font-semibold text-ok flex items-center gap-1.5 ${compact ? "text-[13px]" : "text-[15px]"}`}>
           <ShieldCheck className="w-3.5 h-3.5" />
           {equipmentType}
         </h4>
-        <span className="text-[9px] font-mono text-ink-muted">{isPanel ? 'PER 625.40' : 'PER 690.52'}</span>
+        <div className="flex items-center gap-3">
+          {!hidden && showPreview ? (
+            <>
+              <span className="text-[10px] font-mono text-ink-muted whitespace-nowrap">
+                Req <strong className="text-sky-600 dark:text-sky-300">{activeOutputs.totalMinRequiredAmps.toFixed(2)}A</strong>
+              </span>
+              <span className="text-[10px] font-mono text-ink-muted flex items-center gap-1 whitespace-nowrap">
+                Brk <strong className="text-ok">{activeOutputs.selectedAmpacity}A</strong>
+                <select
+                  value={upsizeAmps}
+                  onClick={e => e.stopPropagation()}
+                  onChange={e => setUpsizeAmps(e.target.value === '' ? '' : Number(e.target.value))}
+                  title="Upsize to a larger standard breaker"
+                  className="bg-surface-2 border border-border focus:border-accent px-1 py-0.5 rounded text-ink text-[9px] font-mono focus:outline-none"
+                >
+                  <option value="">Auto</option>
+                  {STANDARD_OCPD_RATINGS.filter(r => r >= activeOutputs.totalMinRequiredAmps).map(r => (
+                    <option key={r} value={r}>{r}A</option>
+                  ))}
+                </select>
+              </span>
+            </>
+          ) : (
+            <span className="text-[9px] font-mono text-ink-muted">PER NEC 625.41</span>
+          )}
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onToggleHidden?.(); }}
+            title={hidden ? "Show this OCPD calculation" : "Hide this OCPD calculation"}
+            className="text-ink-muted hover:text-ok transition-all"
+          >
+            {hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+          </button>
+        </div>
       </div>
 
+      {hidden ? (
+        <p className="text-[10px] font-mono text-ink-muted italic text-center py-1.5">
+          Hidden — click the eye icon above to show this calculation again.
+        </p>
+      ) : (
+      <>
       {isPanel && (
         <div>
-          <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Panel / Sub Panel (pick more than one only if they share the same rating)</label>
           {panelOptions && panelOptions.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
               {panelOptions.map(p => {
@@ -200,49 +247,30 @@ function OcpdResultPanel({
                 );
               })}
             </div>
-          ) : (
-            <p className="text-[9px] font-mono text-gold">No Panel/Sub Panel added yet — add one in Equipment Details first.</p>
-          )}
-          {syncDiagnostic ? (
+          ) : null}
+          {syncDiagnostic && (
             <p className="text-[9px] font-mono text-gold mt-1.5 flex items-center gap-1">
               <AlertTriangle className="w-3 h-3 shrink-0" />
               {syncDiagnostic}
             </p>
-          ) : (
-            <p className="text-[9px] font-mono text-ink-muted mt-1">
-              Each selected panel gets its own separate result, scoped to only the EV Chargers wired directly to it — not every panel on the sheet.
-            </p>
           )}
         </div>
       )}
 
-      {!compact && showPreview && (
-        <div className="bg-surface-2 border border-border p-3 rounded-lg font-mono text-[11px] text-ink leading-relaxed select-all">
+      {showPreview && (
+        // Capped + its own scroll in compact mode so a long preview grows the CARD's internal
+        // scroll instead of pushing the whole OCPD step taller than the screen.
+        <div className={`bg-surface-2 border border-border rounded-lg font-mono text-[11px] text-ink leading-relaxed select-all ${compact ? "p-2 max-h-[110px] overflow-y-auto" : "p-3"}`}>
           <pre className="whitespace-pre-wrap">{activeOutputs.plainSummaryText}</pre>
         </div>
       )}
 
-      {showPreview ? (
-        <div className={`flex items-center justify-between text-xs font-mono bg-surface-2 rounded-lg border border-border ${compact ? "px-2.5 py-1.5" : "px-3 py-2"}`}>
-          <span className="text-ink-muted">Required: <strong className="text-sky-600 dark:text-sky-300">{activeOutputs.totalMinRequiredAmps.toFixed(2)} A</strong></span>
-          <span className="text-ink-muted flex items-center gap-1.5">
-            Breaker: <strong className="text-ok">{activeOutputs.selectedAmpacity} A</strong>
-            <select
-              value={upsizeAmps}
-              onChange={e => setUpsizeAmps(e.target.value === '' ? '' : Number(e.target.value))}
-              title="Upsize to a larger standard breaker"
-              className="bg-surface-2 border border-border focus:border-ok px-1.5 py-0.5 rounded text-ink text-[10px] font-mono focus:outline-none"
-            >
-              <option value="">Auto</option>
-              {STANDARD_OCPD_RATINGS.filter(r => r >= activeOutputs.totalMinRequiredAmps).map(r => (
-                <option key={r} value={r}>{r}A</option>
-              ))}
-            </select>
-          </span>
-        </div>
-      ) : (
+      {/* Required/Breaker now live in the header (top-right, next to the hide toggle) — this
+          placeholder only shows in hidePreview mode before the user reveals the preview, since
+          Required/Breaker are hidden along with everything else until then. */}
+      {!showPreview && (
         <div
-          onContextMenu={(e) => { e.preventDefault(); setPreviewMenu({ x: e.clientX, y: e.clientY }); }}
+          onContextMenu={(e) => { e.preventDefault(); setPreviewMenu({ x: clampPopupX(e.clientX), y: clampPopupY(e.clientY) }); }}
           title="Right-click to show preview"
           className="flex items-center justify-center gap-1.5 text-[10px] font-mono text-ink-muted bg-surface-2/60 border border-dashed border-border rounded-lg px-3 py-2 cursor-context-menu"
         >
@@ -270,29 +298,31 @@ function OcpdResultPanel({
         </>
       )}
 
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
+      <div className={`flex items-center ${compact ? "gap-1.5" : "gap-2"}`}>
+        <Button
+          variant="ok"
           onClick={handleApply}
           disabled={isFormIncomplete}
-          className={`flex-1 bg-ok hover:bg-ok disabled:bg-surface-2 disabled:text-ink-muted text-white rounded-lg font-mono font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all shadow-md  ${compact ? "py-1.5 text-[11px]" : "py-2 text-xs"}`}
+          className={`flex-1 inline-flex items-center justify-center gap-1.5 disabled:bg-surface-2 disabled:text-ink-muted ${compact ? "!px-2.5 !py-1 !text-[10px]" : ""}`}
         >
-          <FileText className="w-4 h-4" />
+          <FileText className={compact ? "w-3 h-3" : "w-4 h-4"} />
           Apply to CAD Sheet
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="ghost"
           onClick={handleCopyPlain}
-          className={`bg-surface-2 hover:bg-surface-2 text-ink font-mono text-xs rounded-lg transition-all flex items-center gap-1 border border-border ${compact ? "px-2 py-1.5" : "px-2.5 py-2"}`}
+          className={`inline-flex items-center gap-1 ${compact ? "!px-1.5 !py-1" : ""}`}
         >
-          {copiedPlain ? <Check className="w-3.5 h-3.5 text-ok" /> : <Copy className="w-3.5 h-3.5" />}
-        </button>
+          {copiedPlain ? <Check className={compact ? "w-3 h-3 text-ok" : "w-3.5 h-3.5 text-ok"} /> : <Copy className={compact ? "w-3 h-3" : "w-3.5 h-3.5"} />}
+        </Button>
       </div>
-    </div>
+      </>
+      )}
+    </Card>
   );
 }
 
-export default function OcpdSizer({ layout, layouts, selectedLayoutIndex, updateLayouts, saveLispToDisk, projectInfo, updateProjectInfo, compact, hidePreview }: OcpdSizerProps) {
+export default function OcpdSizer({ layout, layouts, selectedLayoutIndex, updateLayouts, saveLispToDisk, projectInfo, updateProjectInfo, compact, hidePreview, hideCombinedPreview }: OcpdSizerProps) {
   const e03Nodes = layouts.find(l => l.name === 'E-03')?.sldEquipment?.nodes || [];
   const evChargerNodes = e03Nodes.filter((n: SldEquipmentNode) => n.kind === 'evCharger');
   // Only panels/sub panels an EV Charger is actually wired to belong in the EV Distribution Panel
@@ -303,8 +333,8 @@ export default function OcpdSizer({ layout, layouts, selectedLayoutIndex, update
   );
   const VOLTAGE_MAP: Record<string, number> = { '120/240': 240, '208Y/120': 208, '480Y/277': 480 };
   const OCPD_KIND_LABEL: Record<string, string> = { panel: 'Panel', subPanel: 'Sub Panel' };
-  // EV Chargers/Transformers/Meters have no dedicated name field — fall back to the tag ID so
-  // multiple unnamed panels are still distinguishable in the picker below.
+  // EV Chargers/Transformers have no dedicated name field — fall back to the tag ID so multiple
+  // unnamed panels are still distinguishable in the picker below.
   const panelNodeLabel = (n: SldEquipmentNode) =>
     n.name || (n.tagName ? `${OCPD_KIND_LABEL[n.kind] || 'Panel'} ${n.tagName}` : (OCPD_KIND_LABEL[n.kind] || 'Panel'));
   const panelOptions = panelNodesForOcpd.map(n => ({ id: n.id, label: panelNodeLabel(n) }));
@@ -375,7 +405,9 @@ export default function OcpdSizer({ layout, layouts, selectedLayoutIndex, update
     setChargerCurrentAmps(chargerCalc?.inputs.chargerCurrentAmps || '');
     setMaxChargerPowerVa(chargerCalc?.inputs.maxChargerPowerVa || '');
     setNumChargers(panelCalc?.inputs.numChargers || '');
-    setVoltage(panelCalc?.inputs.voltage || chargerCalc?.inputs.voltage || 208);
+    // Voltage is NOT restored from the saved calc here — it's derived live below (liveVoltage)
+    // from the selected node's own current systemVoltage on every render, so it can never go
+    // stale behind whatever was true the last time OCPD was Applied.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layout.name]);
 
@@ -401,7 +433,7 @@ export default function OcpdSizer({ layout, layouts, selectedLayoutIndex, update
   // chargers connected yet, or that panel's own chargers disagree with each other), not just
   // when multiple selected panels disagree with each other. Previously this silently failed with
   // no visible warning whenever exactly one panel was selected, leaving Charger Current showing
-  // whatever a totally unrelated single-charger (690.52) calc had last saved.
+  // whatever a totally unrelated single-charger branch-circuit calc had last saved.
   const syncDiagnostic: string | null = (() => {
     if (selectedPanelNodeIds.length === 0 || allSpecsMatch) return null;
     if (selectedPanelNodeIds.length > 1) {
@@ -422,19 +454,32 @@ export default function OcpdSizer({ layout, layouts, selectedLayoutIndex, update
       else setChargerCurrentAmps(spec.value);
       setNumChargers(spec.count);
     }
-    const selectedVoltages = new Set(
-      panelNodesForOcpd.filter(n => selectedPanelNodeIds.includes(n.id)).map(n => n.systemVoltage || '208Y/120')
-    );
-    if (selectedVoltages.size === 1) {
-      setVoltage(VOLTAGE_MAP[[...selectedVoltages][0]] ?? 208);
-    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [JSON.stringify(e03Nodes), JSON.stringify(selectedPanelNodeIds)]);
 
+  // Panel Voltage tracks the selected node's own live systemVoltage on every render (not via a
+  // delayed effect) so it can never lag behind an edit made in Equipment Details, regardless of
+  // effect ordering/timing — computed fresh, falls back to manual entry (voltage state) only when
+  // nothing's selected yet or multiple selected panels disagree on voltage.
+  const selectedVoltages = new Set(
+    panelNodesForOcpd.filter(n => selectedPanelNodeIds.includes(n.id)).map(n => n.systemVoltage || '208Y/120')
+  );
+  const liveVoltage = selectedVoltages.size === 1 ? VOLTAGE_MAP[[...selectedVoltages][0]] ?? 208 : undefined;
+  const effectiveVoltage = liveVoltage ?? voltage;
+
   const sharedPanelProps = {
-    inputMode, chargerCurrentAmps, maxChargerPowerVa, numChargers, voltage,
+    inputMode, chargerCurrentAmps, maxChargerPowerVa, numChargers, voltage: effectiveVoltage,
     layout, layouts, selectedLayoutIndex, updateLayouts, saveLispToDisk, projectInfo, updateProjectInfo, compact, hidePreview
   };
+
+  // Per-card hide/show — plain UI state (not persisted to the layout), since it's purely a
+  // web-side declutter toggle and doesn't affect what's Applied to the CAD sheet.
+  const [hidePanelCard, setHidePanelCard] = useState(false);
+  const [hideChargerCard, setHideChargerCard] = useState(false);
+  // Raw MTEXT (with \f.../\L.../\l control codes) is what actually gets embedded in the LISP
+  // file — not what you want to look at day-to-day, since each card's own plain-text preview
+  // above already shows the readable version. Tucked behind a toggle, collapsed by default.
+  const [showRawMText, setShowRawMText] = useState(false);
 
   return (
     <div className={`bg-surface-2/90 border border-border rounded-2xl shadow-2xl flex flex-col ${compact ? "p-3 gap-3" : "p-5 gap-6"}`}>
@@ -444,77 +489,92 @@ export default function OcpdSizer({ layout, layouts, selectedLayoutIndex, update
         </div>
         <div>
           <h3 className={`font-bold text-ink ${compact ? "text-sm" : "text-base"}`}>OCPD Load Calculations</h3>
-          {!compact && (
-            <p className="text-xs text-ink-muted font-mono">
-              Both always apply to this sheet — the Distribution Panel feeder and one charger's own branch circuit. Charger spec and panel voltage are entered below.
-            </p>
-          )}
         </div>
       </div>
 
-      <div className="bg-surface-2/60 border border-border/80 rounded-xl p-3 grid grid-cols-2 md:grid-cols-4 gap-2.5">
+      {/* Inputs run down a narrow left column instead of a full-width row — frees the row's
+          height back to the two result cards beside it, which is what actually needs the room,
+          so the whole OCPD step fits on screen without scrolling. */}
+      <div className={`flex flex-col lg:flex-row items-start ${compact ? "gap-3" : "gap-6"}`}>
+      <div className="bg-surface-2/60 border border-border/80 rounded-xl p-2 flex flex-col gap-2 w-full lg:w-56 shrink-0">
         <div>
-          <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Panel Voltage</label>
+          <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-0.5">
+            Panel Voltage{liveVoltage !== undefined ? ' (Auto)' : ''}
+          </label>
           <select
-            value={voltage}
+            value={effectiveVoltage}
             onChange={e => setVoltage(Number(e.target.value))}
-            className="w-full bg-surface-2 border border-border/80 px-2 py-1.5 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono font-bold"
+            disabled={liveVoltage !== undefined}
+            title={liveVoltage !== undefined ? "Tracks the selected panel's own System Voltage in Equipment Details — change it there" : undefined}
+            className={`w-full border border-border/80 px-2 py-1 rounded focus:outline-none focus:border-accent text-xs font-mono font-bold ${
+              liveVoltage !== undefined ? 'bg-ok-tint/60 text-ok cursor-not-allowed' : 'bg-surface-2 text-ink'
+            }`}
           >
             <option value={240}>1Ø 120/240V</option>
-            <option value={208}>1Ø 208Y/120V</option>
+            <option value={208}>3Ø 208Y/120V</option>
             <option value={480}>3Ø 480Y/277V</option>
           </select>
         </div>
         <div>
-          <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Charger Input Mode</label>
+          <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-0.5">Charger Input Mode</label>
           <div className="grid grid-cols-2 gap-1 bg-surface-2 p-0.5 rounded-lg border border-border">
             {(['Current', 'Power'] as OcpdInputMode[]).map(mode => (
               <button
                 key={mode}
                 type="button"
                 onClick={() => setInputMode(mode)}
-                className={`px-2 py-1 rounded font-mono font-bold text-[10px] transition-all ${
-                  inputMode === mode ? 'bg-ok text-white' : 'text-ink-muted hover:text-ink'
+                title={mode === 'Current' ? 'Current (A)' : 'Power (VA)'}
+                className={`px-1 py-1 rounded font-mono font-bold text-[9px] leading-tight whitespace-nowrap overflow-hidden text-ellipsis transition-all cursor-pointer ${
+                  inputMode === mode
+                    ? 'option-block-opened'
+                    : 'bg-surface-2/60 text-ink-muted option-block-hovered border border-transparent'
                 }`}
               >
-                {mode === 'Current' ? 'Current (A)' : 'Power (VA)'}
+                {mode}
               </button>
             ))}
           </div>
         </div>
         {inputMode === 'Power' ? (
           <div>
-            <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Charger Power (VA)</label>
+            <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-0.5">Charger Power (kVA)</label>
             <input
               type="number"
-              value={maxChargerPowerVa}
-              onChange={e => setMaxChargerPowerVa(e.target.value === '' ? '' : Number(e.target.value))}
-              className="w-full bg-surface-2 border border-border/80 px-2 py-1.5 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono"
+              step="any"
+              required
+              value={maxChargerPowerVa === '' ? '' : maxChargerPowerVa / 1000}
+              onChange={e => setMaxChargerPowerVa(e.target.value === '' ? '' : Number(e.target.value) * 1000)}
+              title="Entered in kVA — stored/used everywhere downstream in VA"
+              className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono"
             />
           </div>
         ) : (
           <div>
-            <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Charger Current (A)</label>
+            <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-0.5">Charger Current (A)</label>
             <input
               type="number"
+              required
               value={chargerCurrentAmps}
               onChange={e => setChargerCurrentAmps(e.target.value === '' ? '' : Number(e.target.value))}
-              className="w-full bg-surface-2 border border-border/80 px-2 py-1.5 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono"
+              className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono"
             />
           </div>
         )}
         <div>
-          <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">No. of Chargers</label>
+          <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-0.5">No. of Chargers</label>
           <input
             type="number"
+            required
             value={numChargers}
             onChange={e => setNumChargers(e.target.value === '' ? '' : Number(e.target.value))}
-            className="w-full bg-surface-2 border border-border/80 px-2 py-1.5 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono"
+            className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono"
           />
         </div>
       </div>
 
-      <div className={`grid grid-cols-1 lg:grid-cols-2 ${compact ? "gap-3" : "gap-6"}`}>
+      {/* Stacked, not side-by-side — EV Charger reads more naturally directly below the Panel
+          calculation it feeds into than as a separate column next to it. */}
+      <div className={`flex flex-col flex-1 min-w-0 w-full ${compact ? "gap-3" : "gap-6"}`}>
         <OcpdResultPanel
           equipmentType="EV Distribution Panel"
           {...sharedPanelProps}
@@ -522,26 +582,55 @@ export default function OcpdSizer({ layout, layouts, selectedLayoutIndex, update
           selectedPanelNodeIds={selectedPanelNodeIds}
           onTogglePanelNode={togglePanelNode}
           syncDiagnostic={syncDiagnostic}
+          hidden={hidePanelCard}
+          onToggleHidden={() => setHidePanelCard(v => !v)}
         />
-        <OcpdResultPanel equipmentType="EV Charger" {...sharedPanelProps} />
+        <OcpdResultPanel
+          equipmentType="EV Charger"
+          {...sharedPanelProps}
+          hidden={hideChargerCard}
+          onToggleHidden={() => setHideChargerCard(v => !v)}
+        />
       </div>
-
-      {!hidePreview && (layout.ocpdCalculationText ?? '') !== '' && (
-        <div className={`bg-surface-2/60 border border-border rounded-xl flex flex-col gap-2 ${compact ? "p-2.5" : "p-4"}`}>
-          <span className="text-xs font-bold font-mono text-ink uppercase flex items-center gap-1">
-            Combined OCPD MText Output
-          </span>
-          <RichMtextEditor
-            value={layout.ocpdCalculationText || ''}
-            onChange={next => {
-              const updated = [...layouts];
-              updated[selectedLayoutIndex] = { ...layout, ocpdCalculationText: next };
-              updateLayouts(updated, false);
-              saveLispToDisk(updated);
-            }}
-            rows={compact ? 4 : 8}
-            hideToolbar
-          />
+      </div>
+      {!hidePreview && !hideCombinedPreview && (layout.ocpdCalculations || []).length > 0 && (
+        // Combined plain-text preview — both Applied cards' readable output stacked together,
+        // same "All Tags combined" idea Wire Calculations uses, not the raw MTEXT control codes.
+        <div className={`preview-card border rounded-xl flex flex-col gap-2 ${compact ? "p-2.5" : "p-4"}`}>
+          <span className="text-xs font-bold font-mono text-ink uppercase">Combined OCPD Preview</span>
+          <div className="bg-surface-2 border border-border p-3 rounded-lg font-mono text-[11px] text-ink leading-relaxed select-all">
+            <pre className="whitespace-pre-wrap">
+              {(layout.ocpdCalculations || []).map(c => c.outputs.plainSummaryText).join('\n\n')}
+            </pre>
+          </div>
+        </div>
+      )}
+      {!hidePreview && !hideCombinedPreview && (
+        <div className={`preview-card border rounded-xl flex flex-col gap-2 ${compact ? "p-2.5" : "p-4"}`}>
+          <button
+            type="button"
+            onClick={() => setShowRawMText(v => !v)}
+            className="text-xs font-bold font-mono text-ink-muted hover:text-ink uppercase flex items-center justify-between transition-all"
+          >
+            <span>{showRawMText ? "Hide" : "Show"} Raw LISP MText (advanced — not the CAD preview)</span>
+          </button>
+          {showRawMText && (
+            <RichMtextEditor
+              hideToolbar
+              value={
+                (layout.ocpdCalculationText ?? '').trim() !== ''
+                  ? (layout.ocpdCalculationText || '')
+                  : 'NO OCPD CALCULATION APPLIED YET\n\nEnter Charger Current / Panel details above and click "Apply to CAD Sheet" to generate the OCPD MText output preview here.'
+              }
+              onChange={next => {
+                const updated = [...layouts];
+                updated[selectedLayoutIndex] = { ...layout, ocpdCalculationText: next };
+                updateLayouts(updated, false);
+                saveLispToDisk(updated);
+              }}
+              rows={compact ? 4 : 8}
+            />
+          )}
         </div>
       )}
     </div>

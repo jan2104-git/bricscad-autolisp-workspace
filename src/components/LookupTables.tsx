@@ -35,7 +35,7 @@ export default function LookupTables({
     <div className="bg-surface-2 border border-border rounded-2xl overflow-hidden shadow-2xl" id="nec-reference-panel">
       {/* Header */}
       <div className="bg-surface-2 px-4 py-3 border-b border-border flex items-center justify-between">
-        <h3 className="text-xs font-mono font-bold text-ink uppercase tracking-wider flex items-center gap-2">
+        <h3 className="text-[15px] font-display font-semibold text-ink flex items-center gap-2">
           <BookOpen className="w-4 h-4 text-ok" />
           NEC Code Tables & Reference Standards
         </h3>
@@ -43,7 +43,7 @@ export default function LookupTables({
 
       <div className="flex">
         {/* Tab Headers — vertical nav */}
-        <div className="w-40 shrink-0 flex flex-col gap-1.5 p-3 border-r border-border">
+        <div className="w-48 shrink-0 flex flex-col gap-1.5 p-3 border-r border-border">
           {([
             ['ampacity', 'Ampacities (310.16)'],
             ['temp', 'Temp Correction'],
@@ -55,14 +55,13 @@ export default function LookupTables({
               key={key}
               type="button"
               onClick={() => setActiveTab(key)}
-              className={`px-2.5 py-1.5 pl-2 text-left text-[11px] font-mono font-bold rounded-lg transition-all border border-border ${
+              className={`subtab-btn ${
                 activeTab === key
-                  ? 'bg-accent-tint text-accent'
-                  : 'bg-surface-2 text-ink-muted hover:text-ink'
+                  ? 'subtab-active-electrical'
+                  : ''
               }`}
-              style={{ borderLeft: activeTab === key ? '3px solid var(--accent)' : undefined }}
             >
-              {label}
+              <span>{label}</span>
             </button>
           ))}
         </div>
@@ -99,7 +98,7 @@ export default function LookupTables({
                   type="text"
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
-                  className="w-full pl-8 pr-3 py-1.5 bg-surface-2 border border-border rounded-lg text-xs font-mono text-ink focus:outline-none focus:border-ok"
+                  className="w-full pl-8 pr-3 py-1.5 bg-surface-2 border border-border rounded-lg text-xs font-mono text-ink focus:outline-none focus:border-accent"
                 />
               </div>
             </div>

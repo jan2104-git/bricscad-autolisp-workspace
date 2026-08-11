@@ -23,6 +23,16 @@ specific panel first. On Windows/Linux use Ctrl, on Mac use Cmd; both are treate
                             Copies the full generated AutoLISP output to the clipboard, same as
                             the "Copy" button on the LISP editor tab.
 
+  Ctrl/Cmd + C              Copy Table Cell (Excel-style)
+  Ctrl/Cmd + V              Paste Table Cell
+                            Works while a table-grid cell is focused (Load Schedule, Conduit
+                            Schedule, Voltage Drop Schedule, Lookup Tables, etc.) and nothing
+                            inside that cell is text-selected — Ctrl+C copies the WHOLE cell's
+                            value (to the real OS clipboard too, so it can be pasted into Excel),
+                            Ctrl+V overwrites the focused cell with whatever was last copied. If
+                            you've actually highlighted part of a cell's text, both keys fall back
+                            to the browser's normal substring copy/paste instead.
+
   Up Arrow / Down Arrow     Switch Vertical Tabs
                             Cycles the current sidebar-style nav list — Electrical Inputs' left
                             column (Inputs/OCPD/Wiresize/Conduit/Load Schedule/Voltage Drop), or

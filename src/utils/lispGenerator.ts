@@ -159,6 +159,34 @@ export interface ProjectInfo {
   defaultRevisionDescription?: string; // Auto-filled Description for the first Revision History row when adding it
   templateBlockOrder?: string[]; // Display order of the Template Block sub-nav categories (right-click a category to reorder)
   templateBlockCoords?: Record<string, { x: number; y: number }>; // Per-category sheet placement coordinates
+  specSheets?: any[]; // Equipment Cut Sheets & Specification Documents
+  feedback?: string; // Legacy free-text notes a UAT tester leaves for the admin — superseded by tabFeedback below for new entries, kept readable for projects saved before it existed
+  tabFeedback?: TabFeedback; // Structured per-workspace-tab UAT sign-off — see FeedbackTab.tsx (Feedback workspace tab) and Settings > Project Info (admin review)
+  quickFeedback?: QuickFeedbackEntry[]; // General, not-tied-to-any-tab feedback log — see FeedbackTab.tsx
+}
+
+// Structured UAT sign-off for one workspace tab (Layouts / Sheet Manager / General Inputs /
+// Electrical Inputs / LISP Code — see src/config/workspaceTabs.json) — keyed by that tab's id on
+// ProjectInfo.tabFeedback. Distinct from BlockConfig.uatStatus (which reviews individual sheet
+// elements, not whole tabs) and from the legacy single free-text ProjectInfo.feedback.
+export type TabFeedbackStatus = "pass" | "fail";
+
+export interface TabFeedbackEntry {
+  status?: TabFeedbackStatus; // Did this tab's data/inputs work correctly?
+  note?: string; // What went wrong — expected once status is "fail"
+  bricscadAlignment?: TabFeedbackStatus; // Does this tab's output line up correctly once opened in BricsCAD?
+  feedback?: string; // General notes for the admin about this tab, independent of pass/fail
+}
+
+export type TabFeedback = Record<string, TabFeedbackEntry>; // keyed by workspace tab id (sequence/blocks/general/electrical/lisp)
+
+// One entry in ProjectInfo.quickFeedback — general feedback a user leaves that isn't about any
+// one tab or sheet element, unlike TabFeedbackEntry (scoped to a tab) or BlockConfig.uatStatus
+// (scoped to a sheet element). Appended to, not overwritten, so the admin sees a running log.
+export interface QuickFeedbackEntry {
+  id: string;
+  message: string;
+  createdAt: string; // ISO timestamp
 }
 
 export const DEFAULT_PROJECT_SCOPE: ProjectScopeItem[] = [];
@@ -253,6 +281,10 @@ export interface BlockConfig {
   customTableProps?: CustomTableProps;
   imageData?: string; // Data URI — G-01 Location Map / Vicinity Map reference image
   leaderText?: string; // MLeader + MText label content, e.g. "SITE LOCATION"
+  // UAT sign-off for this entity — set from the Sheet Manager "Inputs (Blocks)" table or the
+  // standalone Project Status page, once someone has actually checked this element rendered
+  // correctly in BricsCAD. undefined = not yet reviewed.
+  uatStatus?: "pass" | "fail";
 }
 
 export interface LayoutConfig {
@@ -268,6 +300,9 @@ export interface LayoutConfig {
   ocpdCalculations?: SavedOcpdCalculation[]; // Tag-based, like Wire Sizing — one per EV Charger / Panel Breaker
   calculations?: SavedCalculation[];
   voltageDropRows?: SavedVoltageDropRow[]; // E-03.x — one row per circuit run (source -> termination equipment)
+  voltageDropFooterNote?: string; // Optional free-text note, printed as its own row at the bottom
+                                   // of this sheet's Voltage Drop Calculations table — blank by
+                                   // default, never added unless the user types one
   loadSchedulePanel?: SavedPanel; // LEGACY single-panel field — a sheet with old data may still have this; getLoadSchedulePanels() below reads/migrates it into loadSchedulePanels
   loadSchedulePanels?: SavedPanel[]; // E-03.x — a sheet can stack more than one panel schedule (e.g. two Load Schedules on one sheet if space allows); circuits may feed other sheets' panels
   generalNotesColumns?: GeneralNotesColumn[]; // G-02 — 3-column general notes/tables layout
@@ -463,7 +498,7 @@ const DEFAULT_LAYOUTS_CONFIG_BASE: LayoutConfig[] = [
       { name: "Sheet Title (MText)", textContent: sampleDefaultsConfig.e03.sheetTitleText, x: 0.625, y: 23.1875, scale: 1.0, visible: true },
       {
         name: "NOTES (MText)",
-        textContent: sampleDefaultsConfig.e03.notesText,
+        textContent: "",
         x: 0.625,
         y: 22.500,
         scale: 1.0,
@@ -574,9 +609,9 @@ const DEFAULT_LAYOUTS_CONFIG_BASE: LayoutConfig[] = [
         isCustomTable: true,
         customTableProps: {
           numRows: 5,
-          numCols: 6,
-          colWidths: [1.6, 1.8, 1.6, 2.2, 1.6, 1.6],
-          headers: ["CIRCUIT TAG", "CIRCUIT LENGTH", "LOAD CURRENT", "CONDUCTOR SIZE & MAT", "VOLTAGE DROP (V)", "VOLTAGE DROP (%)"]
+          numCols: 13,
+          colWidths: [3.7, 3.7, 1.3, 2.4, 1.6, 1.6, 1.9, 1.8, 2.5, 1.3, 2.6, 2.6, 2.6875],
+          headers: ["SOURCE", "TERMINATION", "TAG", "CONDUIT TYPE", "CURRENT", "VOLTAGE", "LENGTH (FT)", "# SETS PARALLEL", "CONDUCTOR", "MATERIAL", "R @75°C (Ω/FT)", "R @2%DB (Ω/FT)", "%V.DROP"]
         }
       },
     ]
@@ -705,6 +740,16 @@ export function buildLoadScheduleTableGrid(panel: SavedPanel, allPanels: SavedPa
     ['LINE CURRENT (A)', ...blankPad(5), ...phaseCols.map(p => phaseTotals[p as 'A'].lineCurrentA.toFixed(2)), `MAX LINE CURRENT (A): ${totals.maxLineCurrentA.toFixed(2)}`, ...blankPad(5)]
   ];
 
+  // Optional footer note — one extra full-width row merged across every column, appended only
+  // when the user actually typed one (see PanelLoadSchedule.tsx's Footer Note field), so a blank
+  // note never wastes space in the printed table.
+  const footerNote = header.footerNote?.trim();
+  if (footerNote) {
+    const noteRow = summaryStartRow + 3;
+    mergeRanges.push([noteRow, noteRow, 0, numCols - 1]);
+    summaryRows.push([`NOTE: ${footerNote.toUpperCase()}`, ...Array(numCols - 1).fill('')]);
+  }
+
   return {
     bannerText,
     columnHeaders,
@@ -712,29 +757,32 @@ export function buildLoadScheduleTableGrid(panel: SavedPanel, allPanels: SavedPa
     summaryRows,
     mergeRanges,
     numCols,
-    numRows: 2 + dataRows.length + 3
+    numRows: 2 + dataRows.length + 3 + (footerNote ? 1 : 0)
   };
 }
 
 // Builds the real row data for the VOLTAGE DROP CALCULATIONS SCHEDULE table (E-03.x) from
-// layout.voltageDropRows, matching that table's headers: CIRCUIT TAG, CIRCUIT LENGTH, LOAD
-// CURRENT, CONDUCTOR SIZE & MAT, VOLTAGE DROP (V), VOLTAGE DROP (%).
+// layout.voltageDropRows — every column the web Voltage Drop tab itself shows: SOURCE,
+// TERMINATION, TAG, CONDUIT TYPE, CURRENT, VOLTAGE, LENGTH (FT), # SETS PARALLEL, CONDUCTOR,
+// MATERIAL, R @75°C (Ω/FT), R @2%DB (Ω/FT), %V.DROP — kept in exact sync with
+// VoltageDropSchedule.tsx's own table so the CAD output never shows fewer columns than the web
+// preview.
 export function buildVoltageDropTableRows(rows: SavedVoltageDropRow[]): string[][] {
   return rows.map(r => {
     const i = r.inputs;
-    const vDropVolts = i.voltage !== undefined && i.percentVDrop !== undefined
-      ? ((i.voltage * i.percentVDrop) / 100).toFixed(2)
-      : "-";
     return [
-      i.tagId || "-",
       i.source || "-",
       i.termination || "-",
+      i.tagId || "-",
       i.conduitType ? CONDUIT_TYPE_LABELS[i.conduitType] : "-",
+      i.current !== undefined ? `${i.current} A` : "-",
+      i.voltage !== undefined ? `${i.voltage}V` : "-",
       i.circuitLengthFt !== undefined ? `${i.circuitLengthFt} FT` : "-",
       i.numParallelSets !== undefined ? `${i.numParallelSets}` : "-",
-      i.current !== undefined ? `${i.current} A` : "-",
-      i.conductorSize ? `${i.conductorSize} ${i.material || ""}`.trim() : "-",
-      vDropVolts,
+      i.conductorSize || "-",
+      i.material === 'Aluminum' ? "AL" : i.material === 'Copper' ? "CU" : "-",
+      i.baseResistanceOhmsPerFt !== undefined ? i.baseResistanceOhmsPerFt.toFixed(6) : "-",
+      i.resistanceAdjustedOhmsPerFt !== undefined ? i.resistanceAdjustedOhmsPerFt.toFixed(6) : "-",
       i.percentVDrop !== undefined ? `${i.percentVDrop.toFixed(2)}%` : "-"
     ];
   });
@@ -809,7 +857,7 @@ function generateInsertLayoutBlocks(layouts: LayoutConfig[], projectInfo?: Proje
   lisp += `;; FUNCTION: InsertLayoutBlocks\n`;
   lisp += `;; Description: Inserts layout-specific template blocks dynamically.\n`;
   lisp += `;; ==========================================================================\n`;
-  lisp += `(defun InsertLayoutBlocks (layoutName / name y1 y2 y3 y4 h1 h2 h3 y_map h_map y_notes h_notes tbRef scopeTable infoTable labels r label)
+  lisp += `(defun InsertLayoutBlocks (layoutName / name y1 y2 y3 y4 h1 h2 h3 y_map h_map y_notes h_notes tbRef scopeTable infoTable labels r c gt label)
   (setq name (strcase layoutName))
   ;; Universal Sheet Border & Right Title Block Divider Line on ALL Sheets
   (DrawSheetBorderRect layoutName 0.3750 0.3750 35.6250 23.6250)
@@ -911,42 +959,69 @@ function generateInsertLayoutBlocks(layouts: LayoutConfig[], projectInfo?: Proje
       lisp += `         (vl-catch-all-apply 'vla-SetRowType (list infoTable 1 4))\n`;
       lisp += `         \n`;
       lisp += `         (vla-SetText infoTable 1 0 "SITE COORDINATES")\n`;
-      lisp += `         (vla-SetText infoTable 1 1 "${siteCoord}")\n`;
+      lisp += `         (vla-SetText infoTable 1 1 ":")\n`;
+      lisp += `         (vla-SetText infoTable 1 2 "${siteCoord}")\n`;
       lisp += `         (vla-SetText infoTable 2 0 "ADDRESS")\n`;
-      lisp += `         (vla-SetText infoTable 2 1 "${addr}")\n`;
+      lisp += `         (vla-SetText infoTable 2 1 ":")\n`;
+      lisp += `         (vla-SetText infoTable 2 2 "${addr}")\n`;
       lisp += `         (vla-SetText infoTable 3 0 "CITY")\n`;
-      lisp += `         (vla-SetText infoTable 3 1 "${city}")\n`;
+      lisp += `         (vla-SetText infoTable 3 1 ":")\n`;
+      lisp += `         (vla-SetText infoTable 3 2 "${city}")\n`;
       lisp += `         (vla-SetText infoTable 4 0 "STATE")\n`;
-      lisp += `         (vla-SetText infoTable 4 1 "${state}")\n`;
+      lisp += `         (vla-SetText infoTable 4 1 ":")\n`;
+      lisp += `         (vla-SetText infoTable 4 2 "${state}")\n`;
       lisp += `         (vla-SetText infoTable 5 0 "ZIP")\n`;
-      lisp += `         (vla-SetText infoTable 5 1 "${zip}")\n`;
+      lisp += `         (vla-SetText infoTable 5 1 ":")\n`;
+      lisp += `         (vla-SetText infoTable 5 2 "${zip}")\n`;
       lisp += `         (vla-SetText infoTable 6 0 "COUNTY")\n`;
-      lisp += `         (vla-SetText infoTable 6 1 "${county}")\n`;
+      lisp += `         (vla-SetText infoTable 6 1 ":")\n`;
+      lisp += `         (vla-SetText infoTable 6 2 "${county}")\n`;
       lisp += `         (vla-SetText infoTable 7 0 "PERMITTING AUTHORITY")\n`;
-      lisp += `         (vla-SetText infoTable 7 1 "${auth}")\n`;
+      lisp += `         (vla-SetText infoTable 7 1 ":")\n`;
+      lisp += `         (vla-SetText infoTable 7 2 "${auth}")\n`;
       lisp += `         (vla-SetText infoTable 8 0 "UTILITY")\n`;
-      lisp += `         (vla-SetText infoTable 8 1 "${util}")\n`;
+      lisp += `         (vla-SetText infoTable 8 1 ":")\n`;
+      lisp += `         (vla-SetText infoTable 8 2 "${util}")\n`;
       lisp += `         (vla-SetText infoTable 9 0 "EV CHARGER NAME")\n`;
-      lisp += `         (vla-SetText infoTable 9 1 "${chargerName}")\n`;
+      lisp += `         (vla-SetText infoTable 9 1 ":")\n`;
+      lisp += `         (vla-SetText infoTable 9 2 "${chargerName}")\n`;
       lisp += `         (vla-SetText infoTable 10 0 "EV CHARGER MODEL")\n`;
-      lisp += `         (vla-SetText infoTable 10 1 "${chargerModel}")\n`;
+      lisp += `         (vla-SetText infoTable 10 1 ":")\n`;
+      lisp += `         (vla-SetText infoTable 10 2 "${chargerModel}")\n`;
       lisp += `         (vla-SetText infoTable 11 0 "MANUFACTURER")\n`;
-      lisp += `         (vla-SetText infoTable 11 1 "${manufacturer}")\n`;
+      lisp += `         (vla-SetText infoTable 11 1 ":")\n`;
+      lisp += `         (vla-SetText infoTable 11 2 "${manufacturer}")\n`;
       lisp += `         \n`;
-      lisp += `         ;; Format cells and gridlines\n`;
+      lisp += `         ;; Format cells and hide ALL gridlines on every cell first (every AcGridLineType:\n`;
+      lisp += `         ;; 0=top,1=horizontal-inserted,2=bottom,3=left,4=vertical-inserted,5=right) — brute-force\n`;
+      lisp += `         ;; over selectively hiding just the "inserted" types, since only hiding specific types\n`;
+      lisp += `         ;; left the inside gridlines still visible. Then restore visibility on ONLY the table's\n`;
+      lisp += `         ;; true outer perimeter (row 1 top, row 11 bottom, col 0 left, col 2 right), so every\n`;
+      lisp += `         ;; internal divider between rows/columns stays hidden while the outer border remains.\n`;
       lisp += `         (setq r 1)\n`;
       lisp += `         (while (<= r 11)\n`;
       lisp += `           (vl-catch-all-apply 'vla-SetCellAlignment (list infoTable r 0 4))\n`;
-      lisp += `           (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r 0 8 :vlax-false))\n`;
-      lisp += `           (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r 1 4 :vlax-false))\n`;
-      lisp += `           (if (< r 11)\n`;
-      lisp += `             (progn\n`;
-      lisp += `               (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r 0 2 :vlax-false))\n`;
-      lisp += `               (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r 1 2 :vlax-false))\n`;
-      lisp += `               (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable (1+ r) 0 1 :vlax-false))\n`;
-      lisp += `               (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable (1+ r) 1 1 :vlax-false))\n`;
+      lisp += `           (setq c 0)\n`;
+      lisp += `           (while (<= c 2)\n`;
+      lisp += `             (setq gt 0)\n`;
+      lisp += `             (while (<= gt 5)\n`;
+      lisp += `               (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r c gt :vlax-false))\n`;
+      lisp += `               (setq gt (1+ gt))\n`;
       lisp += `             )\n`;
+      lisp += `             (setq c (1+ c))\n`;
       lisp += `           )\n`;
+      lisp += `           (setq r (1+ r))\n`;
+      lisp += `         )\n`;
+      lisp += `         (setq c 0)\n`;
+      lisp += `         (while (<= c 2)\n`;
+      lisp += `           (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable 1 c 0 :vlax-true))\n`;
+      lisp += `           (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable 11 c 2 :vlax-true))\n`;
+      lisp += `           (setq c (1+ c))\n`;
+      lisp += `         )\n`;
+      lisp += `         (setq r 1)\n`;
+      lisp += `         (while (<= r 11)\n`;
+      lisp += `           (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r 0 3 :vlax-true))\n`;
+      lisp += `           (vl-catch-all-apply 'vla-SetGridVisibility (list infoTable r 2 5 :vlax-true))\n`;
       lisp += `           (setq r (1+ r))\n`;
       lisp += `         )\n`;
       lisp += `         (vl-catch-all-apply 'vla-RecomputeTable (list infoTable))\n`;
@@ -1068,9 +1143,16 @@ function generateInsertLayoutBlocks(layouts: LayoutConfig[], projectInfo?: Proje
       // a sheet (like E-03.1) that has no such block. Computed here (ahead of the block loop
       // below) since all of these are registered before the Load Schedule table(s) in the blocks
       // array.
+      // 1" gap used at every step of the cascade below: table bottom -> divider line, divider
+      // line -> next label (or Voltage Drop title), label -> next table (or Voltage Drop table)
+      // — one uniform constant instead of a different gap at each step.
+      const CASCADE_GAP = 1.0;
       const sheetLoadPanels = getLoadSchedulePanels(l);
       const loadTableYs: number[] = [];
       const dividerLineYs: number[] = [];
+      // loadLabelYs[i] is only ever set for i >= 1 — table 0 (the first/only table) never gets a
+      // "LOAD CALCULATION-0N" label above it, only the 2nd, 3rd, ... tables do.
+      const loadLabelYs: number[] = [];
       let dynamicVoltageDropTitleY: number | null = null;
       let dynamicVoltageDropTableY: number | null = null;
       if (sheetLoadPanels.length > 0) {
@@ -1088,13 +1170,19 @@ function generateInsertLayoutBlocks(layouts: LayoutConfig[], projectInfo?: Proje
           loadTableYs[i] = cursorY;
           const grid = buildLoadScheduleTableGrid(p, allPanelsForGrid);
           const gridTableHeight = 0.4375 + (grid.numRows - 1) * 0.3;
-          const lineY = cursorY - gridTableHeight - 1.375;
+          const lineY = cursorY - gridTableHeight - CASCADE_GAP;
           dividerLineYs[i] = lineY;
-          cursorY = lineY - 1.375;
+          if (i + 1 < sheetLoadPanels.length) {
+            const labelY = lineY - CASCADE_GAP;
+            loadLabelYs[i + 1] = labelY;
+            cursorY = labelY - CASCADE_GAP;
+          } else {
+            cursorY = lineY - CASCADE_GAP;
+          }
         });
         if (cursorY !== null) {
           dynamicVoltageDropTitleY = cursorY;
-          dynamicVoltageDropTableY = dynamicVoltageDropTitleY - 1.375;
+          dynamicVoltageDropTableY = dynamicVoltageDropTitleY - CASCADE_GAP;
         }
       }
 
@@ -1161,16 +1249,23 @@ function generateInsertLayoutBlocks(layouts: LayoutConfig[], projectInfo?: Proje
           // InsertLoadScheduleTable derives its own per-column width as (width / numCols).
           const gridTableWidth = 29.6875;
           const gridTableHeight = 0.4375 + (grid.numRows - 1) * 0.3;
+          // A 2nd/3rd/... Load Schedule table gets its own "LOAD CALCULATION-0N" label directly
+          // above it (1" below the previous table's divider line — see loadLabelYs above); the
+          // first table on a sheet needs no numbering, so this never fires for loadPanelIndex 0.
+          if (loadPanelIndex >= 1 && loadLabelYs[loadPanelIndex] !== undefined) {
+            const labelText = `LOAD CALCULATION-${String(loadPanelIndex + 1).padStart(2, "0")}`;
+            lisp += `     (AddTextToLayout layoutName "{\\\\fVerdana|b1|i0|c0|p34;${labelText}}" ${resolvedX.toFixed(4)} ${loadLabelYs[loadPanelIndex].toFixed(4)} 0.25 9.5)\n`;
+          }
           lisp += `     (if (not (CustomTableAtCoordinateExists layoutName ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)}))\n`;
           lisp += `       (InsertLoadScheduleTable layoutName ${resolvedX.toFixed(4)} ${resolvedY.toFixed(4)} ${gridTableWidth.toFixed(4)} ${gridTableHeight.toFixed(4)} ${grid.numRows} ${grid.numCols} "${grid.bannerText.replace(/"/g, '\\"')}" ${lispStringList(grid.columnHeaders)} ${lispRowsList(grid.dataRows)} ${lispRowsList(grid.summaryRows)} ${lispIntTupleList(grid.mergeRanges)})\n`;
           lisp += `     )\n`;
-          // Divider line below the Load Schedule table, gapped the same 1.375" the Voltage Drop
-          // title sits above its own table — spans from the sheet border to the Template Block's
-          // real left edge (32.125, no gap), Y auto-detected from the table's own real
-          // position/height each time, so it always tracks the table's actual bottom edge as
-          // circuit count changes.
+          // Divider line below the Load Schedule table, gapped the same 1" the cascade uses at
+          // every other step (table -> line -> label -> next table) — spans from the sheet
+          // border to the Template Block's real left edge (32.125, no gap), Y auto-detected from
+          // the table's own real position/height each time, so it always tracks the table's
+          // actual bottom edge as circuit count changes.
           {
-            const lineY = (resolvedY - gridTableHeight - 1.375).toFixed(4);
+            const lineY = (resolvedY - gridTableHeight - CASCADE_GAP).toFixed(4);
             lisp += `     (DrawTrackedHorizontalLine layoutName 0.3750 ${lineY} 32.1250)\n`;
           }
         } else if (b.isCustomTable && b.customTableProps) {
@@ -1184,6 +1279,14 @@ function generateInsertLayoutBlocks(layouts: LayoutConfig[], projectInfo?: Proje
             dataRows = l.conduitTableData;
           } else if (bNameUpper.includes("VOLTAGE DROP") && l.voltageDropRows) {
             dataRows = buildVoltageDropTableRows(l.voltageDropRows);
+            // Optional footer note — one extra row at the bottom, appended only when the user
+            // actually typed one (see VoltageDropSchedule.tsx's Footer Note field). This generic
+            // table path has no merged-cell support, so the note text just sits in the first
+            // column with the rest of the row left blank.
+            const vdNote = l.voltageDropFooterNote?.trim();
+            if (vdNote && dataRows) {
+              dataRows = [...dataRows, [`NOTE: ${vdNote.toUpperCase()}`, ...Array(p.numCols - 1).fill('')]];
+            }
           } else if (p.rowsData) {
             dataRows = p.rowsData;
           }
@@ -1548,8 +1651,39 @@ function buildAllDwgPropsLisp(info: ProjectInfo): string {
   }).join("\n");
 }
 
+// Derives a valid AutoLISP command-name fragment from a project name — uppercase letters/digits
+// only, spaces and punctuation collapsed to underscores, so each project's generated .lsp
+// registers its own C:<SLUG>_SETUP / C:<SLUG>_MAIN / C:<SLUG>_RL commands instead of every
+// project colliding on the same bare C:LAYOUTSSETUP / C:MAIN / C:RL — loading two projects'
+// .lsp files into the same BricsCAD session no longer leaves you unable to tell (or pick) which
+// one a bare "MAIN" actually runs. Falls back to "PROJECT" for an empty/punctuation-only name,
+// and prefixes a digit-leading name with "P_" since AutoLISP command names can't start with one.
+export function projectCommandSlug(projectName: string | undefined): string {
+  let slug = (projectName || "").toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  if (!slug) slug = "PROJECT";
+  if (/^[0-9]/.test(slug)) slug = "P_" + slug;
+  return slug.slice(0, 40);
+}
+
+// Windows-illegal filename characters only (\/:*?"<>|) — deliberately lighter than
+// projectCommandSlug's LISP-symbol sanitizing, since this names a real .dwg file and should stay
+// human-readable (spaces/case kept), not an ALL_CAPS_WITH_UNDERSCORES command name.
+function sanitizeDwgFileName(projectName: string | undefined): string {
+  const cleaned = (projectName || "").replace(/[\\/:*?"<>|]/g, "").trim();
+  return cleaned || "Untitled Project";
+}
+
+function todayMmDdYyyy(): string {
+  const now = new Date();
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const dd = String(now.getDate()).padStart(2, "0");
+  return `${mm}-${dd}-${now.getFullYear()}`;
+}
+
 export function generateAutoLispCode(layoutsList: LayoutConfig[], projectInfo?: ProjectInfo): string {
   const info: ProjectInfo = projectInfo || { projectName: "", address: "", city: "", state: "", zip: "" };
+  const cmdSlug = projectCommandSlug(info.projectName);
+  const newDwgFileName = `${sanitizeDwgFileName(info.projectName)}_${todayMmDdYyyy()}`.replace(/"/g, '\\"');
   const layoutsLispList = layoutsList.map(l => `    "${l.name}"`).join("\n");
   const catalogListLisp = layoutsList
     .map(l => `         ("${l.name}" "${l.title.toUpperCase().replace(/"/g, '\\"')}")`)
@@ -2012,14 +2146,14 @@ export function generateAutoLispCode(layoutsList: LayoutConfig[], projectInfo?: 
           (setq c2 (vla-addcircle space pt2 (* r 0.75)))
           (vla-put-layer c2 "E-SLD-SYMBOLS")
          )
-         ((or (= kind "meter") (= kind "evCharger"))
+         ((= kind "evCharger")
           (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
           (vlax-safearray-fill pt (list x y 0.0))
           (setq c1 (vla-addcircle space pt r))
           (vla-put-layer c1 "E-SLD-SYMBOLS")
           (setq pt2 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
           (vlax-safearray-fill pt2 (list (- x (* r 0.55)) (- y (* r 0.3)) 0.0))
-          (setq mtextObj (vla-addmtext space pt2 (* r 1.5) (if (= kind "meter") "${labelsConfig.sld.meterLetter}" "${labelsConfig.sld.chargerLetter}")))
+          (setq mtextObj (vla-addmtext space pt2 (* r 1.5) "${labelsConfig.sld.chargerLetter}"))
           (vla-put-height mtextObj (* r 0.7))
           (vla-put-layer mtextObj "E-SLD-SYMBOLS")
          )
@@ -2358,10 +2492,10 @@ export function generateAutoLispCode(layoutsList: LayoutConfig[], projectInfo?: 
       (vlax-safearray-fill pt (list clampedX clampedY 0.0))
       
       ;; Build structured text string with bold header in Verdana (matching drawing text style table) and newline separated points
-      (setq textStr (strcat "{\\fVerdana|b1|i0|c0|p34;" headerText "}"))
+      (setq textStr (strcat "{\\\\fVerdana|b1|i0|c0|p34;" headerText "}"))
       (setq lineIdx 1)
       (foreach noteItem notesList
-        (setq textStr (strcat textStr "\n" (itoa lineIdx) ". " noteItem))
+        (setq textStr (strcat textStr "\\\\P" (itoa lineIdx) ". " noteItem))
         (setq lineIdx (1+ lineIdx))
       )
       
@@ -2864,7 +2998,7 @@ ${catalogListLisp}
        (vla-put-stylename mtextObj "${mtextFormatsConfig.ocpdCalculation.textStyle}")
        (vla-put-height mtextObj ${mtextFormatsConfig.ocpdCalculation.textHeight})
        (vla-put-width mtextObj ${mtextFormatsConfig.ocpdCalculation.width})
-       (vla-put-attachmentpoint mtextObj 1) ; 1 = acAttachmentPointTopLeft
+       (vla-put-attachmentpoint mtextObj 7) ; 7 = acAttachmentPointBottomLeft — the given pt IS the block's bottom-left corner, not its top-left
      )
   )
   (princ)
@@ -3806,64 +3940,88 @@ ${titlesLispLines}${titleBlockSection}
 
   (princ "\\n==================================================")
   (princ "\\nAutomation complete.")
-  (princ "\\nType 'LAYOUTSSETUP' or 'MAIN' at any time to rerun.")
+  (princ "\\nType '${cmdSlug}_SETUP' or '${cmdSlug}_MAIN' at any time to rerun.")
   (princ "\\n==================================================")
-  
+
   ;; Restore standard error handler
   (setq *error* oldError)
   (princ)
 )
 
 ;; ==========================================================================
-;; COMMAND REGISTER: C:LAYOUTSSETUP & C:MAIN
-;; Description: Registers command keywords within the BricsCAD session.
+;; COMMAND REGISTER: C:${cmdSlug}_SETUP & C:${cmdSlug}_MAIN
+;; Description: Registers this project's own command keywords within the BricsCAD session — named
+;; from the project name (see projectCommandSlug in lispGenerator.ts) so this file's commands never
+;; collide with another project's .lsp loaded into the same session.
 ;; ==========================================================================
-(defun c:LayoutsSetup ()
+(defun c:${cmdSlug}_SETUP ()
   (Main)
   (princ)
 )
 
-(defun c:Main ()
+(defun c:${cmdSlug}_MAIN ()
   (Main)
   (princ)
 )
 
-(defun c:RL ()
+(defun c:${cmdSlug}_RL ()
   (load "@@LISP_FILE_PATH@@")
   (princ "\\n[SUCCESS] LISP code reloaded from disk.")
   (princ)
 )
 
 ;; Print load confirmation to command line
-(princ "\\n[SUCCESS] layout-manager.lsp loaded successfully.")
-(princ "\\nType 'LAYOUTSSETUP' or 'MAIN' to execute drawing automation.")
+(princ "\\n[SUCCESS] ${cmdSlug} project LISP loaded successfully.")
+(princ "\\nType '${cmdSlug}_SETUP' or '${cmdSlug}_MAIN' to execute drawing automation.")
 (princ)
 `;
 }
 
-export function generatePythonController(layoutsList: string[]): string {
+export function generatePythonController(projectInfo?: ProjectInfo): string {
+  const info: ProjectInfo = projectInfo || { projectName: "", address: "", city: "", state: "", zip: "" };
+  const cmdSlug = projectCommandSlug(info.projectName);
+  const dwgBaseName = sanitizeDwgFileName(info.projectName).replace(/"/g, '\\"');
   return `"""
 ==============================================================================
 BricsCAD Windows COM Desktop Automation Controller
-File: bricscad_controller.py
+File: ${cmdSlug}_controller.py
 Description: Python automation orchestrator that detects your installed
              desktop BricsCAD, boots it, creates/opens a drawing,
-             injects and executes the layout-manager AutoLISP script,
-             and automates the save & single/multi-layout PDF publish routine.
+             injects and executes this project's AutoLISP file (${cmdSlug}.lsp
+             — download it from the workspace's own "Download" button and
+             place it next to this script), and automates the save &
+             single/multi-layout PDF publish routine.
 Requirements: pip install pywin32
+Usage: 1) Download ${cmdSlug}.lsp into the same folder as this script.
+       2) Run: python ${cmdSlug}_controller.py
 ==============================================================================
 """
 
 import os
+import re
 import sys
 import time
 import winreg
 import win32com.client
 
-# Configurable paths
-LISP_FILENAME = "layout-manager.lsp"
-OUTPUT_DWG = r"C:\\CAD_Projects\\EVCS_Project\\EVCS_Permit_Phase1.dwg"
-OUTPUT_PDF = r"C:\\CAD_Projects\\EVCS_Project\\EVCS_Permit_Phase1.pdf"
+# This project's own AutoLISP file + registered BricsCAD command (see
+# projectCommandSlug in lispGenerator.ts) — must match the file downloaded
+# alongside this script, so re-downloading a renamed project still lines up.
+LISP_FILENAME = "${cmdSlug}.lsp"
+MAIN_COMMAND = "${cmdSlug}_MAIN"
+PROJECT_NAME = "${dwgBaseName}"
+
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+
+def sanitize_filename(name):
+    """Windows-illegal filename characters only — mirrors sanitizeDwgFileName in lispGenerator.ts."""
+    return re.sub(r'[\\\\/:*?"<>|]', "", name).strip() or "Untitled Project"
+
+def output_paths():
+    """Saves next to this script, named after the project + the day it's actually run."""
+    stamp = time.strftime("%m-%d-%Y")
+    base = f"{sanitize_filename(PROJECT_NAME)}_{stamp}"
+    return os.path.join(SCRIPT_DIR, f"{base}.dwg"), os.path.join(SCRIPT_DIR, f"{base}.pdf")
 
 def detect_bricscad():
     """
@@ -3975,9 +4133,9 @@ def execute_automation(app, lisp_script_path, output_dwg, output_pdf):
     doc.SendCommand(load_cmd)
     time.sleep(1) # Let the LISP interpreter register the load
 
-    # 4. Invoke the AutoLISP Main function
-    print("[INFO] Calling AutoLISP 'Main' function via command pipe...")
-    doc.SendCommand("MAIN\\n")
+    # 4. Invoke this project's registered AutoLISP command
+    print(f"[INFO] Calling AutoLISP '{MAIN_COMMAND}' command via command pipe...")
+    doc.SendCommand(f"{MAIN_COMMAND}\\n")
     
     # Let the automation layout deletes and additions execute in BricsCAD
     print("[INFO] Waiting for layout modifications to finish in BricsCAD...")
@@ -4027,23 +4185,22 @@ if __name__ == "__main__":
     # 1. Connect
     brics_app = connect_to_bricscad()
     
-    # 2. Locate our relative AutoLISP layout manager file
-    current_dir = os.path.dirname(os.path.realpath(__file__))
-    lisp_file_path = os.path.join(current_dir, LISP_FILENAME)
-    
-    # Create a dummy layout-manager.lsp locally if it doesn't exist for test
+    # 2. Locate this project's AutoLISP file, downloaded next to this script
+    lisp_file_path = os.path.join(SCRIPT_DIR, LISP_FILENAME)
     if not os.path.exists(lisp_file_path):
-        print(f"[INFO] No '{LISP_FILENAME}' found locally. Please save the generated AutoLISP code as '{LISP_FILENAME}' next to this script.")
-        lisp_file_path = os.path.abspath(LISP_FILENAME)
+        print(f"[ERROR] '{LISP_FILENAME}' not found in: {SCRIPT_DIR}")
+        print(f"[SUGGESTION] Use the workspace's own 'Download' button to save {LISP_FILENAME} into this same folder, then re-run.")
+        sys.exit(1)
 
     # 3. Execute
-    success = execute_automation(brics_app, lisp_file_path, OUTPUT_DWG, OUTPUT_PDF)
+    output_dwg, output_pdf = output_paths()
+    success = execute_automation(brics_app, lisp_file_path, output_dwg, output_pdf)
     
     if success:
         print("\\n==================================================================")
         print(" AUTOMATION WORKFLOW COMPLETE SUCCESSFULLY")
-        print(f" DWG Location: {OUTPUT_DWG}")
-        print(f" PDF Location: {OUTPUT_PDF}")
+        print(f" DWG Location: {output_dwg}")
+        print(f" PDF Location: {output_pdf}")
         print("==================================================================")
     else:
         print("\\n[ERROR] Automation failed during runtime command piping.")

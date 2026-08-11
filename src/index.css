@@ -1,53 +1,49 @@
 @import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
 @import "tailwindcss";
+@import "./styles/theme.css";
 
 /* Lets tab-identity colors (which intentionally stay raw Tailwind hues, not CSS-var tokens) use
    dark: to pick a different shade per mode, keyed off the same body.mode-light/mode-dark class
    the token system already uses — instead of a second, conflicting dark-mode mechanism. */
 @custom-variant dark (&:where(body.mode-dark, body.mode-dark *));
 
-:root {
-  --font-display: 'Fraunces', serif;
-  --font-body: 'Inter', sans-serif;
-  --font-mono-face: 'JetBrains Mono', monospace;
-}
+/* Fonts and all --bg/--surface/--accent/etc. color tokens (both light and dark) now live in
+   ./styles/theme.css (imported above) — that's the one file to edit to retheme the app. This
+   file just consumes them: the @theme block maps them into Tailwind utilities (bg-accent,
+   text-ink, ...), and the block below re-maps them at body.mode-light/mode-dark specifically so
+   that mapping actually resolves (see the comment there for why).
 
-/* ---------- DEFAULT (light, neutral) ---------- */
-body.mode-light {
-  --bg: #eeeeec;
-  --surface: #ffffff;
-  --surface-2: #e4e4e0;
-  --border: #d3d3ce;
-  --text: #131311;
-  --text-muted: #6b685f;
-  --accent: #7a1f2b;
-  --accent-bright: #9c2b3a;
-  --accent-tint: #f6e4e2;
-  --gold: #8a611f;
-  --gold-tint: #f7ecd8;
-  --ok: #2f6b4f;
-  --ok-tint: #e6f2ec;
-  --danger: #b3261e;
-  --danger-tint: #fbe4e2;
-}
-
-/* ---------- DARK ---------- */
+   Tailwind's @theme block below maps --color-X: var(--X) so utilities like bg-accent/text-ink
+   resolve — but Tailwind hoists that mapping to :root, and --bg/--accent/etc. above are only ever
+   defined on body.mode-light/body.mode-dark (never :root). :root is an ANCESTOR of body, not a
+   descendant, so at :root var(--accent) has nothing to resolve against and --color-accent
+   computes to a permanently invalid value that then inherits into body and everything below it —
+   in BOTH modes, since :root never picks up either mode's class. That silently broke every
+   bg-accent/bg-surface/text-ink/border-border-style Tailwind utility app-wide (transparent
+   backgrounds, borders falling back to currentColor) wherever theme.css's own !important rules
+   didn't happen to paper over it. Redeclaring the same --color-X: var(--X) mappings here, at the
+   same body.mode-light/body.mode-dark element that actually defines --X, fixes resolution for
+   every consumer without touching the @theme block or any component. */
+body.mode-light,
 body.mode-dark {
-  --bg: #121212;
-  --surface: #1a1a1a;
-  --surface-2: #212121;
-  --border: #2e2e2e;
-  --text: #efefec;
-  --text-muted: #8e8b85;
-  --accent: #c5384a;
-  --accent-bright: #e14b5f;
-  --accent-tint: #2c1518;
-  --gold: #d3af6f;
-  --gold-tint: #2b2313;
-  --ok: #5fbf8f;
-  --ok-tint: #17281f;
-  --danger: #e5534b;
-  --danger-tint: #3a1f1c;
+  --color-page: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-border: var(--border);
+  --color-ink: var(--text);
+  --color-ink-muted: var(--text-muted);
+  --color-accent: var(--accent);
+  --color-accent-bright: var(--accent-bright);
+  --color-accent-tint: var(--accent-tint);
+  --color-hover: var(--hover);
+  --color-hover-tint: var(--hover-tint);
+  --color-gold: var(--gold);
+  --color-gold-tint: var(--gold-tint);
+  --color-ok: var(--ok);
+  --color-ok-tint: var(--ok-tint);
+  --color-danger: var(--danger);
+  --color-danger-tint: var(--danger-tint);
+  --color-maroon: var(--maroon);
 }
 
 body {
@@ -55,6 +51,26 @@ body {
   color: var(--text);
   font-family: var(--font-body);
   transition: background .2s ease, color .2s ease;
+  min-height: 100vh;
+}
+
+/* Scrollbar customization */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--surface);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
 }
 
 /* Without this, native form controls (select dropdown popups, scrollbars) ignore our custom
@@ -64,8 +80,17 @@ body {
 body.mode-light {
   color-scheme: light;
 }
+
 body.mode-dark {
   color-scheme: dark;
+}
+
+/* Belt-and-suspenders on top of color-scheme above: explicitly color every <option> so the
+   native dropdown popup is legible regardless of how a given browser infers form-control colors
+   from color-scheme alone (some Chromium builds still render options in their default palette). */
+select option {
+  background-color: var(--surface-2);
+  color: var(--text);
 }
 
 @theme {
@@ -82,12 +107,15 @@ body.mode-dark {
   --color-accent: var(--accent);
   --color-accent-bright: var(--accent-bright);
   --color-accent-tint: var(--accent-tint);
+  --color-hover: var(--hover);
+  --color-hover-tint: var(--hover-tint);
   --color-gold: var(--gold);
   --color-gold-tint: var(--gold-tint);
   --color-ok: var(--ok);
   --color-ok-tint: var(--ok-tint);
   --color-danger: var(--danger);
   --color-danger-tint: var(--danger-tint);
+  --color-maroon: var(--maroon);
 }
 
 /* Hide native number input spin buttons app-wide — add custom +/- controls later if needed */
@@ -96,6 +124,81 @@ input[type="number"]::-webkit-outer-spin-button {
   -webkit-appearance: none;
   margin: 0;
 }
+
 input[type="number"] {
   -moz-appearance: textfield;
+}
+
+/* App-wide interactivity pass — applies to every input/select/textarea/button regardless of
+   which component renders it, so form fields feel responsive without editing each file's
+   className individually. Skips elements that already declare their own focus/hover color
+   (border-accent, border-ok etc. win on specificity) — this only fills in the plain ones. */
+input:not([type="checkbox"]):not([type="radio"]),
+select,
+textarea {
+  background-color: var(--input-bg);
+  transition: border-color .15s ease, box-shadow .2s ease, background-color .15s ease;
+}
+
+input:not([type="checkbox"]):not([type="radio"]):not(:disabled):not(:focus):hover,
+select:not(:disabled):not(:focus):hover,
+textarea:not(:disabled):not(:focus):hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+input:not([type="checkbox"]):not([type="radio"]):focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+/* A field with an appropriate value (filled-in required field, or any non-required field) turns
+   a clean white border — the visual "this one's fine" signal. Colors come from --field-editable/
+   --field-required (see body.mode-light/dark above) if you want to retune them. */
+input:not([type="checkbox"]):not([type="radio"]):read-write:not(:focus):not(:hover):valid,
+textarea:read-write:not(:focus):not(:hover):valid {
+  border-color: var(--field-valid);
+}
+select:not(:disabled):not(:focus):not(:hover) {
+  border-color: var(--field-valid);
+}
+
+/* Empty required fields get the attention color instead — no submit attempt needed to trigger it
+   (:invalid alone already covers "empty + required" for input/select/textarea). Declared after
+   the valid-field rule so it wins the tie on specificity. */
+input:required:invalid:not(:focus):not(:hover),
+select:required:invalid:not(:focus):not(:hover),
+textarea:required:invalid:not(:focus):not(:hover) {
+  border-color: var(--field-required);
+}
+
+button:not(:disabled) {
+  transition: transform .15s cubic-bezier(0.34, 1.15, 0.64, 1), filter .15s ease,
+    background-color .15s ease, border-color .15s ease, box-shadow .2s ease;
+}
+
+button:not(:disabled):hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+button:not(:disabled):active {
+  transform: scale(0.96) translateY(0);
+  filter: brightness(0.97);
+  transition-duration: .08s;
+}
+
+button:not(:disabled):focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+/* Bare icon buttons (delete/duplicate/close — no visible label, just an svg, marked explicitly
+   with .icon-btn since :has(svg:only-child) also matches icon+text buttons and CSS can't tell
+   "no meaningful text" apart from "no element siblings") get a bit of tactile pop on hover
+   instead of relying on the color swap alone. */
+button.icon-btn:not(:disabled):hover {
+  transform: scale(1.15);
 }

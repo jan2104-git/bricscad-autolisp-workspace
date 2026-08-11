@@ -4,6 +4,9 @@ import { buildConduitScheduleRow, buildConduitTableGrid, sortByTagId } from '../
 import { CalculationInputs } from '../types/nec';
 import { CONDUIT_TYPES, CONDUIT_TYPE_LABELS, ConduitType, INSULATION_TYPES, InsulationType, copperAmpacityTable, aluminumAmpacityTable } from '../utils/necTables';
 import { Table, X, Eye } from 'lucide-react';
+import SectionTitle from './ui/SectionTitle';
+import ColumnWidthRuler from './ColumnWidthRuler';
+import { clampPopupX, clampPopupY } from '../utils/popupPosition';
 
 interface ConduitScheduleProps {
   layout: LayoutConfig;
@@ -97,17 +100,14 @@ export default function ConduitSchedule({
 
   return (
     <div className={compact ? "flex flex-col gap-1.5" : "flex flex-col gap-3"}>
-      <h4 className={`font-mono font-bold text-accent uppercase tracking-wider ${compact ? "text-[11px]" : "text-xs"}`}>Conduit Schedule ({layout.name})</h4>
-      {!compact && (
-        <p className="text-[9px] font-mono text-gold">
-          Conduit size auto-calculates per NEC Ch. 9 Table 4/5 fill (best-effort published values — verify against your code book). Right-click a size to override it manually.
-        </p>
-      )}
+      <SectionTitle className={compact ? "pb-2 mb-2" : undefined}>Conduit Schedule ({layout.name})</SectionTitle>
 
-      <div className="overflow-x-auto border border-border rounded-lg">
+      {!compact && <ColumnWidthRuler tableId="conduitSchedule" />}
+
+      <div className="preview-card overflow-x-auto border border-border rounded-lg shadow-lg">
         <table className="w-full text-xs font-mono border-collapse">
           <thead>
-            <tr className="bg-surface-2 text-ink-muted uppercase text-[10px]">
+            <tr className="bg-surface-2/60 text-ink-muted uppercase text-[10px]">
               <th className={`${cellCls} border border-border text-left`}>Tag ID</th>
               <th className={`${cellCls} border border-border text-left`}>No. of Parallel Run</th>
               <th className={`${cellCls} border border-border text-left`}>Conduit Size</th>
@@ -122,29 +122,19 @@ export default function ConduitSchedule({
               const row = buildConduitScheduleRow(calc);
               const isEditingConduit = editingConduitCalcId === calc.id || !row.conduitSizeIsAuto;
               return (
-                <tr key={calc.id} className="bg-surface-2/40 hover:bg-surface-2/40 transition-all">
+                <tr key={calc.id} className="hover:bg-white/5 transition-all">
                   <td
                     className={`${cellCls} border border-border text-ink font-bold whitespace-nowrap cursor-context-menu`}
                     title="Right-click to edit wire size / wire type / conduit type"
                     onContextMenu={e => {
                       e.preventDefault();
-                      setEditPopup({ calcId: calc.id, x: e.clientX, y: e.clientY });
+                      setEditPopup({ calcId: calc.id, x: clampPopupX(e.clientX), y: clampPopupY(e.clientY) });
                     }}
                   >
                     {row.tagId}
                   </td>
                   <td className={`${cellCls} border border-border text-ink whitespace-nowrap`}>{row.parallelRuns}</td>
                   <td className={`${cellCls} border border-border`}>
-                    <select
-                      value={row.conduitType}
-                      onChange={e => patchTagInputs(calc.id, { conduitType: e.target.value as ConduitType, conduitSize: undefined })}
-                      title="Conduit Type"
-                      className="w-full bg-surface-2 border border-border/60 focus:border-ok px-1.5 py-0.5 rounded text-ink text-[10px] font-mono font-bold focus:outline-none mb-1"
-                    >
-                      {CONDUIT_TYPES.map(t => (
-                        <option key={t} value={t}>{CONDUIT_TYPE_LABELS[t]}</option>
-                      ))}
-                    </select>
                     <input
                       type="text"
                       readOnly={!isEditingConduit}
@@ -160,7 +150,7 @@ export default function ConduitSchedule({
                       title={row.conduitSizeIsAuto ? 'Auto — right-click to override' : 'Manual override'}
                       className={`w-full border px-1.5 py-1 rounded text-xs font-mono focus:outline-none ${
                         isEditingConduit
-                          ? 'bg-surface-2 border-border/80 text-ink focus:border-ok'
+                          ? 'bg-surface-2 border-border/80 text-ink focus:border-accent'
                           : 'bg-surface-2 border-border/50 text-ok cursor-context-menu'
                       }`}
                     />
@@ -179,15 +169,36 @@ export default function ConduitSchedule({
                       <textarea
                         rows={2}
                         value={row.note}
-                        onChange={e => patchTagInputs(calc.id, { installedByOthersNote: e.target.value })}
-                        className="w-full bg-surface-2 border border-border/80 px-1.5 py-1 rounded text-gold focus:outline-none focus:border-ok text-[11px] font-mono resize-none"
+                        onChange={e => patchTagInputs(calc.id, { installedByOthersNote: e.target.value.toUpperCase() })}
+                        className="w-full bg-surface-2 border border-border/80 px-1.5 py-1 rounded text-gold focus:outline-none focus:border-accent text-[11px] font-mono resize-none"
                       />
                     </td>
                   ) : (
                     <>
-                      <td className={`${cellCls} border border-border text-ink whitespace-nowrap`}>{row.conductor}</td>
-                      <td className={`${cellCls} border border-border text-ink whitespace-nowrap`}>{row.neutral}</td>
-                      <td className={`${cellCls} border border-border text-ink whitespace-nowrap`}>{row.ground}</td>
+                      {/* Conductor/Neutral/Ground all open the same edit popup as Tag ID — Wire
+                          Type and Ground Size live there too, so a right-click on any of these
+                          three cells reaches every editable field for this tag in one place. */}
+                      <td
+                        className={`${cellCls} border border-border text-ink whitespace-nowrap cursor-context-menu`}
+                        title="Right-click to edit wire size / wire type / conduit type"
+                        onContextMenu={e => { e.preventDefault(); setEditPopup({ calcId: calc.id, x: clampPopupX(e.clientX), y: clampPopupY(e.clientY) }); }}
+                      >
+                        {row.conductor}
+                      </td>
+                      <td
+                        className={`${cellCls} border border-border text-ink whitespace-nowrap cursor-context-menu`}
+                        title="Right-click to edit neutral size"
+                        onContextMenu={e => { e.preventDefault(); setEditPopup({ calcId: calc.id, x: clampPopupX(e.clientX), y: clampPopupY(e.clientY) }); }}
+                      >
+                        {row.neutral}
+                      </td>
+                      <td
+                        className={`${cellCls} border border-border text-ink whitespace-nowrap cursor-context-menu`}
+                        title="Right-click to edit ground size"
+                        onContextMenu={e => { e.preventDefault(); setEditPopup({ calcId: calc.id, x: clampPopupX(e.clientX), y: clampPopupY(e.clientY) }); }}
+                      >
+                        {row.ground}
+                      </td>
                     </>
                   )}
                   <td className={`${cellCls} border border-border text-center`}>
@@ -233,7 +244,7 @@ export default function ConduitSchedule({
                 <select
                   value={row.conductorSize}
                   onChange={e => patchTagInputs(calc.id, { conductorSizeOverride: e.target.value })}
-                  className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono"
+                  className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono"
                 >
                   {sizeOptions.map(s => (
                     <option key={s} value={s}>{s}</option>
@@ -246,7 +257,7 @@ export default function ConduitSchedule({
                 <select
                   value={row.insulationType}
                   onChange={e => patchTagInputs(calc.id, { insulationType: e.target.value as InsulationType })}
-                  className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono"
+                  className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono"
                 >
                   {INSULATION_TYPES.map(t => (
                     <option key={t} value={t}>{t}</option>
@@ -255,16 +266,60 @@ export default function ConduitSchedule({
               </div>
 
               <div>
-                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Conduit Type</label>
+                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Neutral</label>
                 <select
-                  value={row.conduitType}
-                  onChange={e => patchTagInputs(calc.id, { conduitType: e.target.value as ConduitType, conduitSize: undefined })}
-                  className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono"
+                  value={calc.inputs.neutralOption}
+                  onChange={e => patchTagInputs(calc.id, { neutralOption: e.target.value as CalculationInputs['neutralOption'] })}
+                  className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono"
                 >
-                  {CONDUIT_TYPES.map(t => (
-                    <option key={t} value={t}>{t}</option>
+                  <option value="NONE">NONE</option>
+                  <option value="Same as conductor">Same as conductor</option>
+                  <option value="Custom">Custom</option>
+                </select>
+                {calc.inputs.neutralOption === 'Custom' && (
+                  <select
+                    value={calc.inputs.neutralSizeCustom || row.conductorSize}
+                    onChange={e => patchTagInputs(calc.id, { neutralSizeCustom: e.target.value })}
+                    className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono mt-1"
+                  >
+                    {sizeOptions.map(s => (
+                      <option key={s} value={s}>{s}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Ground Size</label>
+                <select
+                  value={(calc.inputs.groundSize || calc.outputs.groundSize) === 'NONE' ? 'NONE' : (calc.inputs.groundSize || calc.outputs.groundSize)}
+                  onChange={e => patchTagInputs(calc.id, { groundSize: e.target.value })}
+                  className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono"
+                >
+                  <option value="NONE">NONE</option>
+                  {sizeOptions.map(s => (
+                    <option key={s} value={s}>{s}</option>
                   ))}
                 </select>
+                {calc.inputs.groundSize && (
+                  <button
+                    type="button"
+                    onClick={() => patchTagInputs(calc.id, { groundSize: undefined })}
+                    className="text-[9px] font-mono text-gold hover:underline self-start mt-1"
+                  >
+                    Reset ground size to auto
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Conduit Type</label>
+                <div
+                  title="Set in Wire Calculations, not editable here"
+                  className="w-full bg-surface-2/60 border border-border/60 px-2 py-1 rounded text-ink-muted text-xs font-mono"
+                >
+                  {CONDUIT_TYPE_LABELS[row.conduitType]}
+                </div>
               </div>
 
               {calc.inputs.conductorSizeOverride && (

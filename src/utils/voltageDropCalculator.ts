@@ -85,7 +85,8 @@ function adjustedResistance(baseResistanceOhmsPerFt: number, material: Conductor
 }
 
 export interface VoltageDropCalculationOutputs {
-  resistanceAdjustedOhmsPerFt?: number;
+  baseResistanceOhmsPerFt?: number;     // "Resistance at 75°C" — tabulated AC resistance, before ambient-temp adjustment
+  resistanceAdjustedOhmsPerFt?: number; // "Resistance at 2%DB" — baseResistanceOhmsPerFt adjusted to ambientTempC
   voltsDrop?: number;
   percentVDrop?: number;
   withinLimit?: boolean;
@@ -95,10 +96,10 @@ export interface VoltageDropCalculationOutputs {
 /**
  * Voltage drop, transcribed from Voltage_drop_Calculator.xlsx (see voltage-drop-calculator.md):
  *   DC:              %V.Drop = (2 x L x I x Radj) / V
- *   AC Single-Phase:  %V.Drop = ((2 x L x I x Radj) / V) / #ParallelConductors
+ *   AC Single-Phase:  %V.Drop = (2 x L x I x Radj) / V
  *   AC 3-Phase:       %V.Drop = ((1.732 x L x I x Radj) / V) / #ParallelConductors
- * Note the DC formula does not divide by parallel conductor count — that's a real asymmetry in
- * the source sheet, not an oversight, so it's preserved here.
+ * Only the 3-phase formula divides by parallel conductor count — that's a real asymmetry in the
+ * source sheet (DC and single-phase both omit it), not an oversight, so it's preserved here.
  * Rows with Current < 1 produced a blank cell in the source sheet ("") — mirrored here by
  * returning an empty outputs object rather than a zero/garbage result.
  */
@@ -133,11 +134,14 @@ export function calculateVoltageDrop(
   const phaseFactor = circuitType === 'AC 3-Phase' ? 1.732 : 2;
 
   // 2 x L x I x Radj (and 1.732 x ... for 3-phase) is already in volts — I(A) x R(ohm) = V, L(ft) cancels against ohms/ft.
+  // Only AC 3-Phase divides by parallel conductor sets — DC and AC Single-Phase both omit it,
+  // per the source spreadsheet (a real asymmetry, not something to "fix" into symmetry).
   const rawVoltsDrop = phaseFactor * circuitLengthFt * current * resistanceAdjustedOhmsPerFt;
-  const voltsDrop = circuitType === 'DC' ? rawVoltsDrop : rawVoltsDrop / parallelSets;
+  const voltsDrop = circuitType === 'AC 3-Phase' ? rawVoltsDrop / parallelSets : rawVoltsDrop;
   const percentVDrop = (voltsDrop / voltage) * 100;
 
   return {
+    baseResistanceOhmsPerFt: baseResistance,
     resistanceAdjustedOhmsPerFt,
     voltsDrop,
     percentVDrop,

@@ -6,7 +6,6 @@
   "spacingScale": 1,
   "blocks": {
     "transformer": { "blockName": "TRANSFORMERS", "scale": 1, "outputPoint": [-105.8125, -188.797], "attributeMap": { "transformer_detail": "notes" } },
-    "meter": { "blockName": "UTILITY_METER", "scale": 1, "inputPoint": [-26.453, -158.875], "attributeMap": {} },
     "panel": { "blockName": "EVCS_PANEL", "scale": 1, "attributeMap": {} },
     "subPanel": { "blockName": "EVCS_PANEL", "scale": 1, "attributeMap": {} },
     "evCharger": { "blockName": "", "scale": 1, "attributeMap": {} }

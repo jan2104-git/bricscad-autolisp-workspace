@@ -29,3 +29,19 @@ re-renders, blocking calculations, or laggy inputs on the schedule/editor tables
   instant. If a backend operation is slow, don't let it block the UI thread — the interface
   should never stutter because the underlying logic is complex.
 - Complexity belongs in the generator/calculator layer, not leaked into component render logic.
+
+## No walkthrough/tutorial text in the UI
+
+Don't add always-visible explanatory paragraphs that describe how a feature works or narrate what
+the tool just calculated (e.g. "Each row is one circuit run… Resistance and %V.Drop are calculated
+automatically from X's formulas — Circuit Length is the only field you need to fill in by hand.").
+This reads as onboarding copy and clutters schedules/editors that are used daily, not encountered
+once.
+
+- A short `title` attribute (hover tooltip) on the specific control it explains is fine — e.g.
+  "Right-click to override manually." Anything longer that sits permanently on-screen as its own
+  paragraph/line is not.
+- If a value's provenance needs explaining (auto vs. manual, which NEC table it's sourced from),
+  put that in the field's own `title` tooltip, not a standalone sentence above/below the table.
+- This applies to new UI; don't go rewrite every existing helper paragraph unless asked, but don't
+  add new ones and remove one if you're already touching that section for another reason.

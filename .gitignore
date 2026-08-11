@@ -16,3 +16,7 @@ coverage/
 *.tmp
 *.dwg.bak
 plan.*
+
+# Per-tester UAT project data (server.ts /api/projects/:slug) — lives on the deployed server,
+# not in git; may contain real project/client inputs from testers.
+projects-data/

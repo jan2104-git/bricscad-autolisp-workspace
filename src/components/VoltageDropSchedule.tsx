@@ -4,6 +4,8 @@ import { VoltageDropRowInputs, SavedVoltageDropRow, ConductorMaterial } from '..
 import { sortByTagId, getNextTagId, syncVoltageDropRowsFromEquipment } from '../utils/necCalculator';
 import { CONDUIT_TYPES, CONDUIT_TYPE_LABELS, ConduitType, copperAmpacityTable, aluminumAmpacityTable } from '../utils/necTables';
 import { calculateVoltageDrop, DEFAULT_AMBIENT_TEMP_C, DEFAULT_VDROP_LIMIT_PERCENT } from '../utils/voltageDropCalculator';
+import SectionTitle from './ui/SectionTitle';
+import Button from './ui/Button';
 import { Plus, Trash2 } from 'lucide-react';
 
 interface VoltageDropScheduleProps {
@@ -13,10 +15,16 @@ interface VoltageDropScheduleProps {
   updateLayouts: (updated: LayoutConfig[], shouldSaveLisp?: boolean) => void;
   saveLispToDisk: (updated: LayoutConfig[]) => void;
   onNavigateToSheet?: (sheetName: string) => void; // switches the Sheet picker to wherever the table's real rows already live
+  notesLibrary?: string[]; // Template Manager > Notes Library — quick-pick source for the optional Footer Note row below
 }
 
-const inputCls = "w-full bg-surface-2 border border-border/80 px-1.5 py-1 rounded text-ink focus:outline-none focus:border-ok text-xs font-mono";
+const inputCls = "w-full bg-surface-2 border border-border/80 px-1.5 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono";
 const selectCls = inputCls + " font-bold";
+// Same auto/manual tint convention as Equipment Details and Wire Sizing — green border/fill while
+// a field still tracks its linked equipment node, plain once the user overrides it (or the row was
+// hand-added and never had a link to begin with).
+const autoInputCls = "w-full bg-ok-tint/60 border-2 border-ok focus:border-ok px-1.5 py-1 rounded text-ink focus:outline-none text-xs font-mono";
+const autoSelectCls = autoInputCls + " font-bold";
 
 export default function VoltageDropSchedule({
   layout,
@@ -24,7 +32,8 @@ export default function VoltageDropSchedule({
   selectedLayoutIndex,
   updateLayouts,
   saveLispToDisk,
-  onNavigateToSheet
+  onNavigateToSheet,
+  notesLibrary
 }: VoltageDropScheduleProps) {
   const rows = sortByTagId(layout.voltageDropRows || []);
 
@@ -40,10 +49,11 @@ export default function VoltageDropSchedule({
     y: 19.5,
     customTableProps: {
       numRows: 5,
-      numCols: 10,
-      // Total width kept at 2'-5 11/16" (29.6875") after dropping Circuit Type + Ambient Temp.
-      colWidths: [2.6473, 3.4035, 3.4035, 2.6473, 2.6473, 2.4581, 2.6473, 3.7818, 3.0253, 3.0253],
-      headers: ["CIRCUIT TAG", "SOURCE", "TERMINATION", "CONDUIT TYPE", "CIRCUIT LENGTH", "PARALLEL SETS", "LOAD CURRENT", "CONDUCTOR SIZE & MAT", "VOLTAGE DROP (V)", "VOLTAGE DROP (%)"]
+      numCols: 13,
+      // Every column the web tab itself shows (see buildVoltageDropTableRows in lispGenerator.ts)
+      // — total width kept at 2'-5 11/16" (29.6875"), same convention as before.
+      colWidths: [3.7, 3.7, 1.3, 2.4, 1.6, 1.6, 1.9, 1.8, 2.5, 1.3, 2.6, 2.6, 2.6875],
+      headers: ["SOURCE", "TERMINATION", "TAG", "CONDUIT TYPE", "CURRENT", "VOLTAGE", "LENGTH (FT)", "# SETS PARALLEL", "CONDUCTOR", "MATERIAL", "R @75°C (Ω/FT)", "R @2%DB (Ω/FT)", "%V.DROP"]
     }
   };
 
@@ -140,8 +150,8 @@ export default function VoltageDropSchedule({
     let scale = '1:1';
     if (prefix === 'G-') { title = 'GENERAL SHEET'; scale = '1:1'; }
     else if (prefix === 'A-') { title = 'ARCHITECTURAL DETAILS'; scale = '1/4" = 1\'-0"'; }
-    else if (prefix === 'E-') { title = 'ELECTRICAL DETAILS'; scale = 'N.T.S.'; }
-    else if (prefix === 'S-') { title = 'STRUCTURAL DETAILS'; scale = '1/4" = 1\'-0"'; }
+    else if (prefix === 'E-') { title = 'ELECTRICAL DETAILS'; scale = 'N.T.S'; }
+    else if (prefix === 'S-') { title = 'SPECIPICATION SHEET'; scale = 'N.T.S'; }
     const newLayout: LayoutConfig = { name: trimmed, title, scale };
     const updated = [...layouts, newLayout];
     updateLayouts(updated, false);
@@ -158,6 +168,7 @@ export default function VoltageDropSchedule({
         ...r,
         inputs: {
           ...mergedInputs,
+          baseResistanceOhmsPerFt: result.baseResistanceOhmsPerFt,
           resistanceAdjustedOhmsPerFt: result.resistanceAdjustedOhmsPerFt,
           percentVDrop: result.percentVDrop
         }
@@ -190,7 +201,14 @@ export default function VoltageDropSchedule({
   const handleRenameTag = (id: string, newTagId: string) => {
     const trimmed = newTagId.trim();
     if (!trimmed) return;
-    patchRow(id, { tagId: trimmed });
+    patchRow(id, { tagId: trimmed, tagIdAuto: false });
+  };
+
+  const patchFooterNote = (note: string) => {
+    const updatedLayouts = [...layouts];
+    updatedLayouts[selectedLayoutIndex] = { ...layout, voltageDropFooterNote: note };
+    updateLayouts(updatedLayouts, false);
+    saveLispToDisk(updatedLayouts);
   };
 
   const vdValues = rows.map(r => r.inputs.percentVDrop).filter((v): v is number => v !== undefined && !isNaN(v));
@@ -199,20 +217,14 @@ export default function VoltageDropSchedule({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex items-center justify-between">
-        <h4 className="text-xs font-mono font-bold text-accent uppercase tracking-wider">Voltage Drop Schedule ({layout.name})</h4>
-        <button
-          type="button"
-          onClick={handleAddRow}
-          className="px-3 py-1.5 bg-ok hover:bg-ok text-white rounded-lg font-mono font-bold text-[10px] uppercase tracking-wider flex items-center gap-1.5 transition-all"
-        >
+      <SectionTitle action={
+        <Button variant="ok" onClick={handleAddRow} className="inline-flex items-center gap-1.5 !px-3 !py-1.5">
           <Plus className="w-3.5 h-3.5" />
           Add Row
-        </button>
-      </div>
-      <p className="text-[9px] font-mono text-gold">
-        Each row is one circuit run (source equipment → termination equipment), not a wire-sizing tag. Resistance and %V.Drop are calculated automatically from Voltage_drop_Calculator.xlsx's formulas — limit {DEFAULT_VDROP_LIMIT_PERCENT}%. Rows for NEW equipment connections are added automatically — Circuit Length is the only field you need to fill in by hand.
-      </p>
+        </Button>
+      }>
+        Voltage Drop Schedule ({layout.name})
+      </SectionTitle>
 
       {/* Which physical sheet this whole table actually draws on — defaults to wherever it was
           created, but isn't stuck there. Picking a different sheet moves every row there
@@ -233,7 +245,7 @@ export default function VoltageDropSchedule({
           <input
             type="text"
             value={newSheetName}
-            onChange={e => setNewSheetName(e.target.value)}
+            onChange={e => setNewSheetName(e.target.value.toUpperCase())}
             onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleAddSheet(); } }}
             className={inputCls + " w-28"}
           />
@@ -254,6 +266,7 @@ export default function VoltageDropSchedule({
           No rows yet. Click "Add Row" to start building the circuit list (e.g. Utility Transformer → MSEV2 Panel).
         </div>
       ) : (
+        <>
         <div className="overflow-x-auto border border-border rounded-lg">
           <table className="w-full text-xs font-mono border-collapse">
             <thead>
@@ -268,7 +281,8 @@ export default function VoltageDropSchedule({
                 <th className="px-2 py-2 border border-border text-left"># Sets Parallel</th>
                 <th className="px-2 py-2 border border-border text-left">Conductor</th>
                 <th className="px-2 py-2 border border-border text-left">Material</th>
-                <th className="px-2 py-2 border border-border text-left">R (Ω/ft)</th>
+                <th className="px-2 py-2 border border-border text-left">R @75°C (Ω/ft)</th>
+                <th className="px-2 py-2 border border-border text-left">R @2%DB (Ω/ft)</th>
                 <th className="px-2 py-2 border border-border text-left">%V.Drop</th>
                 <th className="px-2 py-2 border border-border w-8"></th>
               </tr>
@@ -278,13 +292,35 @@ export default function VoltageDropSchedule({
                 const inp = row.inputs;
                 const sizeOptions = (inp.material === 'Aluminum' ? aluminumAmpacityTable : copperAmpacityTable).map(r => r.size);
                 const isEditingTag = editingTagId === row.id;
+                // Only a row auto-generated from a linked equipment node ever has these flags
+                // meaningfully set — a hand-added row has no sourceNodeId and its fields must
+                // never show as "auto" even though the *Auto flags themselves are undefined.
+                const isRowAuto = !!inp.sourceNodeId;
+                const isLinkAuto = isRowAuto && inp.linkAuto !== false;
+                const isCurrentAuto = isRowAuto && inp.currentAuto !== false;
+                const isVoltageAuto = isRowAuto && inp.voltageAuto !== false;
+                const isConductorSizeAuto = isRowAuto && inp.conductorSizeAuto !== false;
+                const isTagIdAuto = isRowAuto && inp.tagIdAuto !== false;
+                const isConduitTypeAuto = isRowAuto && inp.conduitTypeAuto !== false;
                 return (
                   <tr key={row.id} className="bg-surface-2/40 hover:bg-surface-2/40 transition-all">
                     <td className="px-2 py-1 border border-border min-w-[140px]">
-                      <input type="text" value={inp.source} onChange={e => patchRow(row.id, { source: e.target.value })} className={inputCls} />
+                      <input
+                        type="text"
+                        value={inp.source}
+                        onChange={e => patchRow(row.id, { source: e.target.value.toUpperCase(), linkAuto: false })}
+                        title={isLinkAuto ? "Auto-tracks the linked equipment's name — type to override" : undefined}
+                        className={isLinkAuto ? autoInputCls : inputCls}
+                      />
                     </td>
                     <td className="px-2 py-1 border border-border min-w-[140px]">
-                      <input type="text" value={inp.termination} onChange={e => patchRow(row.id, { termination: e.target.value })} className={inputCls} />
+                      <input
+                        type="text"
+                        value={inp.termination}
+                        onChange={e => patchRow(row.id, { termination: e.target.value.toUpperCase(), linkAuto: false })}
+                        title={isLinkAuto ? "Auto-tracks the linked equipment's name — type to override" : undefined}
+                        className={isLinkAuto ? autoInputCls : inputCls}
+                      />
                     </td>
                     <td className="px-2 py-1 border border-border w-16 text-center">
                       {isEditingTag ? (
@@ -292,7 +328,7 @@ export default function VoltageDropSchedule({
                           type="text"
                           autoFocus
                           value={editingTagValue}
-                          onChange={e => setEditingTagValue(e.target.value)}
+                          onChange={e => setEditingTagValue(e.target.value.toUpperCase())}
                           onBlur={() => { handleRenameTag(row.id, editingTagValue); setEditingTagId(null); }}
                           onKeyDown={e => {
                             if (e.key === 'Enter') { handleRenameTag(row.id, editingTagValue); setEditingTagId(null); }
@@ -302,7 +338,7 @@ export default function VoltageDropSchedule({
                         />
                       ) : (
                         <span
-                          className="font-bold text-ink cursor-context-menu"
+                          className={`font-bold cursor-context-menu ${isTagIdAuto ? 'text-ok' : 'text-ink'}`}
                           title="Right-click to rename (e.g. 2A for a sibling branch)"
                           onContextMenu={e => { e.preventDefault(); setEditingTagValue(inp.tagId); setEditingTagId(row.id); }}
                         >
@@ -311,24 +347,48 @@ export default function VoltageDropSchedule({
                       )}
                     </td>
                     <td className="px-2 py-1 border border-border w-24">
-                      <select value={inp.conduitType || 'PVC Sch 40'} onChange={e => patchRow(row.id, { conduitType: e.target.value as ConduitType })} className={selectCls}>
+                      <select
+                        value={inp.conduitType || 'PVC Sch 40'}
+                        onChange={e => patchRow(row.id, { conduitType: e.target.value as ConduitType, conduitTypeAuto: false })}
+                        title={isConduitTypeAuto ? "Auto-tracks this equipment's own Wire Sizing tag — pick a value to override" : undefined}
+                        className={isConduitTypeAuto ? autoSelectCls : selectCls}
+                      >
                         {CONDUIT_TYPES.map(t => <option key={t} value={t}>{CONDUIT_TYPE_LABELS[t]}</option>)}
                       </select>
                     </td>
                     <td className="px-2 py-1 border border-border w-16">
-                      <input type="number" value={inp.current ?? ''} onChange={e => patchRow(row.id, { current: e.target.value === '' ? undefined : Number(e.target.value) })} className={inputCls} />
+                      <input
+                        type="number"
+                        required
+                        value={inp.current ?? ''}
+                        onChange={e => patchRow(row.id, { current: e.target.value === '' ? undefined : Number(e.target.value), currentAuto: false })}
+                        title={isCurrentAuto ? "Auto-tracks the linked equipment's own current — type to override" : undefined}
+                        className={isCurrentAuto ? autoInputCls : inputCls}
+                      />
                     </td>
                     <td className="px-2 py-1 border border-border w-16">
-                      <input type="number" value={inp.voltage ?? ''} onChange={e => patchRow(row.id, { voltage: e.target.value === '' ? undefined : Number(e.target.value) })} className={inputCls} />
+                      <input
+                        type="number"
+                        required
+                        value={inp.voltage ?? ''}
+                        onChange={e => patchRow(row.id, { voltage: e.target.value === '' ? undefined : Number(e.target.value), voltageAuto: false })}
+                        title={isVoltageAuto ? "Auto-tracks the linked equipment's own system voltage — type to override" : undefined}
+                        className={isVoltageAuto ? autoInputCls : inputCls}
+                      />
                     </td>
                     <td className="px-2 py-1 border border-border w-20">
-                      <input type="number" value={inp.circuitLengthFt ?? ''} onChange={e => patchRow(row.id, { circuitLengthFt: e.target.value === '' ? undefined : Number(e.target.value) })} className={inputCls} />
+                      <input type="number" required value={inp.circuitLengthFt ?? ''} onChange={e => patchRow(row.id, { circuitLengthFt: e.target.value === '' ? undefined : Number(e.target.value) })} className={inputCls} />
                     </td>
                     <td className="px-2 py-1 border border-border w-14">
                       <input type="number" min={1} value={inp.numParallelSets ?? ''} onChange={e => patchRow(row.id, { numParallelSets: e.target.value === '' ? undefined : Number(e.target.value) })} className={inputCls} />
                     </td>
                     <td className="px-2 py-1 border border-border w-24">
-                      <select value={inp.conductorSize || ''} onChange={e => patchRow(row.id, { conductorSize: e.target.value })} className={selectCls}>
+                      <select
+                        value={inp.conductorSize || ''}
+                        onChange={e => patchRow(row.id, { conductorSize: e.target.value, conductorSizeAuto: false })}
+                        title={isConductorSizeAuto ? "Auto-sized from the circuit's current — pick a value to override" : undefined}
+                        className={isConductorSizeAuto ? autoSelectCls : selectCls}
+                      >
                         <option value="">—</option>
                         {sizeOptions.map(s => <option key={s} value={s}>{s}</option>)}
                       </select>
@@ -338,6 +398,9 @@ export default function VoltageDropSchedule({
                         <option value="Copper">Cu</option>
                         <option value="Aluminum">Al</option>
                       </select>
+                    </td>
+                    <td className="px-2 py-1 border border-border w-20 text-ink-muted">
+                      {inp.baseResistanceOhmsPerFt !== undefined ? inp.baseResistanceOhmsPerFt.toFixed(6) : '—'}
                     </td>
                     <td className="px-2 py-1 border border-border w-20 text-ink-muted">
                       {inp.resistanceAdjustedOhmsPerFt !== undefined ? inp.resistanceAdjustedOhmsPerFt.toFixed(6) : '—'}
@@ -369,6 +432,37 @@ export default function VoltageDropSchedule({
               </tfoot>
             )}
           </table>
+        </div>
+        </>
+      )}
+
+      {/* Optional Footer Note — prints as its own row at the bottom of this sheet's real Voltage
+          Drop Calculations table when non-blank; left empty, nothing extra is added. */}
+      {rows.length > 0 && (
+        <div className="flex items-end gap-2">
+          <div className="flex-1">
+            <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Footer Note (optional)</label>
+            <input
+              type="text"
+              value={layout.voltageDropFooterNote || ''}
+              onChange={e => patchFooterNote(e.target.value.toUpperCase())}
+              placeholder="e.g. WORST-CASE CIRCUIT SHOWN; ALL OTHERS WITHIN LIMIT"
+              className={inputCls + " w-full"}
+            />
+          </div>
+          {notesLibrary && notesLibrary.length > 0 && (
+            <select
+              value=""
+              onChange={e => { if (e.target.value) patchFooterNote(e.target.value); }}
+              className={inputCls + " font-bold max-w-[160px]"}
+              title="Insert from Notes Library"
+            >
+              <option value="">+ From Library…</option>
+              {notesLibrary.map((note, idx) => (
+                <option key={idx} value={note}>{note.slice(0, 45)}{note.length > 45 ? "…" : ""}</option>
+              ))}
+            </select>
+          )}
         </div>
       )}
     </div>

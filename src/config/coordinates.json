@@ -41,7 +41,7 @@
       { "name": "NOTES (MText)", "type": "mtext", "x": 0.625, "y": 22.5, "scale": 1.0 },
       { "name": "ELECTRICAL WIRE CALCULATIONS (MText)", "type": "mtext", "x": 0.625, "y": 7.5, "scale": 1.0 },
       { "name": "CONDUIT SCHEDULE (Table)", "type": "table", "x": 10.625, "y": 7.0, "scale": 1.0 },
-      { "name": "OCPD CALCULATION (MText)", "type": "mtext", "x": 0.6875, "y": 9.8125, "scale": 1.0 },
+      { "name": "OCPD CALCULATION (MText)", "type": "mtext", "x": 0.625, "y": 8.25, "scale": 1.0 },
       { "name": "Calculation_2023", "type": "block", "x": 0.0, "y": 0.0, "scale": 1.0 },
       { "name": "Calculation_2020", "type": "block", "x": 0.0, "y": 0.0, "scale": 1.0 },
       { "name": "calculation_2017", "type": "block", "x": 0.0, "y": 0.0, "scale": 1.0 },

@@ -150,7 +150,7 @@ export default function NotesEditor({ textContent, onUpdateContent, disabled, co
                 handleAddLine(e.target.value, true);
               }
             }}
-            className={`bg-surface-2 border border-border hover:border-border text-ink px-2 rounded-lg focus:outline-none focus:border-ok font-mono cursor-pointer ${compact ? "text-[10px] py-0.5 max-w-[110px]" : "text-xs py-1"}`}
+            className={`bg-surface-2 border border-border hover:border-border text-ink px-2 rounded-lg focus:outline-none focus:border-accent font-mono cursor-pointer ${compact ? "text-[10px] py-0.5 max-w-[110px]" : "text-xs py-1"}`}
           >
             <option value="">+ Add Predefined ({filteredPredefined.length})...</option>
             {filteredPredefined.map((note, idx) => (
@@ -168,8 +168,8 @@ export default function NotesEditor({ textContent, onUpdateContent, disabled, co
         <input
           type="text"
           value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          className={`w-full bg-surface-2 border border-border focus:border-ok/70 text-ink font-mono focus:outline-none transition-all placeholder-ink-muted shadow-inner ${
+          onChange={(e) => setSearchQuery(e.target.value.toUpperCase())}
+          className={`w-full bg-surface-2 border border-border focus:border-accent/70 text-ink font-mono focus:outline-none transition-all placeholder-ink-muted shadow-inner ${
             compact ? "text-[11px] pl-8 pr-7 py-1.5 rounded-lg" : "text-xs pl-9 pr-8 py-2.5 rounded-xl"
           }`}
         />
@@ -251,8 +251,8 @@ export default function NotesEditor({ textContent, onUpdateContent, disabled, co
                   rows={compact ? 1 : 2}
                   value={item.text}
                   disabled={disabled}
-                  onChange={(e) => handleUpdateText(originalIdx, e.target.value)}
-                  className={`w-full bg-surface-2 border focus:border-ok font-mono focus:outline-none transition-all resize-y ${
+                  onChange={(e) => handleUpdateText(originalIdx, e.target.value.toUpperCase())}
+                  className={`w-full bg-surface-2 border focus:border-accent font-mono focus:outline-none transition-all resize-y ${
                     compact ? "text-[11px] p-1.5 rounded-lg min-h-[28px]" : "text-xs p-2.5 rounded-xl min-h-[48px]"
                   } ${
                     item.enabled ? "border-border text-ink" : "border-border text-ink-muted line-through"

@@ -1,0 +1,28 @@
+[
+  {
+    "id": "2",
+    "name": "ELECTRICAL UAT",
+    "description": "",
+    "visibleTabs": [
+      "lisp",
+      "electrical"
+    ],
+    "visibleSubTabs": {
+      "lisp": [
+        "lisp"
+      ]
+    }
+  },
+  {
+    "id": "admin-uat",
+    "name": "ADMIN UAT",
+    "description": "access to all tabs for developer testing",
+    "visibleTabs": [
+      "electrical",
+      "sequence",
+      "blocks",
+      "general",
+      "lisp"
+    ]
+  }
+]
