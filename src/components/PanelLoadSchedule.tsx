@@ -1,14 +1,18 @@
-import React, { useEffect, useState } from 'react';
-import { LayoutConfig, BlockConfig, getLoadSchedulePanels, getAllLoadSchedulePanels, loadScheduleBlockName } from '../utils/lispGenerator';
+import React, { useEffect, useRef, useState } from 'react';
+import { LayoutConfig, DEFAULT_LAYOUTS_CONFIG, getLoadSchedulePanels, getAllLoadSchedulePanels, rebuildBlocksForPanels, reflowLoadSchedulePanels } from '../utils/lispGenerator';
 import { SavedPanel, PanelCircuit, PanelHeaderInfo, PanelPhaseConfig, PanelPhase } from '../types/nec';
 import { SldEquipmentKind, SldEquipmentNode } from '../types/sld';
-import { computePanelTotals, getCircuitPoles, buildPanelScheduleGrid, buildPanelBannerText, PanelScheduleSlot, findFreeCircuitSlot, syncLoadSchedulePanels } from '../utils/necCalculator';
-import { Plus, Trash2, ShieldCheck, X } from 'lucide-react';
+import { computePanelTotals, getCircuitPoles, buildPanelScheduleGrid, buildPanelBannerText, PanelScheduleSlot, findBalancedCircuitSlot, findFreeCircuitSlot, rebalancePanelCircuits } from '../utils/necCalculator';
+import { Plus, Trash2, ShieldCheck, X, Scale, RotateCcw } from 'lucide-react';
 import SectionTitle from './ui/SectionTitle';
 import Button from './ui/Button';
+import loadScheduleNotesConfig from '../config/loadScheduleNotes.json';
+import LoadSchedulePreview from './LoadSchedulePreview';
 
 const LINK_KIND_LABELS: Record<SldEquipmentKind, string> = {
-  transformer: 'Transformer', panel: 'Panel', subPanel: 'Sub Panel', evCharger: 'EV Charger'
+  transformer: 'Transformer', stepUpTransformer: 'Step-Up Transformer', stepDownTransformer: 'Step-Down Transformer',
+  ctCabinet: 'CT Cabinet', panel: 'Panel', subPanel: 'Sub Panel', evCharger: 'EV Charger',
+  utilityMeter: 'Utility Meter', acDisconnect: 'AC Disconnect'
 };
 
 interface PanelLoadScheduleProps {
@@ -18,7 +22,6 @@ interface PanelLoadScheduleProps {
   updateLayouts: (updated: LayoutConfig[], shouldSaveLisp?: boolean) => void;
   saveLispToDisk: (updated: LayoutConfig[]) => void;
   onNavigateToSheet?: (sheetName: string) => void; // switches the Sheet picker to a panel's real sheet instead of just reporting it's elsewhere
-  notesLibrary?: string[]; // Template Manager > Notes Library — quick-pick source for the optional Footer Note row below
 }
 
 const PHASE_CONFIGS: PanelPhaseConfig[] = ['1PH 2W', '1PH 3W', '3PH 3W', '3PH 4W'];
@@ -30,31 +33,6 @@ function formatVA(n: number): string {
   return n.toLocaleString('en-US', { maximumFractionDigits: 0 });
 }
 
-function isLoadScheduleBlockName(name: string): boolean {
-  const upper = name.toUpperCase();
-  return upper.includes('LOAD') && upper.includes('SCHEDULE');
-}
-
-// A sheet can now stack more than one Load Schedule table (space permitting) — each panel in
-// loadSchedulePanels gets its own indexed block name/default position so they never collide.
-// The first keeps the original name (matching whatever coordinates.json already has configured
-// for existing sheets); later ones are suffixed "2", "3"... The y default here is just a
-// placeholder before the CAD generator's own cascading layout takes over — this only matters for
-// the very first draw or for the Sheet Manager's block list.
-function loadScheduleBlockDefaults(index: number) {
-  return {
-    name: loadScheduleBlockName(index),
-    x: 0.625,
-    y: 19.5 - index * 8,
-    customTableProps: {
-      numRows: 5,
-      numCols: 6,
-      colWidths: [1.8, 1.8, 1.6, 1.8, 1.8, 1.6],
-      headers: ["LOAD TAG / DESC", "CONNECTED (kVA)", "DEMAND FACTOR", "DEMAND LOAD (kVA)", "VOLTAGE / PHASE", "OCPD RATING"]
-    }
-  };
-}
-
 type SlotInfo = PanelScheduleSlot;
 
 export default function PanelLoadSchedule({
@@ -63,8 +41,7 @@ export default function PanelLoadSchedule({
   selectedLayoutIndex,
   updateLayouts,
   saveLispToDisk,
-  onNavigateToSheet,
-  notesLibrary
+  onNavigateToSheet
 }: PanelLoadScheduleProps) {
   const panels = getLoadSchedulePanels(layout);
 
@@ -94,6 +71,22 @@ export default function PanelLoadSchedule({
     updateLayouts(updated, false);
     saveLispToDisk(updated);
     setNewSheetName('');
+  };
+
+  // Quick-add a standard sheet this project doesn't have yet (e.g. "E-03.2") — pulled from its
+  // real DEFAULT_LAYOUTS_CONFIG template, not just a blank {name, title, scale} shell like
+  // handleAddSheet above builds. Typing "E-03.2" into "Add Sheet" would create an empty layout
+  // with none of E-03.2's own Sheet Title/Load Schedule blocks, so picking it here instead is
+  // what actually gets a properly pre-configured sheet. Same pattern VoltageDropSchedule.tsx uses.
+  const existingSheetNames = new Set(layouts.map(l => l.name));
+  const suggestedSheetNames = DEFAULT_LAYOUTS_CONFIG.map(d => d.name).filter(n => !existingSheetNames.has(n));
+  const handleQuickAddSheet = (name: string) => {
+    if (!name || existingSheetNames.has(name)) return;
+    const defaultConfig = DEFAULT_LAYOUTS_CONFIG.find(d => d.name === name);
+    if (!defaultConfig) return;
+    const updated = [...layouts, { ...defaultConfig }];
+    updateLayouts(updated, false);
+    saveLispToDisk(updated);
   };
 
   // Every panel across every sheet, for the Downstream Panel picker (excluding this panel itself)
@@ -131,21 +124,6 @@ export default function PanelLoadSchedule({
     if (panelElsewhereSheetName) onNavigateToSheet?.(panelElsewhereSheetName);
   }, [panelElsewhereSheetName, onNavigateToSheet]);
 
-  // Rebuilds the sheet's Load Schedule table blocks to exactly match the current panels array —
-  // reuses whatever block already exists for a given index's name (preserving its real
-  // position/visibility), adds one for a newly-added panel, and drops any indexed block beyond
-  // the current count (a deleted panel's table). Every persist goes through this, so the block
-  // set can never drift out of sync with panels.length.
-  const rebuildBlocksForPanels = (updatedPanels: SavedPanel[], currentBlocks: BlockConfig[]): BlockConfig[] => {
-    const nonLoadBlocks = currentBlocks.filter(b => !isLoadScheduleBlockName(b.name));
-    const loadBlocks = updatedPanels.map((_, i) => {
-      const d = loadScheduleBlockDefaults(i);
-      const existing = currentBlocks.find(b => b.name.toUpperCase() === d.name.toUpperCase());
-      return existing || { name: d.name, x: d.x, y: d.y, scale: 1.0, visible: true, isCustomTable: true, customTableProps: d.customTableProps };
-    });
-    return [...nonLoadBlocks, ...loadBlocks];
-  };
-
   const persistPanels = (updatedPanels: SavedPanel[]) => {
     const updatedLayouts = [...layouts];
     updatedLayouts[selectedLayoutIndex] = {
@@ -154,8 +132,13 @@ export default function PanelLoadSchedule({
       loadSchedulePanel: undefined,
       blocks: rebuildBlocksForPanels(updatedPanels, layout.blocks || [])
     };
-    updateLayouts(updatedLayouts, false);
-    saveLispToDisk(updatedLayouts);
+    // Auto-flow: if this edit made the sheet's cascade overflow its bottom margin, push panels
+    // forward onto the next E-03.x sheet (creating one from template if needed) instead of
+    // silently letting a table print past the sheet border — see reflowLoadSchedulePanels. Runs
+    // on the FULL layouts array since a panel might land on a sheet other than this one.
+    const reflowed = reflowLoadSchedulePanels(updatedLayouts);
+    updateLayouts(reflowed, false);
+    saveLispToDisk(reflowed);
   };
 
   const persist = (updatedPanel: SavedPanel) => {
@@ -177,48 +160,49 @@ export default function PanelLoadSchedule({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layouts, panels.length]);
 
-  // Auto-populates circuits AND header fields from each panel's own linked Panel/Sub Panel node
-  // — one circuit per physical EV Charger unit, one Downstream Panel circuit per Sub Panel
-  // child, and the header's Panel Name/(N)-(E)/Rating/Voltage/Phase mirror that node's own
-  // name/status/panelRatingAmps/systemVoltage. Runs for EVERY panel on the sheet, not just the
-  // one currently being viewed, so switching tabs doesn't pause syncing for the others. Only
-  // ever touches circuits it created itself, and only header fields still marked *Auto — see
-  // syncPanelCircuitsFromEquipment and PanelHeaderInfo for the per-field "still auto" rules that
-  // keep a hand-edited field from being overwritten.
-  const syncKey = JSON.stringify({
-    panels: panels.map(p => ({
-      linkedId: p.linkedEquipmentNodeId,
-      header: p.header,
-      circuits: p.circuits.map(c => ({
-        id: c.id, sourceNodeId: c.sourceNodeId, name: c.name, ocpdRatingAmps: c.ocpdRatingAmps,
-        connectedVA: c.connectedVA, chargerCurrentAmps: c.chargerCurrentAmps, downstreamPanelId: c.downstreamPanelId,
-        nameAuto: c.nameAuto, ocpdAuto: c.ocpdAuto, loadAuto: c.loadAuto
-      }))
-    })),
-    e03Nodes: e03Nodes.map(n => ({
-      id: n.id, kind: n.kind, connectedToId: n.connectedToId, name: n.name, status: n.status,
-      chargerCount: n.chargerCount, chargerPoles: n.chargerPoles, chargerInputMode: n.chargerInputMode,
-      chargerCurrentAmps: n.chargerCurrentAmps, connectedVA: n.connectedVA, breakerRatingAmps: n.breakerRatingAmps,
-      panelRatingAmps: n.panelRatingAmps, systemVoltage: n.systemVoltage
-    })),
-    downstreamLinks: allPanels.map(p => ({ id: p.id, linkedId: p.linkedEquipmentNodeId }))
-  });
-  useEffect(() => {
-    if (panels.length === 0) return;
-    const { panels: updatedPanels, changed } = syncLoadSchedulePanels(panels, linkablePanelNodes, e03Nodes, allPanels);
-    if (!changed) return;
-    persistPanels(updatedPanels);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [syncKey]);
-
   const patchHeader = (patch: Partial<PanelHeaderInfo>) => {
     if (!panel) return;
     persist({ ...panel, header: { ...panel.header, ...patch } });
   };
 
+  // Auto-fills the Footer Note with a load-management warning the moment this panel's own Max
+  // Line Current runs over its Breaker Rating — the number substituted is this panel's OWN
+  // mainBreakerAmps, not a fixed value, so it always matches whatever's actually set there. Same
+  // "auto until touched" convention as every other *Auto header field (footerNoteAuto false once
+  // the user edits the note by hand); clears back to blank if the panel later drops back under
+  // its breaker rating while still auto, same as it would never have been filled in the first
+  // place — consistent with footerNote's default "blank unless the user types one".
+  useEffect(() => {
+    if (!panel) return;
+    if (panel.header.footerNoteAuto === false) return;
+    const overCurrent = panel.header.mainBreakerAmps !== undefined
+      && computePanelTotals(panel, allPanels).maxLineCurrentA > panel.header.mainBreakerAmps;
+    const desired = overCurrent
+      ? loadScheduleNotesConfig.loadManagementOverBreakerNote.replace('{amps}', String(panel.header.mainBreakerAmps))
+      : '';
+    if (panel.header.footerNote === desired) return;
+    patchHeader({ footerNote: desired });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panel?.id, panel?.header.mainBreakerAmps, panel?.header.footerNoteAuto, panel && JSON.stringify(panel.circuits)]);
+
   const patchCircuit = (id: string, patch: Partial<PanelCircuit>) => {
     if (!panel) return;
     persist({ ...panel, circuits: panel.circuits.map(c => c.id === id ? { ...c, ...patch } : c) });
+  };
+
+  // Poles is otherwise fully derived from circuitNumbers (see getCircuitPoles) and had no direct
+  // edit path — a circuit whose real pole count didn't match what auto-sync/creation happened to
+  // pick (e.g. a charger's chargerPoles changing after its circuit already existed — see the
+  // pole-count reconciliation in syncPanelCircuitsFromEquipment) had no way to correct it short of
+  // deleting and re-adding the circuit. Re-slots onto a fresh set of bus positions of the new
+  // size, same free-slot search a brand-new circuit uses, with this circuit's own current slots
+  // excluded first so it isn't blocked by itself — then opts out of auto pole-sync (loadAuto:
+  // false), same convention as editing Load by hand.
+  const patchCircuitPoles = (c: PanelCircuit, poles: 1 | 2 | 3) => {
+    if (!panel) return;
+    const others = panel.circuits.filter(x => x.id !== c.id);
+    const circuitNumbers = findFreeCircuitSlot(others, poles);
+    patchCircuit(c.id, { circuitNumbers, loadAuto: false });
   };
 
   // Charger Current drives Connected Load directly — the two stay in sync the same way a
@@ -307,8 +291,11 @@ export default function PanelLoadSchedule({
       loadSchedulePanel: undefined,
       blocks: rebuildBlocksForPanels(targetPanels, targetLayout.blocks || [])
     };
-    updateLayouts(updatedLayouts, false);
-    saveLispToDisk(updatedLayouts);
+    // If landing this panel on the target sheet overflows it, push panels forward the same way
+    // persistPanels does — see reflowLoadSchedulePanels.
+    const reflowed = reflowLoadSchedulePanels(updatedLayouts);
+    updateLayouts(reflowed, false);
+    saveLispToDisk(reflowed);
   };
 
   // Every other sheet a panel schedule could be moved to — any layout, not just the E-03.x
@@ -318,16 +305,25 @@ export default function PanelLoadSchedule({
 
   const handleAddCircuit = () => {
     if (!panel) return;
-    // findFreeCircuitSlot alternates left/right so circuits fill both columns evenly instead of
-    // stacking down the left side while the right stays empty.
+    // findBalancedCircuitSlot alternates left/right so circuits fill both columns evenly instead
+    // of stacking down the left side, and among the next several free positions picks whichever
+    // phase is currently least loaded so hand-added circuits keep A/B/C nearly balanced too.
+    const phaseConfig = panel.header.phaseConfig || '3PH 4W';
+    const totals = computePanelTotals(panel, allPanels);
+    const phaseVA = { A: totals.phaseA.connectedVA, B: totals.phaseB.connectedVA, C: totals.phaseC.connectedVA };
     const newCircuit: PanelCircuit = {
       id: `ckt-${Date.now()}`,
-      circuitNumbers: findFreeCircuitSlot(panel.circuits, addPoles),
+      circuitNumbers: findBalancedCircuitSlot(panel.circuits, addPoles, phaseConfig, phaseVA),
       name: '',
       feedType: 'Direct Load',
       connectedVA: undefined
     };
     persist({ ...panel, circuits: [...panel.circuits, newCircuit] });
+  };
+
+  const handleBalancePhases = () => {
+    if (!panel) return;
+    persist({ ...panel, circuits: rebalancePanelCircuits(panel, allPanels) });
   };
 
   const handleDeleteCircuit = (id: string) => {
@@ -444,11 +440,42 @@ export default function PanelLoadSchedule({
       />
     </td>
   );
-  const poles = (c: PanelCircuit, sideSpan: number) => (
-    <td key="poles" rowSpan={sideSpan} className="px-2 py-1 border border-border w-10 text-center align-top text-ink font-bold">
-      {getCircuitPoles(c)}
-    </td>
-  );
+  const poles = (c: PanelCircuit, sideSpan: number) => {
+    const isPolesAuto = !!c.sourceNodeId && c.loadAuto !== false;
+    return (
+      <td key="poles" rowSpan={sideSpan} className="px-2 py-1 border border-border w-14 text-center align-top">
+        <div className="flex flex-col items-center gap-0.5">
+          <select
+            value={getCircuitPoles(c)}
+            disabled={c.isSpace}
+            onChange={e => patchCircuitPoles(c, Number(e.target.value) as 1 | 2 | 3)}
+            onContextMenu={e => {
+              if (!c.sourceNodeId) return;
+              e.preventDefault();
+              patchCircuit(c.id, { loadAuto: true });
+            }}
+            title={isPolesAuto ? "Auto-tracks the linked equipment's pole count — pick a value to override" : c.sourceNodeId ? "Manually overridden — click the reset icon (or right-click) to restore auto-tracking" : undefined}
+            className={cellInputCls + " font-bold text-center" + (c.isSpace ? " opacity-50" : "")}
+          >
+            {[1, 2, 3].map(p => <option key={p} value={p}>{p}</option>)}
+          </select>
+          {/* Same reset affordance as Voltage Drop's Current cell — a visible icon, not just the
+              right-click gesture above, hands pole count back to auto-sync instead of leaving a
+              manual pick stuck forever once the source equipment's real pole count changes again. */}
+          {c.sourceNodeId && !isPolesAuto && (
+            <button
+              type="button"
+              onClick={() => patchCircuit(c.id, { loadAuto: true })}
+              title="Restore auto-tracking"
+              className="shrink-0 text-ink-muted hover:text-ok"
+            >
+              <RotateCcw className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      </td>
+    );
+  };
 
   // Ckt# and Connected Load are per physical row (not merged, not comma-joined) — Name/OCPD/Poles
   // are the only cells that merge across a multi-pole breaker's rows. Left reads
@@ -491,6 +518,17 @@ export default function PanelLoadSchedule({
         </select>
         <span className="text-[9px] font-mono text-ink-muted">Move this panel schedule's table to a different sheet</span>
         <div className="flex items-center gap-1.5 ml-auto">
+          {suggestedSheetNames.length > 0 && (
+            <select
+              value=""
+              onChange={e => { if (e.target.value) handleQuickAddSheet(e.target.value); }}
+              title="Add a standard sheet this project doesn't have yet, pre-configured from its own template (e.g. E-03.2's Sheet Title / Load Schedule blocks) — not a blank sheet"
+              className={inputCls + " font-bold w-auto"}
+            >
+              <option value="">+ Quick Add Sheet…</option>
+              {suggestedSheetNames.map(n => <option key={n} value={n}>{n}</option>)}
+            </select>
+          )}
           <input
             type="text"
             value={newSheetName}
@@ -510,55 +548,50 @@ export default function PanelLoadSchedule({
         </div>
       </div>
 
-      {/* Panel header */}
-      <div className="bg-surface-2/60 border border-border/80 rounded-xl p-3 grid grid-cols-3 md:grid-cols-6 gap-2.5">
-        <div className="col-span-2">
-          <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Panel Name</label>
-          <div className="flex items-center gap-1.5">
-            <label className="flex items-center gap-1 text-[9px] font-mono text-gold shrink-0">
-              <input type="checkbox" checked={!!panel.header.isNew} onChange={e => patchHeader({ isNew: e.target.checked, isNewAuto: false })} className="rounded bg-surface-2 border-border" />
-              (N)
-            </label>
-            <input type="text" value={panel.header.panelName} onChange={e => patchHeader({ panelName: e.target.value.toUpperCase(), panelNameAuto: false })} className={inputCls + " w-full"} />
-          </div>
+      {/* Panel header + Circuits toolbar — mirrored double-column panel schedule below (odd
+          slots left, even slots right, phase derived from physical row so a 2-pole breaker
+          naturally spans two phases) */}
+      <div className="bg-surface-2/60 border border-border/80 rounded-xl p-2.5 flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="flex items-center gap-1.5 min-w-[220px] flex-1">
+          <label className="flex items-center gap-1 text-[9px] font-mono text-gold shrink-0">
+            <input type="checkbox" checked={!!panel.header.isNew} onChange={e => patchHeader({ isNew: e.target.checked, isNewAuto: false })} className="rounded bg-surface-2 border-border" />
+            (N)
+          </label>
+          <input type="text" value={panel.header.panelName} onChange={e => patchHeader({ panelName: e.target.value.toUpperCase(), panelNameAuto: false })} className={inputCls + " w-full"} />
         </div>
-        <div>
-          <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Rating (A)</label>
-          <input type="number" required value={panel.header.ratingAmps ?? ''} onChange={e => patchHeader({ ratingAmps: e.target.value === '' ? undefined : Number(e.target.value), ratingAmpsAuto: false })} className={inputCls + " w-full"} />
+        <div className="flex items-center gap-1.5 shrink-0">
+          <label className="text-[9px] uppercase font-mono font-semibold text-ink-muted">Rating (A)</label>
+          <input type="number" required value={panel.header.ratingAmps ?? ''} onChange={e => patchHeader({ ratingAmps: e.target.value === '' ? undefined : Number(e.target.value), ratingAmpsAuto: false })} className={inputCls + " w-16"} />
         </div>
-        <div>
-          <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Voltage LL / LN</label>
-          <div className="flex items-center gap-1">
-            <input
-              type="number"
-              required
-              value={panel.header.voltageLL ?? ''}
-              onChange={e => patchHeader({ voltageLL: e.target.value === '' ? undefined : Number(e.target.value), voltageAuto: false })}
-              className={inputCls + " w-full"}
-            />
-            <span className="text-ink-muted">/</span>
-            <input
-              type="number"
-              required
-              value={panel.header.voltageLN ?? ''}
-              onChange={e => patchHeader({ voltageLN: e.target.value === '' ? undefined : Number(e.target.value), voltageAuto: false })}
-              className={inputCls + " w-full"}
-            />
-          </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <label className="text-[9px] uppercase font-mono font-semibold text-ink-muted">Voltage LL/LN</label>
+          <input
+            type="number"
+            required
+            value={panel.header.voltageLL ?? ''}
+            onChange={e => patchHeader({ voltageLL: e.target.value === '' ? undefined : Number(e.target.value), voltageAuto: false })}
+            className={inputCls + " w-14"}
+          />
+          <span className="text-ink-muted">/</span>
+          <input
+            type="number"
+            required
+            value={panel.header.voltageLN ?? ''}
+            onChange={e => patchHeader({ voltageLN: e.target.value === '' ? undefined : Number(e.target.value), voltageAuto: false })}
+            className={inputCls + " w-14"}
+          />
         </div>
-        <div>
-          <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Phase / Wire</label>
-          <select value={phaseConfig} onChange={e => patchHeader({ phaseConfig: e.target.value as PanelPhaseConfig, phaseConfigAuto: false })} className={inputCls + " w-full font-bold"}>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <label className="text-[9px] uppercase font-mono font-semibold text-ink-muted">Phase/Wire</label>
+          <select value={phaseConfig} onChange={e => patchHeader({ phaseConfig: e.target.value as PanelPhaseConfig, phaseConfigAuto: false })} className={inputCls + " font-bold"}>
             {PHASE_CONFIGS.map(p => <option key={p} value={p}>{p}</option>)}
           </select>
         </div>
-      </div>
 
-      {/* Circuits — mirrored double-column panel schedule (odd slots left, even slots right,
-          phase derived from physical row so a 2-pole breaker naturally spans two phases) */}
-      <div className="flex items-center justify-between">
-        <span className="text-[10px] uppercase font-mono font-bold text-ink-muted tracking-wider">Circuits ({panel.circuits.length})</span>
-        <div className="flex items-center gap-1.5">
+        <div className="w-px self-stretch bg-border/80 shrink-0" />
+
+        <span className="text-[10px] uppercase font-mono font-bold text-ink-muted tracking-wider shrink-0">Circuits ({panel.circuits.length})</span>
+        <div className="flex items-center gap-1.5 shrink-0 ml-auto">
           <span className="text-[9px] uppercase font-mono text-ink-muted">Poles</span>
           <div className="flex gap-0.5 bg-surface-2 p-0.5 rounded-lg border border-border">
             {([1, 2, 3] as const).map(p => (
@@ -584,6 +617,16 @@ export default function PanelLoadSchedule({
           >
             <Plus className="w-3 h-3" />
             Add Circuit
+          </Button>
+          <Button
+            variant="ghost"
+            onClick={handleBalancePhases}
+            disabled={panel.circuits.length === 0}
+            title="Re-assigns every circuit's slot position to keep A/B/C phase load as even as possible — pole counts, names, and loads are unchanged, only which slot each circuit lands on."
+            className="inline-flex items-center gap-1 !px-2.5 !py-1"
+          >
+            <Scale className="w-3 h-3" />
+            Balance Phases
           </Button>
         </div>
       </div>
@@ -670,24 +713,11 @@ export default function PanelLoadSchedule({
             <input
               type="text"
               value={panel.header.footerNote || ''}
-              onChange={e => patchHeader({ footerNote: e.target.value.toUpperCase() })}
+              onChange={e => patchHeader({ footerNote: e.target.value.toUpperCase(), footerNoteAuto: false })}
               placeholder="e.g. LOAD MANAGEMENT LIMITS TOTAL CURRENT PER PHASE TO..."
               className={inputCls + " w-full"}
             />
           </div>
-          {notesLibrary && notesLibrary.length > 0 && (
-            <select
-              value=""
-              onChange={e => { if (e.target.value) patchHeader({ footerNote: e.target.value }); }}
-              className={inputCls + " max-w-[160px]"}
-              title="Insert from Notes Library"
-            >
-              <option value="">+ From Library…</option>
-              {notesLibrary.map((note, idx) => (
-                <option key={idx} value={note}>{note.slice(0, 45)}{note.length > 45 ? "…" : ""}</option>
-              ))}
-            </select>
-          )}
         </div>
       )}
 
@@ -710,6 +740,8 @@ export default function PanelLoadSchedule({
           ))}
         </div>
       </div>
+
+      <LoadSchedulePreview layouts={layouts} defaultSheetName={layout.name} />
     </div>
   );
 }

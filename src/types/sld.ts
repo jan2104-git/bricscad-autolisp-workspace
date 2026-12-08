@@ -2,7 +2,10 @@
 // with tags/status. Single source of truth for the Equipment Details tab and its Single-Line
 // Preview, and for the model-space AutoLISP SLD emission.
 
-export type SldEquipmentKind = 'transformer' | 'panel' | 'subPanel' | 'evCharger';
+export type SldEquipmentKind =
+  | 'transformer' | 'stepUpTransformer' | 'stepDownTransformer'
+  | 'ctCabinet' | 'utilityMeter' | 'acDisconnect'
+  | 'panel' | 'subPanel' | 'evCharger';
 export type SldEquipmentStatus = 'New' | 'Existing';
 
 export interface SldEquipmentNode {
@@ -16,19 +19,20 @@ export interface SldEquipmentNode {
   y: number;
   notes?: string;                // optional free text (rating/model)
   name?: string;                 // panel/sub panel label, e.g. "EVD PANEL"
-  ratingKVA?: number;             // transformer rating, kVA
-  ratingKVAAuto?: boolean;        // Transformer only: true while ratingKVA is still auto-synced
+  ratingKVA?: number;             // transformer (incl. Step-Up/Step-Down) rating, kVA
+  ratingKVAAuto?: boolean;        // Transformer kinds only: true while ratingKVA is still auto-synced
                                   // from the current its downstream Panel(s) draw (EquipmentTagList) —
                                   // false once the user types a value by hand, same convention as
                                   // breakerRatingAuto
-  ratedCurrentAmps?: number;      // Transformer only: FLA (Full Load Amps) it's rated for
+  ratedCurrentAmps?: number;      // Transformer kinds only: FLA (Full Load Amps) it's rated for
   ratedCurrentAmpsAuto?: boolean; // true while ratedCurrentAmps is still auto-computed from
                                   // ratingKVA/paramValue (transformerFullLoadAmps) — false once the
                                   // user types a value by hand, same convention as breakerRatingAuto
   paramValue?: string;            // Dynamic block property value to apply on insert (e.g. Transformer's "TRANSFORMERS" lookup — "277/480V SECONDARY" etc.), matched against the block's own allowed-values list by SetDynamicBlockPropertyAuto. Per-instance — overrides the kind-wide default set in the SLD tab's Block Mapping.
   connectedToId?: string;         // id of the upstream equipment node this one is fed from
-                                  // (Panel <- Transformer, Sub Panel <- Panel/Sub Panel,
-                                  // EV Charger <- Panel/Sub Panel)
+                                  // (Utility Meter <- Transformer, Panel <- Transformer/Utility
+                                  // Meter, Sub Panel <- Panel/Sub Panel, EV Charger <- Panel/Sub
+                                  // Panel)
   connectedVA?: number;          // input for the Load Calculation table (E-03.x) — also doubles
                                   // as Charger Power (VA) when chargerInputMode is 'Power'
   demandFactor?: number;         // default 1.25 when undefined

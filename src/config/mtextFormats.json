@@ -1,14 +1,14 @@
 {
   "_readme": "Font/justification defaults for generated MTEXT blocks. textStyle must be a style that actually exists in the drawing template ('Standard' always does; a custom style silently falls back to Standard if it doesn't exist yet). textHeight is decimal inches. Edit via the JSON CONFIG tab.",
   "wireCalculation": {
-    "textStyle": "Standard",
+    "textStyle": "Notes",
     "textHeight": 0.125,
     "width": 9.5,
     "bold": false,
     "underline": false
   },
   "ocpdCalculation": {
-    "textStyle": "Standard",
+    "textStyle": "Notes",
     "textHeight": 0.125,
     "width": 11.5,
     "bold": false,

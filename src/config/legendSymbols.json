@@ -1,0 +1,105 @@
+{
+  "_readme": "G-02 LEGEND symbols drawn as real CAD linework (polylines, lines, circles, arcs, text, solid fills) on 'layer', instead of attaching an uploaded image or inserting a block — keyed by the legend item's block name (legend.json). A symbol listed here always wins over an uploaded image or a block. Each symbol is designed in its own box w x h (any units, origin at the box center, y up) and scaled uniformly to fit the legend's symbol cell (minus cell margins), centered. Shapes: polyline {points:[[x,y],...], closed} | line {x1,y1,x2,y2} | circle {cx,cy,r} | arc {cx,cy,r,start,end} (degrees, counter-clockwise) | text {x,y,h,text} (centered). Optional on any shape: color (AutoCAD color index, e.g. 2 yellow, 3 green, 4 cyan, 5 blue, 8/9 greys, 30 orange; omitted = ByLayer) and, on a closed polyline or circle, fill (color index of a SOLID hatch inside it). Each run deletes the previous run's symbols (by their XData tag) and redraws them. The PDF draws the same shapes.",
+  "layer": { "name": "0", "color": 7 },
+  "layerPerSymbol": true,
+  "xdataApp": "WEBLEGENDSYMBOL",
+  "_layerNote": "layerPerSymbol true: each symbol gets its own layer, named after its legend block with _ -> - (LEG_TRANSFORMER -> LEG-TRANSFORMER), created in layer.color if missing. Override per symbol with \"layer\": \"NAME\" and/or \"layerColor\": <color index>. layerPerSymbol false: every symbol goes on layer.name. Drawn entities are tagged with XData 'xdataApp'; each run deletes only entities carrying that tag, so nothing else on these layers is touched.",
+  "pdfAciRgb": { "1": [1, 0, 0], "2": [1, 0.85, 0], "3": [0, 0.75, 0], "4": [0, 0.75, 0.85], "5": [0, 0, 1], "6": [1, 0, 1], "7": [0, 0, 0], "8": [0.5, 0.5, 0.5], "9": [0.75, 0.75, 0.75], "30": [1, 0.55, 0.15] },
+  "_pdfAciRgbNote": "PDF only: RGB (0-1) for each color index used above, on white paper (7 = black). A color missing here prints black.",
+  "symbols": {
+    "LEG_EQUIPMENT": { "w": 1, "h": 1, "shapes": [
+      { "type": "polyline", "points": [[-0.45, -0.45], [0.45, -0.45], [0.45, 0.45], [-0.45, 0.45]], "closed": true },
+      { "type": "text", "x": 0, "y": 0, "h": 0.36, "text": "XX", "color": 8 }
+    ] },
+    "LEG_OBSTRUCTION": { "w": 1, "h": 1, "shapes": [
+      { "type": "polyline", "points": [[-0.45, 0.45], [-0.45, -0.45], [0.45, -0.45], [0.45, 0.45]], "closed": false, "color": 8 },
+      { "type": "line", "x1": -0.45, "y1": 0.45, "x2": 0.45, "y2": 0.45, "color": 30 }
+    ] },
+    "LEG_TRANSFORMER": { "w": 2.1, "h": 1.9, "shapes": [
+      { "type": "polyline", "points": [[-1.0, -0.911], [1.0, -0.911], [1.0, 0.911], [-1.0, 0.911]], "closed": true },
+      { "type": "polyline", "points": [[-0.889, 0], [-0.254, 0]], "closed": false },
+      { "type": "polyline", "points": [[0.286, 0], [0.889, 0]], "closed": false },
+      { "type": "arc", "cx": -0.254, "cy": 0.514, "r": 0.171, "start": 270, "end": 90 },
+      { "type": "arc", "cx": -0.254, "cy": 0.171, "r": 0.171, "start": 270, "end": 90 },
+      { "type": "arc", "cx": -0.254, "cy": -0.171, "r": 0.171, "start": 270, "end": 90 },
+      { "type": "arc", "cx": -0.254, "cy": -0.514, "r": 0.171, "start": 270, "end": 90 },
+      { "type": "arc", "cx": 0.286, "cy": 0.514, "r": 0.171, "start": 90, "end": 270 },
+      { "type": "arc", "cx": 0.286, "cy": 0.171, "r": 0.171, "start": 90, "end": 270 },
+      { "type": "arc", "cx": 0.286, "cy": -0.171, "r": 0.171, "start": 90, "end": 270 },
+      { "type": "arc", "cx": 0.286, "cy": -0.514, "r": 0.171, "start": 90, "end": 270 }
+    ] },
+    "LEG_METER": { "w": 1, "h": 1, "shapes": [
+      { "type": "circle", "cx": 0, "cy": 0, "r": 0.45 },
+      { "type": "text", "x": 0, "y": 0, "h": 0.36, "text": "M" }
+    ] },
+    "LEG_SWITCH": { "w": 2, "h": 0.8, "shapes": [
+      { "type": "line", "x1": -0.9, "y1": 0, "x2": -0.42, "y2": 0 },
+      { "type": "circle", "cx": -0.38, "cy": 0, "r": 0.04 },
+      { "type": "circle", "cx": 0.38, "cy": 0, "r": 0.04 },
+      { "type": "line", "x1": 0.35, "y1": 0.02, "x2": -0.15, "y2": 0.36 },
+      { "type": "line", "x1": 0.42, "y1": 0, "x2": 0.9, "y2": 0 }
+    ] },
+    "LEG_SAFETY_BOLLARD": { "w": 1, "h": 1, "shapes": [
+      { "type": "circle", "cx": 0, "cy": 0, "r": 0.42, "color": 2, "fill": 2 }
+    ] },
+    "LEG_DRIVEWAY": { "w": 2, "h": 0.6, "shapes": [
+      { "type": "line", "x1": -0.8, "y1": 0, "x2": 0.8, "y2": 0, "color": 8 }
+    ] },
+    "LEG_SETBACK": { "w": 2, "h": 0.6, "shapes": [
+      { "type": "line", "x1": -0.8, "y1": 0, "x2": 0.8, "y2": 0 }
+    ] },
+    "LEG_CONDUIT_AG": { "w": 2, "h": 0.6, "shapes": [
+      { "type": "line", "x1": -0.85, "y1": 0, "x2": -0.25, "y2": 0 },
+      { "type": "line", "x1": 0.25, "y1": 0, "x2": 0.85, "y2": 0 }
+    ] },
+    "LEG_CONDUIT_UG": { "w": 2, "h": 0.6, "shapes": [
+      { "type": "line", "x1": -0.95, "y1": 0, "x2": -0.69, "y2": 0 },
+      { "type": "line", "x1": -0.53, "y1": 0, "x2": -0.27, "y2": 0 },
+      { "type": "line", "x1": -0.11, "y1": 0, "x2": 0.15, "y2": 0 },
+      { "type": "line", "x1": 0.31, "y1": 0, "x2": 0.57, "y2": 0 },
+      { "type": "line", "x1": 0.73, "y1": 0, "x2": 0.95, "y2": 0 }
+    ] },
+    "LEG_CIRCUIT_BREAKER": { "w": 2, "h": 0.8, "shapes": [
+      { "type": "line", "x1": -0.9, "y1": 0, "x2": -0.34, "y2": 0 },
+      { "type": "circle", "cx": -0.3, "cy": 0, "r": 0.04 },
+      { "type": "circle", "cx": 0.3, "cy": 0, "r": 0.04 },
+      { "type": "arc", "cx": 0, "cy": 0.02, "r": 0.27, "start": 15, "end": 165 },
+      { "type": "line", "x1": 0.34, "y1": 0, "x2": 0.9, "y2": 0 }
+    ] },
+    "LEG_SIGNAGE": { "w": 2, "h": 0.9, "shapes": [
+      { "type": "line", "x1": -0.9, "y1": -0.3, "x2": 0.9, "y2": -0.3 },
+      { "type": "circle", "cx": 0, "cy": 0.05, "r": 0.35 }
+    ] },
+    "LEG_ISA_VAN_SIGNAGE": { "w": 2, "h": 0.9, "shapes": [
+      { "type": "line", "x1": -0.9, "y1": -0.3, "x2": 0.9, "y2": -0.3, "color": 3 },
+      { "type": "circle", "cx": 0, "cy": 0.05, "r": 0.35, "color": 3 }
+    ] },
+    "LEG_WHEEL_STOPS": { "w": 2, "h": 0.6, "shapes": [
+      { "type": "polyline", "points": [[-0.85, -0.15], [0.85, -0.15], [0.85, 0.15], [-0.85, 0.15]], "closed": true, "color": 8 }
+    ] },
+    "LEG_PROPERTY_LINE": { "w": 2, "h": 0.6, "shapes": [
+      { "type": "line", "x1": -0.95, "y1": 0, "x2": -0.69, "y2": 0, "color": 4 },
+      { "type": "line", "x1": -0.53, "y1": 0, "x2": -0.27, "y2": 0, "color": 4 },
+      { "type": "line", "x1": -0.11, "y1": 0, "x2": 0.15, "y2": 0, "color": 4 },
+      { "type": "line", "x1": 0.31, "y1": 0, "x2": 0.57, "y2": 0, "color": 4 },
+      { "type": "line", "x1": 0.73, "y1": 0, "x2": 0.95, "y2": 0, "color": 4 }
+    ] },
+    "LEG_PEDESTAL": { "w": 1, "h": 1, "shapes": [
+      { "type": "circle", "cx": 0, "cy": 0, "r": 0.42, "color": 8, "fill": 9 }
+    ] },
+    "LEG_LEVEL2_EV": { "w": 2, "h": 1, "shapes": [
+      { "type": "polyline", "points": [[-0.9, -0.45], [0.9, -0.45], [0.9, 0.45], [-0.9, 0.45]], "closed": true, "color": 5, "fill": 5 }
+    ] },
+    "LEG_LEVEL3_EV": { "w": 1.1, "h": 1, "shapes": [
+      { "type": "polyline", "points": [[-0.5, -0.45], [0.5, -0.45], [0.5, 0.45], [-0.5, 0.45]], "closed": true, "color": 30, "fill": 30 }
+    ] },
+    "LEG_FUSE": { "w": 2, "h": 0.8, "shapes": [
+      { "type": "line", "x1": -0.9, "y1": 0, "x2": -0.46, "y2": 0 },
+      { "type": "circle", "cx": -0.42, "cy": 0, "r": 0.04 },
+      { "type": "arc", "cx": -0.19, "cy": 0, "r": 0.19, "start": 0, "end": 180 },
+      { "type": "arc", "cx": 0.19, "cy": 0, "r": 0.19, "start": 180, "end": 360 },
+      { "type": "circle", "cx": 0.42, "cy": 0, "r": 0.04 },
+      { "type": "line", "x1": 0.46, "y1": 0, "x2": 0.9, "y2": 0 }
+    ] }
+  }
+}

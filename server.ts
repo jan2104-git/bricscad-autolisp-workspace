@@ -2,6 +2,8 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import os from "os";
+import crypto from "crypto";
+import { spawn } from "child_process";
 import dotenv from "dotenv";
 import { createServer as createViteServer } from "vite";
 import Anthropic from "@anthropic-ai/sdk";
@@ -46,7 +48,7 @@ function configWritePath(name: string): string | null {
 }
 
 const app = express();
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
 
 // Default express.json() body limit is 100kb — the generated AutoLISP file is a single large
 // text blob (100KB+ and growing with every new sheet/table) sent as one JSON string, so it blows
@@ -147,6 +149,91 @@ app.post("/api/save-lisp", (req, res) => {
   }
 });
 
+// Builds the throwaway Python/pywin32 script /api/open-in-bricscad below spawns — a trimmed
+// version of what generatePythonController (lispGenerator.ts) writes for manual download: attach
+// to a running BricsCAD via COM (or launch one), load generate_sheets.lsp into the active
+// document (or a fresh one), and run this project's own registered command. Unlike the downloaded
+// script, it never saves a .dwg/.pdf — this button is "open and run", not "export".
+function buildOpenInBricscadScript(lspPath: string, mainCommand: string): string {
+  const lispSafePath = lspPath.replace(/\\/g, "/");
+  return `import os
+import sys
+import time
+import win32com.client
+
+LISP_PATH = ${JSON.stringify(lispSafePath)}
+MAIN_COMMAND = ${JSON.stringify(mainCommand)}
+
+def connect_to_bricscad():
+    try:
+        app = win32com.client.GetActiveObject("BricscadApp.AcadApplication")
+    except Exception:
+        try:
+            app = win32com.client.Dispatch("BricscadApp.AcadApplication")
+            app.Visible = True
+        except Exception as e:
+            print(f"[FATAL ERROR] Failed to launch BricsCAD via COM: {e}")
+            sys.exit(1)
+    try:
+        app.WindowState = 3
+    except Exception:
+        pass
+    return app
+
+app = connect_to_bricscad()
+doc = app.ActiveDocument
+if doc is None:
+    doc = app.Documents.Add()
+doc.SendCommand('(load "' + LISP_PATH + '")\\n')
+time.sleep(1)
+doc.SendCommand(MAIN_COMMAND + "\\n")
+print("[SUCCESS] Loaded and ran " + MAIN_COMMAND + " in BricsCAD.")
+
+try:
+    os.remove(__file__)
+except Exception:
+    pass
+`;
+}
+
+// Open in BricsCAD Endpoint — the local server IS the same machine BricsCAD runs on (this is a
+// single-user local tool, not a hosted multi-tenant app), so it can drive it directly instead of
+// making the user download a script and run it themselves in a terminal (see the "DWG Script"
+// download, which still exists for the save-a-real-.dwg-and-PDF workflow). Only ever loads
+// whatever generate_sheets.lsp already has on disk — every edit already keeps that file current
+// via /api/save-lisp, so there's nothing new to write here.
+app.post("/api/open-in-bricscad", (req, res) => {
+  const { mainCommand } = req.body;
+  if (typeof mainCommand !== "string" || !/^[A-Z0-9_]{1,60}$/.test(mainCommand)) {
+    return res.status(400).json({ error: "A valid mainCommand (this project's registered AutoLISP command) is required" });
+  }
+  const lspPath = path.join(DATA_DIR, "generate_sheets.lsp");
+  if (!fs.existsSync(lspPath)) {
+    return res.status(400).json({ error: "generate_sheets.lsp not found on disk yet — click Save to Disk first" });
+  }
+  try {
+    const scriptPath = path.join(os.tmpdir(), `bricscad-open-in-${Date.now()}.py`);
+    fs.writeFileSync(scriptPath, buildOpenInBricscadScript(lspPath, mainCommand), "utf8");
+    const child = spawn("py", ["-3", scriptPath], { stdio: "ignore", detached: true });
+    let responded = false;
+    child.once("error", (err) => {
+      if (responded) return;
+      responded = true;
+      console.error("Failed to launch BricsCAD automation script:", err);
+      res.status(500).json({ error: `Failed to launch Python (is it installed and on PATH?): ${err.message}` });
+    });
+    child.once("spawn", () => {
+      if (responded) return;
+      responded = true;
+      child.unref();
+      res.json({ success: true });
+    });
+  } catch (error: any) {
+    console.error("Failed to open in BricsCAD:", error);
+    res.status(500).json({ error: error.message || "Failed to open in BricsCAD" });
+  }
+});
+
 // Read layout list from generate_sheets.lsp on disk
 app.get("/api/read-layouts", (req, res) => {
   try {
@@ -194,6 +281,128 @@ app.get("/api/read-notes", (req, res) => {
     res.json({ notesLibrary: parsed.notesLibrary || [] });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
+  }
+});
+
+// Aerial View tab: map image of the site, returned as a data URI. Sources (src/config/aerialView.json):
+// "usgs" — USGS National Map export (public domain, no key; a plain address is geocoded with the
+// US Census geocoder first), or "google" — Google Maps Static API, proxied here so
+// GOOGLE_MAPS_API_KEY (.env) never reaches the browser.
+const WEB_MERCATOR_R = 6378137;
+const MERCATOR_M_PER_PX_Z0 = (2 * Math.PI * WEB_MERCATOR_R) / 256; // web-map zoom 0, 256px tiles
+
+async function resolveLatLng(center: string, cfg: any): Promise<{ lat: number; lng: number }> {
+  const m = center.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
+  if (m) return { lat: Number(m[1]), lng: Number(m[2]) };
+  const url = new URL(cfg.geocoderUrl);
+  url.searchParams.set("address", center);
+  url.searchParams.set("benchmark", cfg.geocoderBenchmark);
+  url.searchParams.set("format", "json");
+  const data: any = await (await fetch(url)).json();
+  const coords = data?.result?.addressMatches?.[0]?.coordinates;
+  if (!coords) throw new Error(`Address not found by the US Census geocoder: "${center}". Enter lat, lng instead.`);
+  return { lat: coords.y, lng: coords.x };
+}
+
+async function imageResponseToDataUri(response: Response, sourceLabel: string): Promise<string> {
+  const contentType = response.headers.get("content-type") || "";
+  if (!response.ok || !contentType.startsWith("image/")) {
+    const detail = (await response.text()).slice(0, 300);
+    throw Object.assign(new Error(`${sourceLabel} returned ${response.status}: ${detail}`), { status: 502 });
+  }
+  const buffer = Buffer.from(await response.arrayBuffer());
+  return `data:${contentType};base64,${buffer.toString("base64")}`;
+}
+
+// General Inputs: auto-fills Site Coordinates from the typed address (same US Census geocoder).
+app.post("/api/geocode", async (req, res) => {
+  try {
+    const cfgPath = configReadPath("aerialView.json");
+    if (!cfgPath) return res.status(500).json({ error: "aerialView.json config not found." });
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
+    const address = typeof req.body?.address === "string" ? req.body.address.trim() : "";
+    if (!address) return res.status(400).json({ error: "Enter the address first." });
+    const { lat, lng } = await resolveLatLng(address, cfg);
+    res.json({ lat, lng });
+  } catch (e: any) {
+    res.status(404).json({ error: e.message || "Geocoding failed" });
+  }
+});
+
+app.post("/api/aerial-image", async (req, res) => {
+  try {
+    const cfgPath = configReadPath("aerialView.json");
+    if (!cfgPath) return res.status(500).json({ error: "aerialView.json config not found." });
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
+
+    const center = typeof req.body?.center === "string" ? req.body.center.trim() : "";
+    let zoom = Math.round(Number(req.body?.zoom));
+    // Scale mode (Site Plan tab): the image must span exactly this many ground meters across its
+    // width, so it prints true to the chosen drawing scale. Replaces zoom.
+    const groundWidthM = Number(req.body?.groundWidthM);
+    const scaled = Number.isFinite(groundWidthM) && groundWidthM > 0;
+    const width = Math.round(Number(req.body?.width));
+    const height = Math.round(Number(req.body?.height));
+    const mapType = String(req.body?.mapType || "");
+    const source = cfg.sources.find((s: { id: string }) => s.id === String(req.body?.source || cfg.defaultSource));
+    if (!center) return res.status(400).json({ error: "Enter the site address or coordinates first." });
+    if (!source) return res.status(400).json({ error: `Unknown source "${req.body?.source}".` });
+    if (!cfg.mapTypes.some((t: { id: string }) => t.id === mapType)) return res.status(400).json({ error: `Unknown map type "${mapType}".` });
+    if (!scaled && !(zoom >= cfg.minZoom && zoom <= cfg.maxZoom)) return res.status(400).json({ error: `Zoom must be ${cfg.minZoom}-${cfg.maxZoom}.` });
+    if (!(width >= 1 && width <= cfg.maxSidePx && height >= 1 && height <= cfg.maxSidePx)) {
+      return res.status(400).json({ error: `Image size must be 1-${cfg.maxSidePx}px per side.` });
+    }
+
+    // Scale mode: Web Mercator meters per (logical) pixel needed so `width` px = groundWidthM on the
+    // ground at this latitude (Mercator stretches by 1/cos(lat)).
+    let exactMPerPx: number | null = null;
+    let crop = 1;
+    if (scaled) {
+      const { lat } = await resolveLatLng(center, cfg);
+      exactMPerPx = groundWidthM / Math.cos((lat * Math.PI) / 180) / width;
+      // Google only takes whole zooms: the closest one that still covers the area, cropped to it
+      // by the client (crop = kept fraction of each side). USGS takes the exact bbox below.
+      zoom = Math.min(cfg.maxZoom, Math.max(cfg.minZoom, Math.floor(Math.log2(MERCATOR_M_PER_PX_Z0 / exactMPerPx))));
+      crop = exactMPerPx / (MERCATOR_M_PER_PX_Z0 / 2 ** zoom);
+      if (source.id === "google" && crop > 1) {
+        return res.status(400).json({ error: "That scale is too small an area for Google's closest zoom — pick a larger scale or USGS." });
+      }
+    }
+
+    let dataUri: string;
+    if (source.id === "google") {
+      const key = process.env.GOOGLE_MAPS_API_KEY;
+      if (!key) return res.status(500).json({ error: "GOOGLE_MAPS_API_KEY is not set in .env on the server." });
+      const url = new URL(source.staticMapsUrl);
+      url.searchParams.set("center", center);
+      url.searchParams.set("zoom", String(zoom));
+      url.searchParams.set("size", `${width}x${height}`);
+      url.searchParams.set("scale", String(cfg.scale));
+      url.searchParams.set("maptype", mapType);
+      url.searchParams.set("format", "png");
+      url.searchParams.set("key", key);
+      dataUri = await imageResponseToDataUri(await fetch(url), "Google Maps");
+    } else {
+      // Same ground area Google shows for this zoom/size, as a Web Mercator bbox.
+      const { lat, lng } = await resolveLatLng(center, cfg);
+      const x = WEB_MERCATOR_R * (lng * Math.PI) / 180;
+      const y = WEB_MERCATOR_R * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
+      const mPerPx = exactMPerPx ?? MERCATOR_M_PER_PX_Z0 / 2 ** zoom;
+      crop = 1; // exact bbox — nothing to crop
+      const hw = (width / 2) * mPerPx, hh = (height / 2) * mPerPx;
+      const url = new URL(source.exportUrl.replace("{service}", source.services[mapType]));
+      url.searchParams.set("bbox", [x - hw, y - hh, x + hw, y + hh].map(v => v.toFixed(2)).join(","));
+      url.searchParams.set("bboxSR", "3857");
+      url.searchParams.set("imageSR", "3857");
+      url.searchParams.set("size", `${width * cfg.scale},${height * cfg.scale}`);
+      url.searchParams.set("format", "png");
+      url.searchParams.set("f", "image");
+      dataUri = await imageResponseToDataUri(await fetch(url), "USGS National Map");
+    }
+    res.json({ dataUri, zoom, crop });
+  } catch (error: any) {
+    console.error("Aerial image error:", error);
+    res.status(error.status || 500).json({ error: error.message || "Failed to fetch aerial image" });
   }
 });
 
@@ -349,16 +558,14 @@ app.get("/api/projects", (req, res) => {
               name: p.name,
               updatedAt: p.updatedAt,
               feedback: p.projectInfo?.feedback || "",
+              // Developer-curated UAT checklist sign-off (Feedback tab) — tabFeedback is keyed by
+              // workspace tab id (Web Sections), entityFeedback by the tester's assigned UAT
+              // module's bricscadEntities free-text name. Both come from what the developer picked
+              // in Settings > Modules, not from raw sheet/block data, so the UAT Report table's
+              // columns stay a fixed, developer-chosen checklist instead of one column per every
+              // block that happens to exist on any sheet.
               tabFeedback: p.projectInfo?.tabFeedback || {},
-              // Per-entity (sheet block/element) BricsCAD sign-off — Sheet Manager > Inputs
-              // (Blocks)'s own Pass/Fail buttons write block.uatStatus directly on each layout's
-              // blocks[], same as the admin's own local projects. Flattened to just
-              // {sheet, block, uatStatus} here (not the full layouts array, which also carries
-              // every table/calculation and would bloat this admin-list response considerably)
-              // since the UAT Report table only needs the sign-off itself.
-              blockStatus: (p.layouts || []).flatMap((l: any) =>
-                (l.blocks || []).map((b: any) => ({ sheet: l.name, block: b.name, uatStatus: b.uatStatus || null }))
-              )
+              entityFeedback: p.projectInfo?.entityFeedback || {}
             })),
             createdAt: record.createdAt,
             updatedAt: record.updatedAt
@@ -467,6 +674,176 @@ app.delete("/api/projects/:slug/:projectId", (req, res) => {
     res.json({ success: true, record: updated });
   } catch (error: any) {
     res.status(500).json({ error: error.message || "Failed to delete project" });
+  }
+});
+
+// Admin Accounts — named, password-protected accounts that gate access to Admin Mode via their
+// own shareable link (yoursite.com/a/<slug>, mirroring a tester's /p/<slug> — see adminSlug in
+// App.tsx), not a same-page toggle. Deliberately separate from ADMIN_ACCESS_CODE above (an
+// optional server-operator deployment secret sent as a query param/header) and from a tester's
+// `role` field (just a descriptive label) — this is the actual credential check for "who's
+// allowed into Admin Mode." Only created/managed from the app's own Developer Mode UI (root "/"
+// instance); passwords are hashed (scrypt + a random salt per account) and never stored or sent
+// back to the client in any form.
+const ADMIN_ACCOUNTS_PATH = path.join(DATA_DIR, "admin-accounts.json");
+
+interface StoredAdminAccount {
+  id: string;
+  slug: string;
+  name: string;
+  passwordHash: string;
+  salt: string;
+  // Which UAT module (uatModules.json) restricts this admin's own workspace tabs — same
+  // mechanism as a tester's moduleId. Empty/undefined means Full Access (every tab), the
+  // behavior every admin account had before this field existed, so old records stay unrestricted.
+  moduleId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function readAdminAccounts(): StoredAdminAccount[] {
+  if (!fs.existsSync(ADMIN_ACCOUNTS_PATH)) return [];
+  try {
+    return JSON.parse(fs.readFileSync(ADMIN_ACCOUNTS_PATH, "utf8"));
+  } catch {
+    return [];
+  }
+}
+
+function writeAdminAccounts(accounts: StoredAdminAccount[]) {
+  writeJsonAtomic(ADMIN_ACCOUNTS_PATH, accounts);
+}
+
+function hashPassword(password: string, salt: string): string {
+  return crypto.scryptSync(password, salt, 64).toString("hex");
+}
+
+function verifyPassword(password: string, account: StoredAdminAccount): boolean {
+  const candidate = Buffer.from(hashPassword(password, account.salt), "hex");
+  const actual = Buffer.from(account.passwordHash, "hex");
+  return candidate.length === actual.length && crypto.timingSafeEqual(candidate, actual);
+}
+
+// Public shape — every field except the credentials, safe to send to the Developer Mode UI that
+// manages this list (never sent to an /a/<slug> visitor pre-login — see the by-slug endpoint
+// below, which returns only a name, not this whole roster).
+function toPublicAdminAccount(a: StoredAdminAccount) {
+  return { id: a.id, slug: a.slug, name: a.name, moduleId: a.moduleId || "", createdAt: a.createdAt, updatedAt: a.updatedAt };
+}
+
+// Admin-only-UI list (Developer Mode's Manage Admins modal) — includes every account's slug so
+// each row's link can be built/copied. Not restricted by ADMIN_ACCESS_CODE, same trust model as
+// the rest of this section (see the POST comment below).
+app.get("/api/admins", (req, res) => {
+  try {
+    res.json({ admins: readAdminAccounts().map(toPublicAdminAccount) });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Public lookup for the /a/<slug> login screen — returns only the name and moduleId for that one
+// account (so the screen can say "Log in as X"), never the full roster, so a link recipient can't
+// enumerate every other admin's name/slug just by loading their own link. moduleId is safe to
+// include (not a credential) — also reused by an already-logged-in session to pick up a Module
+// change without requiring the admin to log in again (see the refresh effect in App.tsx).
+app.get("/api/admins/by-slug/:slug", (req, res) => {
+  try {
+    const account = readAdminAccounts().find(a => a.slug === req.params.slug);
+    if (!account) return res.status(404).json({ error: "Not found" });
+    res.json({ name: account.name, moduleId: account.moduleId || "" });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Creating/renaming/removing accounts isn't itself further gated server-side — same trust model
+// as tester creation (POST /api/projects/:slug), which relies entirely on the client only
+// exposing this form while appMode === "developer". Not a hardened multi-tenant permission
+// system, just enough to stop a click-through into Admin Mode. slug is minted client-side
+// (App.tsx's generateAdminLink, same name-slugify + random-suffix pattern as a tester's own
+// generateTesterLink) and must be unique.
+app.post("/api/admins", (req, res) => {
+  try {
+    const name = String(req.body?.name || "").trim();
+    const password = String(req.body?.password || "");
+    const slug = String(req.body?.slug || "");
+    // Unset/omitted moduleId means Full Access — new admins default unrestricted, same as every
+    // admin account before this field existed; the developer opts a specific one into a Module.
+    const moduleId = req.body?.moduleId !== undefined ? String(req.body.moduleId) : "";
+    if (!name) return res.status(400).json({ error: "Name is required" });
+    if (password.length < 4) return res.status(400).json({ error: "Password must be at least 4 characters" });
+    if (!/^[\w-]+$/.test(slug)) return res.status(400).json({ error: "Invalid slug" });
+    const accounts = readAdminAccounts();
+    if (accounts.some(a => a.slug === slug)) return res.status(409).json({ error: "That link is already taken — try again" });
+    const salt = crypto.randomBytes(16).toString("hex");
+    const now = new Date().toISOString();
+    const account: StoredAdminAccount = {
+      id: `admin-${Date.now()}`,
+      slug,
+      name,
+      passwordHash: hashPassword(password, salt),
+      salt,
+      moduleId,
+      createdAt: now,
+      updatedAt: now
+    };
+    writeAdminAccounts([...accounts, account]);
+    res.json({ success: true, admin: toPublicAdminAccount(account) });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || "Failed to create admin account" });
+  }
+});
+
+app.put("/api/admins/:id", (req, res) => {
+  try {
+    const accounts = readAdminAccounts();
+    const idx = accounts.findIndex(a => a.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: "Not found" });
+    const name = req.body?.name !== undefined ? String(req.body.name).trim() : accounts[idx].name;
+    const password = req.body?.password !== undefined ? String(req.body.password) : null;
+    const moduleId = req.body?.moduleId !== undefined ? String(req.body.moduleId) : accounts[idx].moduleId;
+    if (!name) return res.status(400).json({ error: "Name is required" });
+    if (password !== null && password.length < 4) return res.status(400).json({ error: "Password must be at least 4 characters" });
+    const updated: StoredAdminAccount = { ...accounts[idx], name, moduleId, updatedAt: new Date().toISOString() };
+    if (password !== null) {
+      updated.salt = crypto.randomBytes(16).toString("hex");
+      updated.passwordHash = hashPassword(password, updated.salt);
+    }
+    accounts[idx] = updated;
+    writeAdminAccounts(accounts);
+    res.json({ success: true, admin: toPublicAdminAccount(updated) });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || "Failed to update admin account" });
+  }
+});
+
+app.delete("/api/admins/:id", (req, res) => {
+  try {
+    const accounts = readAdminAccounts();
+    const next = accounts.filter(a => a.id !== req.params.id);
+    if (next.length === accounts.length) return res.status(404).json({ error: "Not found" });
+    writeAdminAccounts(next);
+    res.json({ success: true });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || "Failed to delete admin account" });
+  }
+});
+
+// Login check for the /a/<slug> link's login screen — verifies that ONE account's password
+// without ever sending a password hash to the client. Same generic error either way, so a
+// response can't be used to tell "wrong password" apart from "that slug doesn't exist".
+app.post("/api/admins/login", (req, res) => {
+  try {
+    const slug = String(req.body?.slug || "");
+    const password = String(req.body?.password || "");
+    const account = readAdminAccounts().find(a => a.slug === slug);
+    if (!account || !verifyPassword(password, account)) {
+      return res.status(401).json({ error: "Incorrect password" });
+    }
+    res.json({ success: true, admin: toPublicAdminAccount(account) });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || "Login failed" });
   }
 });
 

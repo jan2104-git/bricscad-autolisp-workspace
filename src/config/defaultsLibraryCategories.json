@@ -1,8 +1,9 @@
 {
-  "_readme": "Categories for the Library tab's Defaults Library — one block per field that currently has a dropdown (or a datalist) anywhere in General Inputs / Template Details, so every dropdown's option list is visible/editable in one place. 'seed' is the field's current hardcoded option list, used once to pre-fill ProjectInfo.defaultsLibrary on first load (see the backfill effect in App.tsx) — it does NOT change what the live dropdown actually offers; only Designer Name / Reviewer-QC Name are wired to read live from here today (via <datalist>). Add a new entry here to add a new block; no other code change needed.",
+  "_readme": "Categories for the Library tab's Defaults Library — one block per field that currently has a dropdown (or a datalist) anywhere in General Inputs / Template Details, so every dropdown's option list is visible/editable in one place. 'seed' is the field's current hardcoded option list, used once to pre-fill ProjectInfo.defaultsLibrary on first load (see the backfill effect in App.tsx) — it does NOT change what the live dropdown actually offers; Designer Name, Reviewer-QC Name, EV Charger Name, County, AHJ and Utility are wired to read live from here (via <datalist>). Add a new entry here to add a new block; no other code change needed. \"section\": \"company\" = managed under Library > Company Details instead of the Defaults Library.",
   "categories": [
     { "key": "designerName", "label": "Designer Name", "seed": [] },
     { "key": "reviewerName", "label": "Reviewer / QC Name", "seed": [] },
+    { "key": "companyInfoText", "label": "Company Information", "seed": [], "section": "company" },
     { "key": "evcsMounting", "label": "EVCS Mounting Details", "seed": ["PEDESTAL MOUNTED", "WALL MOUNTED", "FLOOR MOUNTED"] },
     { "key": "codeStandard", "label": "Code Reference", "seed": ["NEC", "CEC"] },
     { "key": "necYear", "label": "NEC Edition", "seed": ["2023", "2020", "2017", "2014"] },
@@ -14,6 +15,10 @@
     { "key": "adaRequired", "label": "ADA Required", "seed": ["Yes", "No"] },
     { "key": "asce", "label": "ASCE Edition", "seed": ["ASCE/SEI 7-22", "ASCE/SEI 7-16", "ASCE/SEI 7-10"] },
     { "key": "windExposureCat", "label": "Wind Exposure Category", "seed": ["B", "C", "D"] },
-    { "key": "riskCategory", "label": "Risk Category", "seed": ["I", "II", "III", "IV"] }
+    { "key": "riskCategory", "label": "Risk Category", "seed": ["I", "II", "III", "IV"] },
+    { "key": "evChargerName", "label": "EV Charger Name", "seed": [] },
+    { "key": "county", "label": "County", "seed": [] },
+    { "key": "permittingAuthority", "label": "AHJ (Permitting Authority)", "seed": [] },
+    { "key": "utility", "label": "Utility", "seed": [] }
   ]
 }

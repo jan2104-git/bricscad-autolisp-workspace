@@ -1,7 +1,10 @@
 [
   { "id": "sequence", "label": "Layouts" },
   { "id": "blocks", "label": "Sheet Manager" },
+  { "id": "aerial", "label": "Map View" },
+  { "id": "siteplan", "label": "Site Plan" },
   { "id": "general", "label": "General Inputs" },
   { "id": "electrical", "label": "Electrical Inputs" },
+  { "id": "sld", "label": "SLD" },
   { "id": "lisp", "label": "LISP Code" }
 ]

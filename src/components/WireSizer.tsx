@@ -3,18 +3,23 @@ import { createPortal } from 'react-dom';
 import { LayoutConfig } from '../utils/lispGenerator';
 import { CalculationInputs, SavedCalculation, EquipmentType, CodeYear, SavedOcpdCalculation } from '../types/nec';
 import { SldEquipmentKind, SldEquipmentNode } from '../types/sld';
-import { calculateConductorSizing, buildConduitTableGrid, sortByTagId, getNextTagId, compareTagIds, buildWireCalcHeaderPlain, buildWireCalcHeaderMText } from '../utils/necCalculator';
+import { calculateConductorSizing, buildConduitTableGrid, sortByTagId, getNextTagId, compareTagIds, buildWireCalcHeaderPlain, buildWireCalcHeaderMText, DEFAULT_UTILITY_INSTALL_NOTE } from '../utils/necCalculator';
 import { computeEvChargerUnitRanges, formatChargerRange } from '../utils/sldTopology';
 import { CONDUIT_TYPES, CONDUIT_TYPE_LABELS, ConduitType, copperAmpacityTable, aluminumAmpacityTable } from '../utils/necTables';
-import { Plus, Trash2, FileText, Copy, Check, Pencil, AlertTriangle } from 'lucide-react';
+import { Plus, Trash2, FileText, Copy, Check, Pencil, AlertTriangle, RefreshCcw } from 'lucide-react';
 import RichMtextEditor from './RichMtextEditor';
 import Button from './ui/Button';
 
 const KIND_LABELS: Record<SldEquipmentKind, string> = {
   transformer: 'Transformer',
+  stepUpTransformer: 'Step-Up Transformer',
+  stepDownTransformer: 'Step-Down Transformer',
+  ctCabinet: 'CT Cabinet',
   panel: 'Panel',
   subPanel: 'Sub Panel',
-  evCharger: 'EV Charger'
+  evCharger: 'EV Charger',
+  utilityMeter: 'Utility Meter',
+  acDisconnect: 'AC Disconnect'
 };
 
 // Grounding-default category a real Equipment Details node maps to — panels/sub panels behave
@@ -60,7 +65,12 @@ interface WireSizerProps {
   // read-only "click to go to General Inputs" field — lets a UAT tester locked out of General
   // Inputs (Electrical Calculations-only tester links) still set this without needing that tab.
   onMaxAmbientTempChange?: (value: number | undefined) => void;
-  ocpdCalculations?: SavedOcpdCalculation[]; // OCPD tab's saved results for this sheet — shown alongside the Wire Calc preview so both calculations are visible together on the right
+  // OCPD tab's saved results for whichever sheet IT currently has selected — the OCPD and Wire
+  // Size tabs track their own active sheet independently, so this can differ from `layout` below.
+  // Shown alongside the Wire Calc preview so both calculations are visible together on the right,
+  // and used as a fallback source for Max Current's auto-fill (see matchingOcpdCalcs below) so a
+  // just-applied OCPD calc is picked up even when the two tabs happen to be on different sheets.
+  ocpdCalculations?: SavedOcpdCalculation[];
   // When provided, the tag list + OCPD/Wire preview column is portaled into this DOM node instead
   // of rendering inline next to the form — lets the caller pin it in a fixed sidebar (e.g. the
   // Electric Calculations tab's sticky 1/3-width preview pane) while the form scrolls elsewhere.
@@ -153,6 +163,12 @@ export default function WireSizer({
   const [parallelFeedersOverride, setParallelFeedersOverride] = useState(false);
   const [conduitType, setConduitType] = useState<ConduitType>('PVC Sch 40');
   const [autoUpsize, setAutoUpsize] = useState(true);
+  // Same "installed by utility/others, not sized by this tool" flag Conduit Schedule already has
+  // (CalculationInputs.installedByOthers/installedByOthersNote) — surfaced here too since Wire
+  // Size is where a tag's own printed calculation text is built; checking it swaps that tag's
+  // WIRE SIZING block for the note instead (see calculateConductorSizingSingle).
+  const [installedByOthers, setInstalledByOthers] = useState(false);
+  const [installedByOthersNote, setInstalledByOthersNote] = useState('');
   const [selectedCalcId, setSelectedCalcId] = useState<string | null>(null);
   const [copiedPlain, setCopiedPlain] = useState(false);
   const [copiedMText, setCopiedMText] = useState(false);
@@ -225,11 +241,34 @@ export default function WireSizer({
   const linkedEquipmentNodes = newEquipmentNodes.length > 0
     ? e03AllNodes.filter(n => (n.tagName || '').trim() !== '' && (n.tagName || '').trim() === effectiveTagId.trim())
     : [];
-  const selectedEquipmentNode = linkedEquipmentNodes[0];
+  // A Utility Meter shares its downstream equipment's Tag ID (see computeAutoWireTags in
+  // sldTopology.ts — a meter is a pass-through, not its own circuit boundary), so a group can
+  // contain both a meter and the panel it feeds. Prefer the non-meter member as the
+  // representative — otherwise array order alone could pick the meter, which has no
+  // breakerRatingAmps/current of its own, silently breaking panelOwnLoadCurrent below. Falls back
+  // to the meter itself only when it's the sole member (e.g. no downstream equipment tagged yet).
+  const selectedEquipmentNode = linkedEquipmentNodes.find(n => n.kind !== 'utilityMeter') || linkedEquipmentNodes[0];
   // Dual Circuit (two circuits sharing one conduit run) only applies to a Level 2 (2-pole)
   // charger — a Level 3/DC Fast charger is always its own dedicated single circuit.
   const selectedChargerIsLevel3 = selectedEquipmentNode?.kind === 'evCharger' && selectedEquipmentNode.chargerPoles === 3;
+  // A Voltage Drop row (any sheet) sharing this same Tag ID and carrying a real Conductor Size —
+  // the "Sync from Voltage Drop" button on the Conductor Size field below reads it directly, as a
+  // manual escape hatch for when the automatic push the other direction (patchConductorSizeRow in
+  // VoltageDropSchedule.tsx) doesn't find this tag: it matches by Termination TEXT against this
+  // tag's own equipmentName, which can legitimately disagree for an EV Charger — Voltage Drop
+  // groups charger rows by parent node while Wire Sizing's own combinedGroupLabel groups tags by
+  // shared rating, so the same physical run can end up phrased differently on each side. Tag ID
+  // is the one identifier both tabs actually derive from the same Equipment Details node, so it's
+  // used here instead of that same fragile text match.
+  const matchingVoltageDropRow = effectiveTagId.trim()
+    ? layouts.flatMap(l => l.voltageDropRows || []).find(r =>
+        (r.inputs.tagId || '').trim().toUpperCase() === effectiveTagId.trim().toUpperCase() && r.inputs.conductorSize
+      )
+    : undefined;
   const panelOwnLoadCurrent = (() => {
+    // An EV Charger tag's Max Current always comes from the matching OCPD calc (below), never
+    // from the charger node's own raw rating — OCPD applies the continuous-load factor and
+    // NEC-240.6(A) rounding that a wire size must be based on.
     if (!selectedEquipmentNode || (selectedEquipmentNode.kind !== 'panel' && selectedEquipmentNode.kind !== 'subPanel')) return null;
     // Breaker Rating (Equipment Details) is now auto-sized from whatever actually feeds THIS
     // node — a Sub Panel's own chargers, or a Panel's sum of its Sub Panels' breakers — so once
@@ -277,25 +316,15 @@ export default function WireSizer({
   const matchingOcpdCalcs = ocpdEquipmentType
     ? (layout.ocpdCalculations || []).filter(c => c.inputs.equipmentType === ocpdEquipmentType)
     : [];
-  const latestMatchingOcpd = matchingOcpdCalcs[matchingOcpdCalcs.length - 1];
+  // Falls back to the OCPD tab's own currently-selected sheet (the `ocpdCalculations` prop) when
+  // THIS Wire Size sheet has no matching calc of its own — otherwise a calc just applied while
+  // the OCPD tab happened to be on a different E-03.x sheet silently never reaches here.
+  const matchingOcpdCalcsFallback = ocpdEquipmentType
+    ? (ocpdCalculations || []).filter(c => c.inputs.equipmentType === ocpdEquipmentType)
+    : [];
+  const latestMatchingOcpd = matchingOcpdCalcs[matchingOcpdCalcs.length - 1]
+    ?? matchingOcpdCalcsFallback[matchingOcpdCalcsFallback.length - 1];
 
-  // Same priority as panelOwnLoadCurrent/latestMatchingOcpd above, but for an ARBITRARY
-  // node/type — reused by the saved-tag resync effect below to keep an already-saved tag's
-  // current in step with equipment/OCPD data that changes after the tag was first created (e.g.
-  // a Sub Panel's Breaker Rating gets upsized later), not just the live form.
-  const resolveAutoCurrentForEquipment = (node: SldEquipmentNode | undefined, type: EquipmentType | undefined): number | null => {
-    if (node && (node.kind === 'panel' || node.kind === 'subPanel')) {
-      if (node.breakerRatingAmps !== undefined) return node.breakerRatingAmps;
-      const directChargers = e03AllNodes.filter(n => n.kind === 'evCharger' && n.connectedToId === node.id);
-      const currentModeChargers = directChargers.filter(n => (n.chargerInputMode || 'Current') === 'Current');
-      if (currentModeChargers.length === 0) return null;
-      return currentModeChargers.reduce((sum, n) => sum + (n.chargerCurrentAmps ?? 0) * (n.chargerCount ?? 1), 0);
-    }
-    const ocpdType = type === 'Panel' ? 'EV Distribution Panel' : type === 'EVSE Charger' ? 'EV Charger' : undefined;
-    if (!ocpdType) return null;
-    const matches = (layout.ocpdCalculations || []).filter(c => c.inputs.equipmentType === ocpdType);
-    return matches.length > 0 ? matches[matches.length - 1].outputs.selectedAmpacity : null;
-  };
   const currentFieldValue: number | '' = customCurrent !== ''
     ? customCurrent
     : (panelOwnLoadCurrent ?? latestMatchingOcpd?.outputs.selectedAmpacity ?? '');
@@ -332,6 +361,17 @@ export default function WireSizer({
   const derivedNumConductors = equipmentType === 'EVSE Charger' && circuitConfig === 'Dual Circuit' && !selectedChargerIsLevel3
     ? baseConductorCount * 2
     : baseConductorCount;
+  // NEC 310.15(E)(3): a 3-phase, 4-wire circuit's neutral is assumed non-current-carrying
+  // (predominantly linear load) and left out of the ">3 conductors" ampacity adjustment factor —
+  // only a genuinely 2-wire+neutral (single/split-phase) circuit's neutral carries full return
+  // current and must still count there. Gated on baseHotConductorCount >= 3 rather than reading
+  // derivedNumConductors directly, since that's already safe against Dual Circuit's doubling —
+  // Dual Circuit only ever applies when baseHotConductorCount is 2 (a Level 2 charger), so this
+  // branch and that doubling can never both apply to the same tag. See
+  // CalculationInputs.derateNumConductors for how calculateConductorSizingSingle uses this.
+  const derateNumConductors = (neutralOption !== 'NONE' && baseHotConductorCount >= 3)
+    ? derivedNumConductors - 1
+    : derivedNumConductors;
 
   // Compute live calculations
   const isFormIncomplete =
@@ -339,7 +379,7 @@ export default function WireSizer({
     maxAmbientTemp === undefined;
 
   // Parallel Feeders defaults to fully automatic: starts from a single run and lets
-  // calculateConductorSizing raise it as needed to keep each run ≤ 600 kcmil. Editable via the
+  // calculateConductorSizing raise it as needed to keep each run ≤ 500 kcmil. Editable via the
   // Parallel Feeders field's own Edit/Reset to Auto toggle, same convention as Conductor Size/
   // Ground Size above — e.g. to intentionally run a single 600 KCMIL conductor, or force more
   // runs than the auto-split would pick. Ambient temp is sourced from the project-wide Maximum
@@ -349,6 +389,7 @@ export default function WireSizer({
     maxAcCurrent: computedCurrent || 0,
     ambientTemp: maxAmbientTemp !== undefined ? maxAmbientTemp : 30,
     numConductors: derivedNumConductors,
+    derateNumConductors,
     circuitConfig: equipmentType === 'EVSE Charger' && !selectedChargerIsLevel3 ? circuitConfig : undefined,
     material,
     parallelRuns: parallelFeedersOverride ? parallelFeeders : 1,
@@ -361,6 +402,8 @@ export default function WireSizer({
     conductorSizeOverride: conductorSizeOverride && conductorSize ? conductorSize : undefined,
     conduitType,
     autoUpsize,
+    installedByOthers,
+    installedByOthersNote: installedByOthers ? installedByOthersNote : undefined,
     codeYear: codeStandard === "NEC" ? necYear : undefined,
     isIncomplete: isFormIncomplete,
     ...equipmentFields
@@ -419,62 +462,35 @@ export default function WireSizer({
     setManualMText(null);
   };
 
-  // Keeps every SAVED tag whose current is still auto-managed (currentIsAuto !== false) in sync
-  // with whatever the linked equipment/OCPD says NOW — without this, a tag saved before e.g.
-  // EVA/EVB's Breaker Rating got upsized would stay frozen at the old current forever, even
-  // though the live form (and everything else fed from that same data) has already moved on.
-  // Recomputes the tag's full output, not just the number, since a different current can change
-  // conductor size/conduit fill too. A tag with no equipmentName (Cabinet/Custom, or a generic
-  // Panel/EVSE Charger picked with no real equipment link) has nothing to resolve against and is
-  // left alone, same as one the user has already typed a custom current into.
-  const savedTagSyncKey = JSON.stringify({
-    calcs: calculations.map(c => ({
-      id: c.id, equipmentName: c.inputs.equipmentName, equipmentType: c.inputs.equipmentType,
-      customCurrent: c.inputs.customCurrent, currentIsAuto: c.inputs.currentIsAuto
-    })),
-    e03: e03AllNodes.map(n => ({
-      id: n.id, breakerRatingAmps: n.breakerRatingAmps, chargerCurrentAmps: n.chargerCurrentAmps,
-      chargerCount: n.chargerCount, chargerInputMode: n.chargerInputMode, connectedToId: n.connectedToId
-    })),
-    ocpd: (layout.ocpdCalculations || []).map(c => ({ type: c.inputs.equipmentType, nodeId: c.inputs.equipmentNodeId, amps: c.outputs.selectedAmpacity }))
-  });
-  useEffect(() => {
-    if (calculations.length === 0) return;
-    let changed = false;
-    const resynced = calculations.map(calc => {
-      if (calc.inputs.currentIsAuto === false || !calc.inputs.equipmentName) return calc;
-      const linked = e03AllNodes.find(n => (n.tagName || '').trim() === calc.inputs.tagId.trim());
-      const auto = resolveAutoCurrentForEquipment(linked, calc.inputs.equipmentType);
-      if (auto === null || auto === calc.inputs.customCurrent) return calc;
-      changed = true;
-      const newInputs: CalculationInputs = { ...calc.inputs, maxAcCurrent: auto, customCurrent: auto };
-      return { ...calc, inputs: newInputs, outputs: calculateConductorSizing(newInputs) };
-    });
-    if (!changed) return;
-    syncLayoutData(resynced);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savedTagSyncKey]);
-
   const handleSaveCalculation = (e: React.FormEvent) => {
     e.preventDefault();
     if (isFormIncomplete) return;
 
+    // A Tag ID typed/picked here can already belong to another saved calculation (the Tag picker
+    // above now redirects that case into editing it — see its onClick — but a hand-typed Custom
+    // Tag ID can still land on one) — save() always resolves to updating THAT existing entry
+    // instead of appending a second SavedCalculation sharing the same Tag ID, no matter how the
+    // form got into this state. Falls back to a fresh id only when truly nothing else has this tag.
+    const conflictingCalc = calculations.find(c => c.id !== selectedCalcId && c.inputs.tagId.trim() === effectiveTagId.trim());
+    const targetId = selectedCalcId || conflictingCalc?.id || `calc-${Date.now()}`;
+    const targetCreatedAt = (selectedCalcId ? selectedCalc : conflictingCalc)?.createdAt;
+
     // Persist the effective parallel-feeder count (may have been auto-increased to keep runs ≤ 500 kcmil)
     // so the conduit table's run count always matches the sized conductor.
     const newCalc: SavedCalculation = {
-      id: selectedCalcId || `calc-${Date.now()}`,
+      id: targetId,
       inputs: {
         ...activeInputs,
         parallelFeeders: activeOutputs.effectiveParallelFeeders,
         parallelRuns: activeOutputs.effectiveParallelFeeders
       },
       outputs: { ...activeOutputs },
-      createdAt: new Date().toISOString()
+      createdAt: targetCreatedAt || new Date().toISOString()
     };
 
     let updatedCalcs: SavedCalculation[] = [];
-    if (selectedCalcId) {
-      updatedCalcs = calculations.map(c => c.id === selectedCalcId ? newCalc : c);
+    if (selectedCalcId || conflictingCalc) {
+      updatedCalcs = calculations.map(c => c.id === targetId ? newCalc : c);
       setSelectedCalcId(null);
     } else {
       updatedCalcs = [...calculations, newCalc];
@@ -496,6 +512,8 @@ export default function WireSizer({
     setConduitType('PVC Sch 40');
     setTagIdOverride(null);
     setPreviewMode('all');
+    setInstalledByOthers(false);
+    setInstalledByOthersNote('');
 
     syncLayoutData(updatedCalcs);
   };
@@ -539,6 +557,8 @@ export default function WireSizer({
     setParallelFeeders(calc.inputs.parallelFeeders || 1);
     setConduitType(calc.inputs.conduitType || 'PVC Sch 40');
     setAutoUpsize(calc.inputs.autoUpsize !== undefined ? calc.inputs.autoUpsize : true);
+    setInstalledByOthers(!!calc.inputs.installedByOthers);
+    setInstalledByOthersNote(calc.inputs.installedByOthersNote || '');
   };
 
   const handleCopyPlain = () => {
@@ -847,6 +867,38 @@ export default function WireSizer({
       />
     )
   });
+  // Same "installed by utility/others, not sized by this tool" flag Conduit Schedule already has
+  // — checking it here replaces this tag's own WIRE SIZING calculation text with the note instead
+  // (see calculateConductorSizingSingle), same substitution Conduit Schedule's table does.
+  inputFields.push({
+    label: (
+      <label htmlFor="installedByOthers" className="text-[10px] uppercase font-mono font-semibold text-ink-muted cursor-pointer select-none">Installed by Utility/Others</label>
+    ),
+    control: (
+      <input
+        type="checkbox"
+        id="installedByOthers"
+        title="Installed by utility/others — not sized by this tool"
+        checked={installedByOthers}
+        onChange={e => setInstalledByOthers(e.target.checked)}
+        className="rounded bg-surface-2 border-border text-gold focus:ring-0 cursor-pointer"
+      />
+    )
+  });
+  if (installedByOthers) {
+    inputFields.push({
+      label: 'Note',
+      control: (
+        <textarea
+          rows={2}
+          value={installedByOthersNote}
+          onChange={e => setInstalledByOthersNote(e.target.value.toUpperCase())}
+          placeholder={DEFAULT_UTILITY_INSTALL_NOTE}
+          className="w-full bg-surface-2 border border-border/80 px-2.5 py-1 rounded text-gold focus:outline-none focus:border-accent text-[11px] font-mono resize-none"
+        />
+      )
+    });
+  }
   // Auto-Calculated fields — same flat-list-then-chunk approach as inputFields above, so this
   // table packs the same way (3 fields per row, no stranded lone field with empty columns).
   const autoCalcFields: { label: React.ReactNode; control: React.ReactNode }[] = [
@@ -917,7 +969,7 @@ export default function WireSizer({
       control: (
         <div
           className="flex items-center gap-1.5"
-          title={!parallelFeedersOverride && activeOutputs.effectiveParallelFeeders > 1 ? "Split — single run exceeds 600 kcmil" : undefined}
+          title={!parallelFeedersOverride && activeOutputs.effectiveParallelFeeders > 1 ? "Split — single run exceeds 500 kcmil" : undefined}
         >
           {parallelFeedersOverride ? (
             <input
@@ -1009,6 +1061,20 @@ export default function WireSizer({
               title="Upsize the conductor manually — e.g. to meet a voltage drop limit"
             >
               <Pencil className="w-3 h-3" />
+            </button>
+          )}
+          {/* Manual escape hatch for when Voltage Drop's own conductorSize override doesn't
+              auto-push here (see matchingVoltageDropRow above) — pulls that same size in directly
+              instead of the user having to look it up and re-pick it from the dropdown by hand. */}
+          {matchingVoltageDropRow && matchingVoltageDropRow.inputs.conductorSize !== (conductorSizeOverride ? conductorSize : activeOutputs.z) && (
+            <button
+              type="button"
+              onClick={() => { setConductorSize(matchingVoltageDropRow.inputs.conductorSize!); setConductorSizeOverride(true); }}
+              title={`Voltage Drop (Tag ${matchingVoltageDropRow.inputs.tagId}) has this circuit sized at ${matchingVoltageDropRow.inputs.conductorSize} — click to match it here instead of picking a size by hand`}
+              className="text-accent hover:text-accent-bright normal-case flex items-center gap-1 text-[10px] shrink-0"
+            >
+              <RefreshCcw className="w-3 h-3" />
+              Sync {matchingVoltageDropRow.inputs.conductorSize}
             </button>
           )}
         </div>
@@ -1151,7 +1217,18 @@ export default function WireSizer({
                   <button
                     key={id}
                     type="button"
-                    onClick={() => { setShowCustomTagInput(false); setTagIdOverride(id); }}
+                    onClick={() => {
+                      setShowCustomTagInput(false);
+                      // A Tag ID picked here can already have a saved calculation behind it (this
+                      // picker lists every Tag ID in Equipment Details, not just ones still
+                      // unsized) — load THAT tag for editing instead of just setting the override,
+                      // or Save would go on to create a second SavedCalculation sharing the same
+                      // Tag ID (the duplicate "TAG 1" row bug this fixes) rather than updating the
+                      // existing one.
+                      const existing = calculations.find(c => c.inputs.tagId.trim() === id.trim());
+                      if (existing) { handleSelect(existing); return; }
+                      setTagIdOverride(id);
+                    }}
                     title={id}
                     className={`px-2.5 py-1 rounded-lg font-mono font-bold text-[10px] border transition-all cursor-pointer ${
                       effectiveTagId === id
@@ -1204,6 +1281,9 @@ export default function WireSizer({
                 {renderFieldRows(inputFieldRows)}
               </tbody>
             </table>
+            {!compact && (
+              <p className="text-[9px] font-mono text-ink-muted">"Installed by Utility/Others" = conductors/conduit installed by utility/others, not sized by this tool.</p>
+            )}
 
             {/* ───────────────────────── AUTO-CALCULATED — derived, read-only ───────────────────────── */}
             <div className="border-t border-border/50 pt-2 flex flex-col gap-1.5">

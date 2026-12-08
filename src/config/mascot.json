@@ -1,0 +1,6 @@
+{
+  "_note": "Otter mascot art shown in the web UI. Drop image files (png/svg/jpg/webp) into src/assets/mascot/, then point a slot at one by file name. A slot with no file (or a missing file) falls back to the slot's default UI.",
+  "slots": {
+    "header": "wave.png"
+  }
+}

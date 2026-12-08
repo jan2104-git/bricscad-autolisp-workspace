@@ -1,0 +1,24 @@
+import { chromium } from "playwright-core";
+const browser = await chromium.launch({ executablePath: "C:/Program Files/Google/Chrome/Application/chrome.exe", headless: true });
+const page = await browser.newPage({ viewport: { width: 1700, height: 1100 } });
+await page.route("**/api/**", r => (r.request().method() === "GET" ? r.continue() : r.fulfill({ status: 200, body: "{}" })));
+await page.goto("http://localhost:3000/", { waitUntil: "networkidle" });
+await page.getByRole("button", { name: "USER INPUTS" }).click();
+await page.getByRole("button", { name: "SLD", exact: true }).click();
+await page.getByRole("button", { name: "BLOCK EDITOR" }).click();
+await page.getByRole("button", { name: /EV Charger/ }).first().click();
+const svg = page.locator("svg.cursor-crosshair");
+const box = await svg.boundingBox();
+const at = (fx, fy) => ({ x: box.x + box.width * fx, y: box.y + box.height * fy });
+const count = async () => (await page.getByText(/^\d+ (shapes|selected)/).first().innerText());
+const undoBtn = page.locator('button[title="Undo (Ctrl+Z)"]');
+await page.mouse.move(at(0.5, 0.5).x, at(0.5, 0.5).y);
+await page.keyboard.type("L"); await page.keyboard.press("Enter");
+for (const [x, y] of [[0.2, 0.2], [0.4, 0.2]]) { const p = at(x, y); await page.mouse.click(p.x, p.y); }
+await page.keyboard.press("Enter");
+console.log("after LINE:", await count(), "| undo enabled:", await undoBtn.isEnabled());
+await page.keyboard.press("Control+z");
+console.log("after Ctrl+Z:", await count(), "| active element:", await page.evaluate(() => document.activeElement?.tagName));
+await undoBtn.click().catch(() => {});
+console.log("after Undo button:", await count());
+await browser.close();

@@ -1,0 +1,16 @@
+{
+  "_readme": "Whole sheet-set DXF export (SLD tab > Export DXF, src/utils/dxfSheetSet.ts). Every sheet is drawn exactly as the PDF export draws it, then laid out left to right in model space (sheetGap inches apart, each labeled with its sheet name above it), with the SLD below the sheets. R12 DXF can't embed raster images: each image (logos, aerial maps) becomes a labeled frame on the images layer. textHeightFactor = DXF text height as a fraction of the PDF font size (cap height). Colors: PDF colors map to the nearest AutoCAD color index; white fills are skipped (they're the paper).",
+  "layers": {
+    "lines": { "name": "SHEET-LINES", "color": 7 },
+    "text": { "name": "SHEET-TEXT", "color": 7 },
+    "fills": { "name": "SHEET-FILLS", "color": 8 },
+    "images": { "name": "SHEET-IMAGES", "color": 8 },
+    "labels": { "name": "SHEET-LABELS", "color": 3 }
+  },
+  "sheetGap": 4,
+  "labelHeight": 0.6,
+  "textHeightFactor": 0.62,
+  "textLineSpacing": 1.2,
+  "includeSld": true,
+  "sldLabel": "SINGLE LINE DIAGRAM"
+}

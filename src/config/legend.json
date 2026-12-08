@@ -1,0 +1,107 @@
+{
+  "_readme": "G-02 LEGEND table: a title row, then one symbol|label column pair per entry in 'columns' (top to bottom). 'block' is the block name as defined in the drawing template. A symbol whose block can't be found leaves its cell empty; the label still shows. Items can be hidden per project from General Inputs > General Notes. Sizes in inches. tableWidth / tableHeight: exact overall size (label columns share the spare width, rows share the height equally; rowHeight is used only when tableHeight is null).",
+  "_imagesReadme": "A symbol can instead be a project-uploaded image (General Inputs > General Notes > Legend, stored in ProjectInfo.legendImages by block name). It replaces that row's block: written as images/<imageFilePrefix><block>.png, attached in CAD and fitted inside the symbol cell minus the cell margins. Every raster whose file name contains imageFilePrefix is deleted from the layout before the legend is rebuilt.",
+  "_conditionReadme": "condition (optional) on an item: shown only when met — 'ada' = ADA Required is Yes; 'evChargerLevel2' / 'evChargerLevel3' = at least one EV Charger in Equipment Details (E-03) has that Level selected. Applied on top of the per-project hidden list (see legendHiddenBlocks in lispGenerator.ts).",
+  "conditionTitles": {
+    "ada": "Shown only when ADA Required = Yes (Template Details)",
+    "evChargerLevel2": "Shown only when an EV Charger in Equipment Details (E-03) is set to Level 2",
+    "evChargerLevel3": "Shown only when an EV Charger in Equipment Details (E-03) is set to Level 3"
+  },
+  "title": "LEGEND:",
+  "imageFilePrefix": "legend-symbol-",
+  "textHeight": 0.12,
+  "rowHeight": 0.4,
+  "symbolColumnWidth": 0.6,
+  "columnGap": 0.3,
+  "cellMarginV": 0.03,
+  "cellMarginH": 0.05,
+  "columns": [
+    [
+      {
+        "block": "LEG_EQUIPMENT",
+        "label": "EQUIPMENT"
+      },
+      {
+        "block": "LEG_OBSTRUCTION",
+        "label": "OBSTRUCTION"
+      },
+      {
+        "block": "LEG_TRANSFORMER",
+        "label": "TRANSFORMER"
+      },
+      {
+        "block": "LEG_METER",
+        "label": "METER"
+      },
+      {
+        "block": "LEG_SWITCH",
+        "label": "SWITCH"
+      },
+      {
+        "block": "LEG_SAFETY_BOLLARD",
+        "label": "SAFETY BOLLARD"
+      }
+    ],
+    [
+      {
+        "block": "LEG_DRIVEWAY",
+        "label": "DRIVE WAY"
+      },
+      {
+        "block": "LEG_SETBACK",
+        "label": "SETBACK"
+      },
+      {
+        "block": "LEG_CONDUIT_AG",
+        "label": "CONDUIT RUN (ABOVE GROUND)"
+      },
+      {
+        "block": "LEG_CONDUIT_UG",
+        "label": "CONDUIT RUN (UNDERGROUND)"
+      },
+      {
+        "block": "LEG_CIRCUIT_BREAKER",
+        "label": "CIRCUIT BREAKER"
+      },
+      {
+        "block": "LEG_SIGNAGE",
+        "label": "SIGNAGE (LOCATION)"
+      },
+      {
+        "block": "LEG_ISA_VAN_SIGNAGE",
+        "label": "ISA AND VAN ACCESSIBLE SIGNAGE (LOCATION)",
+        "condition": "ada"
+      }
+    ],
+    [
+      {
+        "block": "LEG_WHEEL_STOPS",
+        "label": "WHEEL STOPS"
+      },
+      {
+        "block": "LEG_PROPERTY_LINE",
+        "label": "PROPERTY LINE"
+      },
+      {
+        "block": "LEG_PEDESTAL",
+        "label": "PEDESTAL"
+      },
+      {
+        "block": "LEG_LEVEL2_EV",
+        "label": "LEVEL 2 EV CHARGER",
+        "condition": "evChargerLevel2"
+      },
+      {
+        "block": "LEG_LEVEL3_EV",
+        "label": "LEVEL 3 EV CHARGER",
+        "condition": "evChargerLevel3"
+      },
+      {
+        "block": "LEG_FUSE",
+        "label": "FUSE"
+      }
+    ]
+  ],
+  "tableWidth": 9.9375,
+  "tableHeight": 2.8125
+}

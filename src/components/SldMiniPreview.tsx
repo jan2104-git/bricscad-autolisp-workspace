@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { SldEquipmentNode, SldEquipmentKind } from '../types/sld';
-import { computeEvChargerUnitRanges, padChargerNum, layoutSldEquipmentTreeHorizontal, SldEquipmentPosition } from '../utils/sldTopology';
+import { computeEvChargerUnitRanges, padChargerNum, layoutSldEquipmentTreeHorizontal, SldEquipmentPosition, sldNameplateLines, sldPrintedLabel } from '../utils/sldTopology';
 import { Maximize2, X } from 'lucide-react';
 
 interface SldMiniPreviewProps {
@@ -9,16 +9,26 @@ interface SldMiniPreviewProps {
 
 const KIND_LABELS: Record<SldEquipmentKind, string> = {
   transformer: 'Transformer',
+  stepUpTransformer: 'Step-Up Transformer',
+  stepDownTransformer: 'Step-Down Transformer',
+  ctCabinet: 'CT Cabinet',
   panel: 'Panel',
   subPanel: 'Sub Panel',
-  evCharger: 'EV Charger'
+  evCharger: 'EV Charger',
+  utilityMeter: 'Utility Meter',
+  acDisconnect: 'AC Disconnect'
 };
 
 const KIND_COLOR: Record<SldEquipmentKind, string> = {
   transformer: '#081a22',
+  stepUpTransformer: '#081a22',
+  stepDownTransformer: '#081a22',
+  ctCabinet: '#f59e0b',
   panel: '#38bdf8',
   subPanel: '#a78bfa',
-  evCharger: '#6366f1'
+  evCharger: '#6366f1',
+  utilityMeter: '#f59e0b',
+  acDisconnect: '#f87171'
 };
 
 // Layout tiers/spacing (top to bottom: utility-side gear, then panels, sub panels, chargers)
@@ -33,19 +43,6 @@ function nodeLabel(n: SldEquipmentNode) {
   return n.name || KIND_LABELS[n.kind];
 }
 
-// Real one-line-diagram convention: "(E)"/"(N)" status prefix directly on the equipment label,
-// e.g. "(E)MAIN DISTRIBUTION PANEL".
-function statusPrefix(n: SldEquipmentNode): string {
-  return n.status === 'Existing' ? '(E)' : '(N)';
-}
-
-// 208Y/120 is a 3-phase WYE system (the "Y" denotes wye/3-phase, 4-wire with neutral) — same
-// family as 480Y/277. Only 120/240 (split-phase) is genuinely single-phase, 3-wire.
-function phaseWireLabel(v?: string): string {
-  if (v === '480Y/277' || v === '208Y/120') return '3PH,4W';
-  if (v === '120/240') return '1PH,3W';
-  return '';
-}
 
 // Number of "hot" conductors to draw for the wire feeding INTO this node — 3 for a 480Y/277
 // system or a 3-pole EV Charger, 2 otherwise. Purely a schematic convention (like the existing
@@ -57,26 +54,6 @@ function hotConductorCount(n: SldEquipmentNode): number {
 }
 const PHASE_COLORS = ['#94a3b8', '#ef4444', '#3b82f6']; // black, red, blue phase legs (NEC-style)
 const NEUTRAL_COLOR = '#e2e8f0';
-
-// Nameplate text (2 short lines max) drawn under each box — only ever built from real fields
-// already on the node (rating/voltage/amp values the user entered), never invented defaults.
-function nameplateLines(n: SldEquipmentNode): string[] {
-  const lines: string[] = [];
-  const pw = phaseWireLabel(n.systemVoltage);
-  if (n.kind === 'transformer') {
-    if (n.ratingKVA !== undefined) lines.push(`${n.ratingKVA} KVA`);
-    if (n.systemVoltage) lines.push(`${n.systemVoltage}V${pw ? `, ${pw}` : ''}`);
-  } else if (n.kind === 'panel' || n.kind === 'subPanel') {
-    if (n.systemVoltage) lines.push(`${n.systemVoltage}V${pw ? `, ${pw}` : ''}`);
-    if (n.panelRatingAmps !== undefined) lines.push(`${n.panelRatingAmps}A BUS`);
-  } else if (n.kind === 'evCharger') {
-    const mode = n.chargerInputMode || 'Current';
-    if (mode === 'Power' && n.connectedVA !== undefined) lines.push(`${n.connectedVA} VA`);
-    if (mode === 'Current' && n.chargerCurrentAmps !== undefined) lines.push(`${n.chargerCurrentAmps} A`);
-    lines.push((n.chargerPoles ?? 2) >= 3 ? '3PH' : '1PH');
-  }
-  return lines;
-}
 
 // -- Schematic equipment glyphs (small, stylized — not to CAD block scale) -----------------
 
@@ -108,9 +85,23 @@ function ChargerGlyph({ cx, cy }: { cx: number; cy: number }) {
   );
 }
 
+// Circle + single-letter glyph — shared shape for pass-through equipment (Utility Meter's "M",
+// CT Cabinet's "CT", AC Disconnect's "D"), each just a different letter/color.
+function LetterGlyph({ cx, cy, letter, color }: { cx: number; cy: number; letter: string; color: string }) {
+  return (
+    <g stroke={color} strokeWidth={1} fill="none">
+      <circle cx={cx} cy={cy} r={6} />
+      <text x={cx} y={cy + 3} textAnchor="middle" fontSize={letter.length > 1 ? 5.5 : 7} fontWeight="bold" fill={color} stroke="none">{letter}</text>
+    </g>
+  );
+}
+
 function EquipmentGlyph({ kind, cx, cy }: { kind: SldEquipmentKind; cx: number; cy: number }) {
-  if (kind === 'transformer') return <TransformerGlyph cx={cx} cy={cy} />;
+  if (kind === 'transformer' || kind === 'stepUpTransformer' || kind === 'stepDownTransformer') return <TransformerGlyph cx={cx} cy={cy} />;
   if (kind === 'panel' || kind === 'subPanel') return <BreakerGlyph cx={cx} cy={cy} />;
+  if (kind === 'utilityMeter') return <LetterGlyph cx={cx} cy={cy} letter="M" color={KIND_COLOR.utilityMeter} />;
+  if (kind === 'ctCabinet') return <LetterGlyph cx={cx} cy={cy} letter="CT" color={KIND_COLOR.ctCabinet} />;
+  if (kind === 'acDisconnect') return <LetterGlyph cx={cx} cy={cy} letter="D" color={KIND_COLOR.acDisconnect} />;
   return <ChargerGlyph cx={cx} cy={cy} />;
 }
 
@@ -231,8 +222,8 @@ export default function SldMiniPreview({ nodes }: SldMiniPreviewProps) {
             if (!pos) return null;
             const color = KIND_COLOR[n.kind];
             const isSelected = selectedId === n.__realId;
-            const plate = nameplateLines(n);
-            const label = `${statusPrefix(n)}${nodeLabel(n)}`.toUpperCase();
+            const plate = sldNameplateLines(n);
+            const label = sldPrintedLabel(n);
             return (
               <g
                 key={n.id}
@@ -293,7 +284,7 @@ export default function SldMiniPreview({ nodes }: SldMiniPreviewProps) {
       <h6 className="text-ok font-bold uppercase tracking-wider">{KIND_LABELS[selected.kind]} Details</h6>
       <div className="text-ink">Label: <span className="text-ink">{nodeLabel(selected)}</span></div>
       <div className="text-ink">Status: <span className="text-ink">{selected.status}</span></div>
-      {selected.kind === 'transformer' && selected.ratingKVA !== undefined && (
+      {(selected.kind === 'transformer' || selected.kind === 'stepUpTransformer' || selected.kind === 'stepDownTransformer') && selected.ratingKVA !== undefined && (
         <div className="text-ink">Rating: <span className="text-ink">{selected.ratingKVA} kVA</span></div>
       )}
       {selected.systemVoltage && selected.kind !== 'evCharger' && (

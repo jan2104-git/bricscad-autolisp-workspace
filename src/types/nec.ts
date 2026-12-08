@@ -8,12 +8,21 @@ export interface CalculationInputs {
   maxAcCurrent: number;
   ambientTemp: number;
   numConductors: number;
+  // Current-carrying conductor count used ONLY for the ">3 conductors in a raceway" ampacity
+  // adjustment factor (NEC 310.15(C)(1)/(E)(3)) — distinct from numConductors, which stays the
+  // full physical count (used for the printed "NO. OF CONDUCTORS" field and Conduit Schedule's
+  // trade-size fill, where the neutral always occupies real cross-sectional area regardless of
+  // whether it's "current-carrying"). A 3-phase, 4-wire circuit's neutral is assumed non-current-
+  // carrying and left out of THIS count; a 2-wire+neutral (single/split-phase) circuit's neutral
+  // genuinely carries full return current and stays in it — see WireSizer.tsx for how it's
+  // derived. Falls back to numConductors when omitted (e.g. older saved tags).
+  derateNumConductors?: number;
   material: ConductorMaterial;
   parallelRuns: number; // Default 1
   parallelFeeders?: number; // P: Parallel Feeders
   parallelFeedersManual?: boolean; // true when the user picked P by hand (Wire Sizer's Edit toggle) —
                                     // uses that exact count instead of auto-increasing it to keep each
-                                    // run's conductor at/under the 600 KCMIL parallel-split threshold
+                                    // run's conductor at/under the 500 KCMIL parallel-split threshold
   neutralOption: 'NONE' | 'Same as conductor' | 'Custom';
   neutralSizeCustom?: string;
   groundType?: 'GEC' | 'EGC' | 'NONE';   // Which NEC table governs ground sizing (250.66 vs 250.122); NONE = no ground conductor for this tag
@@ -88,9 +97,10 @@ export type OcpdEquipmentType = 'EV Distribution Panel' | 'EV Charger';
 
 export interface OcpdCalculationInputs {
   tagId: string;
-  equipmentNodeId?: string;     // SldEquipmentNode.id this calc is scoped to — 'EV Distribution
-                                 // Panel' only, so each Panel/Sub Panel keeps its own separate
-                                 // OCPD result instead of one shared project-wide aggregate
+  equipmentNodeId?: string;     // 'EV Distribution Panel' only — SldEquipmentNode.id(s) this calc
+                                 // is scoped to. Either one id, or (when multiple panels are
+                                 // selected/Applied together) a sorted comma-joined list of ids —
+                                 // see encodeNodeIds/decodeNodeIds in OcpdSizer.tsx
   // 'EV Distribution Panel' aggregates every charger's load (x NO. OF CHARGERS) [PER NEC 625.41].
   // 'EV Charger' is one charger's own branch circuit — same formula, no charger-count multiplier [PER NEC 625.41].
   equipmentType?: OcpdEquipmentType; // Default 'EV Distribution Panel'
@@ -164,6 +174,15 @@ export interface VoltageDropRowInputs {
   tagIdAuto?: boolean;           // true while tagId still tracks the termination node's own tagName
                                   // (the same Tag ID Wire Sizing/OCPD/Conduit show for that equipment)
   conduitTypeAuto?: boolean;     // true while conduitType still tracks the matching Wire Sizing tag's own conduitType
+
+  // Split-view (Split by Charger / Split by Sub Panel — see buildVoltageDropDisplayRows) expands
+  // this ONE row into several display rows, one per physical unit ("EV CHARGER 01", "…02"…), all
+  // still sharing this same VoltageDropRowInputs — real installed runs to each unit rarely share
+  // the same physical distance, though, so each unit's own circuitLengthFt (and the %V.Drop/
+  // resistance that follow from it) can be overridden here, keyed by unit number, without forking
+  // the rest of the shared circuit spec (current/voltage/conductor) into N separate rows. A unit
+  // with no entry here falls back to circuitLengthFt (the pre-split, single-length behavior).
+  unitLengthOverridesFt?: Record<number, number>;
 }
 
 export interface SavedVoltageDropRow {
@@ -223,7 +242,8 @@ export interface PanelHeaderInfo {
   continuousFactor?: number;     // Default 1.25 — demand load = connected load x this
   footerNote?: string;           // Optional free-text note, printed as its own full-width row at
                                   // the bottom of this panel's Load Calculations Schedule table —
-                                  // blank by default, never added unless the user types one
+                                  // blank by default, never added unless the user types one, or
+                                  // auto-filled with a load-management warning (see footerNoteAuto)
 
   // Per-field "still auto-synced from SavedPanel.linkedEquipmentNodeId" flags — same "auto until
   // the user touches it" rule as PanelCircuit's nameAuto/ocpdAuto/loadAuto. Default true while
@@ -236,6 +256,11 @@ export interface PanelHeaderInfo {
   mainBreakerAmpsAuto?: boolean;
   voltageAuto?: boolean;
   phaseConfigAuto?: boolean;
+  // Same "auto until touched" rule, but sourced from this panel's own Max Line Current vs.
+  // Breaker Rating (not the linked node) — see the auto-note effect in PanelLoadSchedule.tsx.
+  // Default true (unset behaves as still-auto) so existing panels self-heal the moment they
+  // first go over, same as every *Auto field above.
+  footerNoteAuto?: boolean;
 }
 
 export interface SavedPanel {

@@ -9,6 +9,17 @@ import Card from './ui/Card';
 import Button from './ui/Button';
 import { clampPopupX, clampPopupY } from '../utils/popupPosition';
 
+// 'EV Distribution Panel' equipmentNodeId scoping — holds either one SldEquipmentNode.id, or
+// (when multiple panels are selected together) a sorted comma-joined list of ids, so panels
+// Applied together produce ONE combined "OCPD FOR X, Y:" result instead of duplicate per-node
+// blocks. Duplicates were guaranteed anyway: every selected node shares the same Charger
+// Current/Count/Voltage input fields, so per-node results were always numerically identical,
+// differing only by tag label.
+const encodeNodeIds = (ids: string[]): string => [...ids].sort().join(',');
+const decodeNodeIds = (key?: string): string[] => key ? key.split(',').filter(Boolean) : [];
+const nodeIdsMatch = (key: string | undefined, ids: string[]): boolean =>
+  encodeNodeIds(decodeNodeIds(key)) === encodeNodeIds(ids);
+
 interface OcpdSizerProps {
   layout: LayoutConfig;
   layouts: LayoutConfig[];
@@ -39,9 +50,10 @@ interface OcpdResultPanelProps {
   compact?: boolean;
   hidePreview?: boolean;
   // 'EV Distribution Panel' only — which specific Panel/Sub Panel node(s) this result is scoped
-  // to. Multiple can be picked at once when they share the same rating (e.g. two identical Sub
-  // Panels), producing one separate saved OCPD result per node instead of one shared
-  // project-wide aggregate. Not used by the 'EV Charger' branch-circuit card.
+  // to. Multiple can be picked at once (e.g. two identical Sub Panels) — they share the same
+  // Charger Current/Count/Voltage fields, so Applying produces one combined saved OCPD result
+  // covering the whole selection, not a separate block per node. Not used by the 'EV Charger'
+  // branch-circuit card.
   panelOptions?: { id: string; label: string }[];
   selectedPanelNodeIds?: string[];
   onTogglePanelNode?: (id: string) => void;
@@ -72,7 +84,7 @@ function OcpdResultPanel({
   // writes one separate result per node below, each with its own real name.
   const previewTagLabel = selectedLabels.length > 0 ? selectedLabels.join(', ') : 'EV DISTRIBUTION PANEL';
   const savedCalc = (layout.ocpdCalculations || []).find(c =>
-    c.inputs.equipmentType === equipmentType && (!isPanel || c.inputs.equipmentNodeId === selectedIds[0])
+    c.inputs.equipmentType === equipmentType && (!isPanel || nodeIdsMatch(c.inputs.equipmentNodeId, selectedIds))
   );
   const [copiedPlain, setCopiedPlain] = useState(false);
   const [previewRevealed, setPreviewRevealed] = useState(false);
@@ -98,7 +110,7 @@ function OcpdResultPanel({
 
   const activeInputs: OcpdCalculationInputs = {
     tagId: isPanel ? previewTagLabel : 'EV CHARGER',
-    equipmentNodeId: isPanel ? selectedIds[0] : undefined,
+    equipmentNodeId: isPanel ? encodeNodeIds(selectedIds) : undefined,
     equipmentType,
     inputMode,
     maxChargerPowerVa: maxChargerPowerVa !== '' ? Number(maxChargerPowerVa) : 0,
@@ -125,27 +137,28 @@ function OcpdResultPanel({
     let updatedCalcs: SavedOcpdCalculation[];
 
     if (isPanel) {
-      // One saved result PER selected node — same spec, own name/id, so EVA and EVB (e.g.) each
-      // get their own "OCPD FOR ..." block on the sheet instead of one shared aggregate.
-      const nodeCalcs: SavedOcpdCalculation[] = selectedIds.map(nodeId => {
-        const label = panelOptions?.find(p => p.id === nodeId)?.label || 'EV DISTRIBUTION PANEL';
-        const inputsForNode: OcpdCalculationInputs = { ...activeInputs, tagId: label, equipmentNodeId: nodeId };
-        const outputsForNode = calculateOcpd(inputsForNode);
-        const existingForNode = existing.find(c => c.inputs.equipmentType === equipmentType && c.inputs.equipmentNodeId === nodeId);
-        return {
-          id: existingForNode?.id || `ocpd-${equipmentType}-${nodeId}`,
-          inputs: inputsForNode,
-          outputs: outputsForNode,
-          createdAt: new Date().toISOString()
-        };
-      });
-      // Keep every other equipment type's calc, and any OTHER panel node's calc untouched —
-      // only the currently-selected nodes get replaced.
+      // One saved result for the WHOLE selection — every selected node shares the same Charger
+      // Current/Count/Voltage fields, so a combined "OCPD FOR X, Y:" block (matching the live
+      // preview above) is correct here, not a duplicate block per node. Any other panel calc that
+      // overlaps with the newly-selected nodes — whether its own single entry or part of a
+      // different combination — is replaced.
+      const nodeIdsKey = encodeNodeIds(selectedIds);
+      const existingForSelection = existing.find(c =>
+        c.inputs.equipmentType === equipmentType && nodeIdsMatch(c.inputs.equipmentNodeId, selectedIds)
+      );
+      const inputsForSelection: OcpdCalculationInputs = { ...activeInputs, tagId: previewTagLabel, equipmentNodeId: nodeIdsKey };
+      const outputsForSelection = calculateOcpd(inputsForSelection);
+      const combinedCalc: SavedOcpdCalculation = {
+        id: existingForSelection?.id || `ocpd-${equipmentType}-${nodeIdsKey}`,
+        inputs: inputsForSelection,
+        outputs: outputsForSelection,
+        createdAt: new Date().toISOString()
+      };
       const keepCalcs = existing.filter(c =>
         c.inputs.equipmentType !== equipmentType ||
-        (!!c.inputs.equipmentNodeId && !selectedIds.includes(c.inputs.equipmentNodeId))
+        !decodeNodeIds(c.inputs.equipmentNodeId).some(id => selectedIds.includes(id))
       );
-      updatedCalcs = [...keepCalcs, ...nodeCalcs];
+      updatedCalcs = [...keepCalcs, combinedCalc];
     } else {
       const newCalc: SavedOcpdCalculation = {
         id: savedCalc?.id || `ocpd-${equipmentType}`,
@@ -345,7 +358,7 @@ export default function OcpdSizer({ layout, layouts, selectedLayoutIndex, update
   const pickPanelNodeIds = (): string[] => {
     const savedNodeIds = (layout.ocpdCalculations || [])
       .filter(c => c.inputs.equipmentType === 'EV Distribution Panel' && c.inputs.equipmentNodeId)
-      .map(c => c.inputs.equipmentNodeId as string)
+      .flatMap(c => decodeNodeIds(c.inputs.equipmentNodeId))
       .filter(id => panelNodesForOcpd.some(n => n.id === id));
     if (savedNodeIds.length > 0) return savedNodeIds;
     return panelNodesForOcpd[0] ? [panelNodesForOcpd[0].id] : [];
@@ -365,7 +378,13 @@ export default function OcpdSizer({ layout, layouts, selectedLayoutIndex, update
   useEffect(() => {
     const existing = layout.ocpdCalculations || [];
     const validIds = new Set(panelNodesForOcpd.map(n => n.id));
-    const pruned = existing.filter(c => c.inputs.equipmentType !== 'EV Distribution Panel' || (c.inputs.equipmentNodeId && validIds.has(c.inputs.equipmentNodeId)));
+    const pruned = existing.filter(c => {
+      if (c.inputs.equipmentType !== 'EV Distribution Panel') return true;
+      const ids = decodeNodeIds(c.inputs.equipmentNodeId);
+      // A combined block names every one of its panels — if ANY of them was deleted/renamed away,
+      // the whole block is stale (it would go on printing a panel that no longer exists).
+      return ids.length > 0 && ids.every(id => validIds.has(id));
+    });
     if (pruned.length === existing.length) return;
     const combinedText = pruned.map(c => c.outputs.formattedMText).join('\n\n');
     const updatedLayouts = [...layouts];
@@ -382,7 +401,7 @@ export default function OcpdSizer({ layout, layouts, selectedLayoutIndex, update
   // node(s) selectedPanelNodeIds points at, not one shared project-wide slot.
   const existingCharger = (layout.ocpdCalculations || []).find(c => c.inputs.equipmentType === 'EV Charger');
   const existingPanel = (layout.ocpdCalculations || []).find(c =>
-    c.inputs.equipmentType === 'EV Distribution Panel' && c.inputs.equipmentNodeId === selectedPanelNodeIds[0]
+    c.inputs.equipmentType === 'EV Distribution Panel' && nodeIdsMatch(c.inputs.equipmentNodeId, selectedPanelNodeIds)
   );
   const [inputMode, setInputMode] = useState<OcpdInputMode>(existingCharger?.inputs.inputMode || 'Current');
   const [chargerCurrentAmps, setChargerCurrentAmps] = useState<number | ''>(existingCharger?.inputs.chargerCurrentAmps || '');
@@ -398,7 +417,7 @@ export default function OcpdSizer({ layout, layouts, selectedLayoutIndex, update
     const nodeIds = pickPanelNodeIds();
     setSelectedPanelNodeIds(nodeIds);
     const panelCalc = (layout.ocpdCalculations || []).find(c =>
-      c.inputs.equipmentType === 'EV Distribution Panel' && c.inputs.equipmentNodeId === nodeIds[0]
+      c.inputs.equipmentType === 'EV Distribution Panel' && nodeIdsMatch(c.inputs.equipmentNodeId, nodeIds)
     );
     const chargerCalc = (layout.ocpdCalculations || []).find(c => c.inputs.equipmentType === 'EV Charger');
     setInputMode(chargerCalc?.inputs.inputMode || 'Current');

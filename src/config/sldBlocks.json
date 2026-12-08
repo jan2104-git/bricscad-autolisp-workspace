@@ -1,13 +1,35 @@
 {
-  "_readme": "Real CAD blocks for the Equipment Details model-space SLD (InsertEquipmentSldDiagram in lispGenerator.ts). libraryPath is the one shared .dwg containing every block; each kind below gives the real block name as defined inside that file (check BricsCAD's Block Definition dialog — NOT the file name), plus an insertion scale. Leave a kind's blockName blank to fall back to a drawn placeholder shape for it. spacingScale multiplies the base gaps in sldEquipmentLayout.json — raise it if real blocks overlap, lower it if there's too much empty space.",
-  "_endpointsReadme": "inputPoint/outputPoint (both optional, decimal inches, [dx, dy]) are a block's real terminal location relative to ITS OWN insertion point (0,0) — pick these inside the Block Editor with ID + Endpoint osnap. When BOTH a child's inputPoint and its parent's outputPoint are declared, the child is positioned by exact math (parent's real terminal minus this offset) — no bounding-box guessing. Any kind missing one of these still falls back automatically to touching bounding-box edges, so partially-filled data never breaks the diagram.",
-  "_attributeMapReadme": "attributeMap (optional) maps a block's real ATTRIBUTE TAG name (open the block in the Block Editor and check each attribute's 'Tag' field — NOT its prompt/label) to which Equipment Details field supplies its text. Allowed field keys on the right: tagName, name, notes, ratingKVA, paramValue, systemVoltage, chargerCurrentAmps, chargerCount. Example: { \"RATING\": \"ratingKVA\", \"TAGNO\": \"tagName\" }. A tag not found inside a given block instance is silently skipped, so partial maps are safe.",
-  "libraryPath": "C:\\Users\\IL010599\\OneDrive - Illumine Industries Private Limited\\00\\PROJECTS\\BLOCKS\\BLOCKS.dwg",
+  "_readme": "Insertion scale + terminal points per Equipment Details kind for the model-space SLD (InsertEquipmentSldDiagram in lispGenerator.ts). Every block is drawn from its sldSymbols.json symbol (SLD tab > Block Editor) — no external .dwg block library. A kind with no symbol falls back to a drawn placeholder shape. spacingScale multiplies the base gaps in sldEquipmentLayout.json.",
+  "_endpointsReadme": "inputPoint/outputPoint (both optional, decimal inches, [dx, dy]) are a block's terminal location relative to its own insertion point (0,0). When BOTH a child's inputPoint and its parent's outputPoint are declared, the child is positioned by exact math; otherwise it falls back to touching bounding-box edges.",
+  "_scaleReadme": "scale = insertion scale: sldSymbols symbols are drawn small (web/DXF inches); 125 brings the traced EVCS panel back to roughly the original EVCS_PANEL size.",
   "spacingScale": 1,
   "blocks": {
-    "transformer": { "blockName": "TRANSFORMERS", "scale": 1, "outputPoint": [-105.8125, -188.797], "attributeMap": { "transformer_detail": "notes" } },
-    "panel": { "blockName": "EVCS_PANEL", "scale": 1, "attributeMap": {} },
-    "subPanel": { "blockName": "EVCS_PANEL", "scale": 1, "attributeMap": {} },
-    "evCharger": { "blockName": "", "scale": 1, "attributeMap": {} }
+    "transformer": {
+      "scale": 125
+    },
+    "stepUpTransformer": {
+      "scale": 125
+    },
+    "stepDownTransformer": {
+      "scale": 125
+    },
+    "ctCabinet": {
+      "scale": 125
+    },
+    "panel": {
+      "scale": 125
+    },
+    "subPanel": {
+      "scale": 125
+    },
+    "evCharger": {
+      "scale": 125
+    },
+    "utilityMeter": {
+      "scale": 125
+    },
+    "acDisconnect": {
+      "scale": 125
+    }
   }
 }

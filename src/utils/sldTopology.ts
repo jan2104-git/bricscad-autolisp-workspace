@@ -3,7 +3,9 @@ import { SldEquipmentNode, SldEquipmentKind } from '../types/sld';
 // Shared equipment-kind display labels, e.g. "Sub Panel", "EV Charger" — used anywhere a node
 // needs a human-readable name and has none of its own set yet.
 export const SLD_KIND_LABELS: Record<SldEquipmentKind, string> = {
-  transformer: 'Transformer', panel: 'Panel', subPanel: 'Sub Panel', evCharger: 'EV Charger'
+  transformer: 'Transformer', stepUpTransformer: 'Step-Up Transformer', stepDownTransformer: 'Step-Down Transformer',
+  ctCabinet: 'CT Cabinet', utilityMeter: 'Utility Meter', acDisconnect: 'AC Disconnect',
+  panel: 'Panel', subPanel: 'Sub Panel', evCharger: 'EV Charger'
 };
 
 export function sldNodeLabel(n: SldEquipmentNode): string {
@@ -12,6 +14,45 @@ export function sldNodeLabel(n: SldEquipmentNode): string {
   // as "Existing {Kind}" (e.g. "Existing Transformer"), not the literal, confusing "Transformer E".
   if (n.status === 'Existing') return `Existing ${SLD_KIND_LABELS[n.kind]}`;
   return n.tagName ? `${SLD_KIND_LABELS[n.kind]} ${n.tagName}` : SLD_KIND_LABELS[n.kind];
+}
+
+// Real one-line-diagram convention: "(E)"/"(N)" status prefix directly on the equipment label,
+// e.g. "(E)MAIN DISTRIBUTION PANEL".
+export function sldStatusPrefix(n: SldEquipmentNode): string {
+  return n.status === 'Existing' ? '(E)' : '(N)';
+}
+
+// Equipment label as printed on the SLD (Single-Line Preview and the SLD tab / DXF export).
+export function sldPrintedLabel(n: SldEquipmentNode): string {
+  return `${sldStatusPrefix(n)}${n.name || SLD_KIND_LABELS[n.kind]}`.toUpperCase();
+}
+
+// 208Y/120 is a 3-phase WYE system (the "Y" denotes wye/3-phase, 4-wire with neutral) — same
+// family as 480Y/277. Only 120/240 (split-phase) is genuinely single-phase, 3-wire.
+export function sldPhaseWireLabel(v?: string): string {
+  if (v === '480Y/277' || v === '208Y/120') return '3PH,4W';
+  if (v === '120/240') return '1PH,3W';
+  return '';
+}
+
+// Nameplate text (2 short lines max) printed under each equipment symbol — only ever built from
+// real fields already on the node (rating/voltage/amp values the user entered), never invented.
+export function sldNameplateLines(n: SldEquipmentNode): string[] {
+  const lines: string[] = [];
+  const pw = sldPhaseWireLabel(n.systemVoltage);
+  if (n.kind === 'transformer' || n.kind === 'stepUpTransformer' || n.kind === 'stepDownTransformer') {
+    if (n.ratingKVA !== undefined) lines.push(`${n.ratingKVA} KVA`);
+    if (n.systemVoltage) lines.push(`${n.systemVoltage}V${pw ? `, ${pw}` : ''}`);
+  } else if (n.kind === 'panel' || n.kind === 'subPanel') {
+    if (n.systemVoltage) lines.push(`${n.systemVoltage}V${pw ? `, ${pw}` : ''}`);
+    if (n.panelRatingAmps !== undefined) lines.push(`${n.panelRatingAmps}A BUS`);
+  } else if (n.kind === 'evCharger') {
+    const mode = n.chargerInputMode || 'Current';
+    if (mode === 'Power' && n.connectedVA !== undefined) lines.push(`${n.connectedVA} VA`);
+    if (mode === 'Current' && n.chargerCurrentAmps !== undefined) lines.push(`${n.chargerCurrentAmps} A`);
+    lines.push((n.chargerPoles ?? 2) >= 3 ? '3PH' : '1PH');
+  }
+  return lines;
 }
 
 // Single Line Diagram layout — the MANUAL equipment/connection graph a user builds in the
@@ -42,9 +83,17 @@ export interface SldEquipmentLayoutResult {
   height: number;
 }
 
+// Step-Down Transformer sits in its own tier between Panel and Sub Panel (not with
+// Transformer/Step-Up Transformer at the utility-side root) — it's an optional in-line device
+// stepping a Panel's voltage down for its Sub Panel(s), not utility-entrance equipment. See
+// PARENT_KINDS/AUTO_PARENT_KIND in EquipmentTagList.tsx for the matching wiring rule.
 const SLD_EQUIPMENT_TIERS: SldEquipmentKind[][] = [
-  ['transformer'],
+  ['transformer', 'stepUpTransformer'],
+  ['ctCabinet'],
+  ['utilityMeter'],
+  ['acDisconnect'],
   ['panel'],
+  ['stepDownTransformer'],
   ['subPanel'],
   ['evCharger']
 ];
@@ -184,11 +233,29 @@ export function computeEvChargerUnitRanges(nodes: SldEquipmentNode[]): Map<strin
 // treatment as Sub Panel siblings, just scoped to the whole project instead of one parent.
 // Existing-status nodes are skipped — those always read "E" instead (see setStatus in
 // EquipmentTagList).
+//
+// A Utility Meter/CT Cabinet/AC Disconnect is a pass-through, not a real circuit boundary — the
+// physical conductor run from the Transformer doesn't end at any of them, it continues straight
+// through to whatever they feed. So each one's own tag, AND everything wired to it, resolve to
+// whatever tag its own upstream equipment's group already uses (walking through a chain of
+// pass-through equipment if there ever is one), instead of starting a fresh numbered group the
+// way a Panel/Sub Panel would.
+export const PASSTHROUGH_KINDS: SldEquipmentKind[] = ['utilityMeter', 'ctCabinet', 'acDisconnect'];
+
 export function computeAutoWireTags(nodes: SldEquipmentNode[]): Map<string, string> {
   const tags = new Map<string, string>();
   const parentGroupTag = new Map<string, string>();
+  const nodeById = new Map(nodes.map(n => [n.id, n]));
   let next = 1;
   let evChargerTag: string | undefined;
+
+  const groupKeyFor = (id: string, seen: Set<string> = new Set()): string => {
+    if (seen.has(id)) return id; // circular reference guard
+    const node = nodeById.get(id);
+    if (!node || !PASSTHROUGH_KINDS.includes(node.kind) || !node.connectedToId) return id;
+    return groupKeyFor(node.connectedToId, new Set(seen).add(id));
+  };
+
   nodes.forEach(n => {
     if (!n.connectedToId || n.status === 'Existing') return;
     if (n.kind === 'evCharger') {
@@ -196,14 +263,51 @@ export function computeAutoWireTags(nodes: SldEquipmentNode[]): Map<string, stri
       tags.set(n.id, evChargerTag);
       return;
     }
-    let tag = parentGroupTag.get(n.connectedToId);
+    const groupKey = groupKeyFor(n.connectedToId);
+    let tag = parentGroupTag.get(groupKey);
     if (tag === undefined) {
       tag = String(next++);
-      parentGroupTag.set(n.connectedToId, tag);
+      parentGroupTag.set(groupKey, tag);
     }
     tags.set(n.id, tag);
   });
   return tags;
+}
+
+// Every EV Charger reachable downstream of a node, any number of Sub Panel tiers deep — used to
+// decide whether that node's own Voltage-type dropdown can be exempted (see
+// equipmentVoltageRequired below).
+function collectDownstreamChargers(node: SldEquipmentNode, allNodes: SldEquipmentNode[]): SldEquipmentNode[] {
+  const children = allNodes.filter(c => c.connectedToId === node.id);
+  return children.flatMap(c => (c.kind === 'evCharger' ? [c] : collectDownstreamChargers(c, allNodes)));
+}
+
+// A Transformer/Panel/Sub Panel's Voltage-type dropdown (Secondary Voltage (block) / Panel Type
+// (block) / Voltage) is mandatory UNLESS every EV Charger wired downstream of it is Level 3 — a
+// Level 3 (DC fast) charger's circuit doesn't depend on that AC voltage class the way a Level 2
+// charger's does, same reasoning WireSizer already applies when it hides Circuit Config for a
+// Level 3 charger (see selectedChargerIsLevel3 there). A node with nothing wired downstream yet
+// still requires it — there's no charger to prove the exemption from.
+export function equipmentVoltageRequired(node: SldEquipmentNode, allNodes: SldEquipmentNode[]): boolean {
+  const chargers = collectDownstreamChargers(node, allNodes);
+  if (chargers.length === 0) return true;
+  return chargers.some(c => c.chargerPoles !== 3);
+}
+
+// Whether the Equipment Details editor still has a node missing one of its mandatory fields —
+// the same Voltage-type dropdown and EV Charger Poles fields EquipmentTagList marks `required`
+// (see index.css's required:invalid styling, which highlights them automatically). Gates leaving
+// the Inputs tab in App.tsx so a project can't move on to OCPD/Wire Size/etc. with equipment that
+// isn't fully specified yet.
+export function equipmentDetailsIncomplete(nodes: SldEquipmentNode[]): boolean {
+  return nodes.some(n => {
+    if (n.kind === 'evCharger') return n.chargerPoles === undefined;
+    if (n.kind === 'transformer' || n.kind === 'stepUpTransformer' || n.kind === 'stepDownTransformer' || n.kind === 'panel') {
+      return equipmentVoltageRequired(n, nodes) && !n.paramValue;
+    }
+    if (n.kind === 'subPanel') return equipmentVoltageRequired(n, nodes) && !n.systemVoltage;
+    return false;
+  });
 }
 
 export function padChargerNum(v: number): string {

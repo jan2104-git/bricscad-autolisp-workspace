@@ -1,0 +1,15 @@
+[
+  {
+    "id": "userInputs",
+    "label": "User Inputs",
+    "_note": "Top-level tab whose sub-tabs are these workspace tabs (ids from workspaceTabs.json), in this order. Tester visibility is still per sub-tab.",
+    "tabs": [
+      "sequence",
+      "aerial",
+      "siteplan",
+      "general",
+      "electrical",
+      "sld"
+    ]
+  }
+]

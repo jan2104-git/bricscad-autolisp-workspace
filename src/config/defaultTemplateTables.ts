@@ -71,7 +71,7 @@ export const DEFAULT_TEMPLATE_TABLES: TableConfig[] = [
   },
   {
     id: "table_e03_1_vdrop_calc",
-    name: "Table E-03.1.2 - VOLTAGE DROP CALCULATIONS SCHEDULE",
+    name: "Table E-03.1.2 - VOLTAGE DROP CALCULATIONS",
     sheetName: "E-03.1",
     x: 14.5,
     y: 19.5,

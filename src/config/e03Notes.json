@@ -1,0 +1,10 @@
+{
+  "_readme": "Starter checklist seeded onto the E-03 sheet's own NOTES block the first time its Notes tab has none yet (see App.tsx's projectInfo/layouts migrations) — edit this list to change the starter text. Fully user-editable afterward (toggle/edit/delete/reorder) via the tab itself. {CODE_YEAR} is resolved live against the project's actual selected NEC/CEC edition — see resolveCodeYearLabel/resolveNotesLibrary in App.tsx — never bake in a literal year here.",
+  "mandatoryNotes": [
+    "SCOPE OF WORK SHALL COMPLY WITH THE {CODE_YEAR} ART. 625 – ELECTRIC VEHICLE POWER TRANSFER SYSTEM.",
+    "ALL CONDUCTORS SHALL BE COPPER, THHN/THWN-2 INSULATION, UNLESS OTHERWISE NOTED.",
+    "ALL OVERCURRENT PROTECTIVE DEVICES SHALL BE SIZED PER {CODE_YEAR} 240.6(A) UNLESS OTHERWISE NOTED.",
+    "CONTRACTOR SHALL VERIFY ALL FIELD CONDITIONS, DIMENSIONS, AND AVAILABLE UTILITY CAPACITY PRIOR TO ROUGH-IN.",
+    "ALL WIRE SIZING, OCPD, AND VOLTAGE DROP CALCULATIONS ON THIS SHEET ARE BASED ON THE CONNECTED LOADS SHOWN AND SHALL BE FIELD-VERIFIED PRIOR TO INSTALLATION."
+  ]
+}

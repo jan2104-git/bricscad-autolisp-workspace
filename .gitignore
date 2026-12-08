@@ -20,3 +20,6 @@ plan.*
 # Per-tester UAT project data (server.ts /api/projects/:slug) — lives on the deployed server,
 # not in git; may contain real project/client inputs from testers.
 projects-data/
+
+# Admin account credentials (server.ts /api/admins) — hashed passwords, still shouldn't be in git.
+admin-accounts.json

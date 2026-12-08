@@ -3,7 +3,6 @@
   "sheets": {
     "G-01": [
       { "name": "TITLE BLOCK", "type": "block", "x": 5.875, "y": 23.625, "scale": 1.0, "w": 19.1875, "h": 2.5 },
-      { "name": "TEMPLATE BLOCK (Table)", "type": "table", "x": 32.125, "y": 23.625, "scale": 1.0 },
       { "name": "SHEET CATALOG", "type": "table", "x": 0.375, "y": 21.125, "scale": 1.0, "w": 5.5, "h": 11.0 },
       { "name": "LOCATION MAP", "type": "table", "x": 5.875, "y": 21.125, "scale": 1.0, "w": 19.1875, "h": 11.0 },
       { "name": "GENERAL NOTES", "type": "mtext", "x": 5.875, "y": 10.125, "scale": 1.0, "w": 9.59375, "h": 9.75 },
@@ -11,32 +10,28 @@
       { "name": "LOCATION INFORMATION", "type": "table", "x": 25.0625, "y": 21.125, "scale": 1.0, "w": 7.0625, "h": 3.4375 },
       { "name": "APPLICABLE CODES AND COMPLIANCE", "type": "mtext", "x": 25.0625, "y": 17.6875, "scale": 1.0, "w": 7.0625, "h": 5.375 },
       { "name": "PROJECT SCOPE OF WORK", "type": "table", "x": 25.0625, "y": 12.3125, "scale": 1.0, "w": 7.0625, "h": 5.625 },
-      { "name": "VICINITY MAP", "type": "table", "x": 25.0625, "y": 6.6875, "scale": 1.0, "w": 7.0625, "h": 6.3125 },
-      { "name": "TEMPLATE BLOCK", "type": "block", "x": 32.125, "y": 23.625, "scale": 1.0, "w": 3.5, "h": 23.375 }
+      { "name": "VICINITY MAP", "type": "table", "x": 25.0625, "y": 6.6875, "scale": 1.0, "w": 7.0625, "h": 6.3125 }
     ],
     "G-02": [
-      { "name": "TEMPLATE BLOCK (Table)", "type": "table", "x": 32.125, "y": 23.625, "scale": 1.0 },
       { "name": "GENERAL NOTES (MText)", "type": "mtext", "x": 0.625, "y": 23.0, "scale": 1.0 },
       { "name": "EQUIPMENT (MText)", "type": "mtext", "x": 0.625, "y": 18.4, "scale": 1.0 },
       { "name": "WIRING AND WIRING METHODS (MText)", "type": "mtext", "x": 0.625, "y": 13.8, "scale": 1.0 },
       { "name": "GROUNDING (MText)", "type": "mtext", "x": 0.625, "y": 9.2, "scale": 1.0 },
       { "name": "CONTRACTOR PROCEDURAL NOTES (MText)", "type": "mtext", "x": 0.625, "y": 4.6, "scale": 1.0 },
-      { "name": "ELECTRICAL ABBREVIATIONS (MText)", "type": "mtext", "x": 11.125, "y": 23.0, "scale": 1.0 },
-      { "name": "GENERAL CONDUCTOR TABLE (Table)", "type": "table", "x": 11.125, "y": 15.33, "scale": 1.0 },
-      { "name": "LEGENDS (MText)", "type": "mtext", "x": 11.125, "y": 7.67, "scale": 1.0 },
-      { "name": "ELECTRICAL VEHICLE CHARGING NOTES (MText)", "type": "mtext", "x": 21.625, "y": 23.0, "scale": 1.0 }
+      { "name": "ELECTRICAL ABBREVIATIONS (MText)", "type": "table", "x": 11.25, "y": 23.3125, "scale": 1.0 },
+      { "name": "GENERAL CONDUCTOR TABLE (Table)", "type": "table", "x": 11.0625, "y": 6.25, "scale": 1.0 },
+      { "name": "LEGENDS (MText)", "type": "table", "x": 11.0625, "y": 12.5, "scale": 1.0 },
+      { "name": "ELECTRICAL VEHICLE CHARGING NOTES (MText)", "type": "mtext", "x": 21.8125, "y": 23.375, "scale": 1.0 }
     ],
     "A-01": [
-      { "name": "TEMPLATE BLOCK (Table)", "type": "table", "x": 32.125, "y": 23.625, "scale": 1.0 }
+      { "name": "Sheet Title (MText)", "type": "mtext", "x": 0.625, "y": 23.1875, "scale": 1.0 }
     ],
     "E-01": [
-      { "name": "TEMPLATE BLOCK (Table)", "type": "table", "x": 32.125, "y": 23.625, "scale": 1.0 }
+      { "name": "Sheet Title (MText)", "type": "mtext", "x": 6.25, "y": 23.0, "scale": 1.0 },
+      { "name": "NOTES (MText)", "type": "mtext", "x": 0.625, "y": 23.0, "scale": 1.0 }
     ],
-    "E-02": [
-      { "name": "TEMPLATE BLOCK (Table)", "type": "table", "x": 32.125, "y": 23.625, "scale": 1.0 }
-    ],
+    "E-02": [],
     "E-03": [
-      { "name": "TEMPLATE BLOCK (Table)", "type": "table", "x": 32.125, "y": 23.625, "scale": 1.0 },
       { "name": "Sheet Title (MText)", "type": "mtext", "x": 0.625, "y": 23.1875, "scale": 1.0 },
       { "name": "NOTES (MText)", "type": "mtext", "x": 0.625, "y": 22.5, "scale": 1.0 },
       { "name": "ELECTRICAL WIRE CALCULATIONS (MText)", "type": "mtext", "x": 0.625, "y": 7.5, "scale": 1.0 },
@@ -49,15 +44,98 @@
       { "name": "WIRE CALCULATION", "type": "mtext", "x": 0.5625, "y": 7.625, "scale": 1.0 }
     ],
     "E-03.1": [
-      { "name": "TEMPLATE BLOCK (Table)", "type": "table", "x": 32.125, "y": 23.625, "scale": 1.0 },
       { "name": "Sheet Title (MText)", "type": "mtext", "x": 1.375, "y": 22.875, "scale": 1.0 },
       { "name": "Voltage Drop Title (MText)", "type": "mtext", "x": 1.375, "y": 13.0625, "scale": 1.0 },
       { "name": "LOAD CALCULATIONS SCHEDULE (Table)", "type": "table", "x": 1.375, "y": 21.5, "scale": 1.0 },
-      { "name": "VOLTAGE DROP CALCULATIONS SCHEDULE (Table)", "type": "table", "x": 1.375, "y": 11.6875, "scale": 1.0 }
+      { "name": "VOLTAGE DROP CALCULATIONS (Table)", "type": "table", "x": 1.375, "y": 11.6875, "scale": 1.0 }
     ],
     "E-03.2": [],
-    "SS": [
-      { "name": "TEMPLATE BLOCK (Table)", "type": "table", "x": 32.125, "y": 23.625, "scale": 1.0 }
+    "SS": []
+  },
+  "voltageDropTableBlock": { "name": "VOLTAGE DROP CALCULATIONS (Table)", "x": 14.5, "y": 19.5, "numRows": 5 },
+  "_voltageDropTableBlockNote": "E-03.x: where the VOLTAGE DROP table block is placed the first time a Voltage Drop row lands on a sheet.",
+  "titleBlockMinRowHeight": 0.25,
+  "_titleBlockMinRowHeightNote": "Right title block SYSTEM INFORMATION rows: every row is set to this minimum and grows to fit its own text (one line at 0.11in text fits in 0.25in).",
+  "e03Sld": { "enabled": true, "sheet": "E-03", "x": 0.625, "y": 20.6, "w": 31.0, "h": 10.0, "maxScale": 4.0, "pdfLineWidthPt": { "symbols": 0.6, "wires": 0.9 } },
+  "_e03SldNote": "SLD drawn directly on the E-03 sheet (paper space) inside this box: x/y = top-left corner, w/h in inches — the blank area between the NOTE text and the OCPD text, left border to the title block. The SLD tab's drawing (same blocks, sldSymbols.json) is scaled uniformly to fill the box (up to maxScale) and centered in it. enabled false = old model-space SLD + E-03 viewport instead. pdfLineWidthPt = stroke widths (points) for the PDF export's copy of the SLD.",
+  "sitePlanMap": { "x": 0.375, "y": 23.625, "w": 31.75, "h": 23.25 },
+  "_sitePlanMapNote": "A-01 site plan rectangle: x/y = top-left corner, w/h in inches — the whole sheet drawing area (sheet border to the right title block's left edge at 32.125). The Map View 'Site Plan' image fills it; the masked SITE PLAN: title sits on top.",
+  "sheetLines": {
+    "E-01": [
+      { "x1": 6.0, "y1": 23.625, "x2": 6.0, "y2": 0.375 }
+    ]
+  },
+  "notesBoxWidth": { "default": 9.5, "E-01": 5.0 },
+  "_notesBoxWidthNote": "Width (inches) of a sheet's NOTES (MText) block, so it wraps inside its column — E-01's notes sit left of the x=6 divider line.",
+  "_sheetLinesNote": "Plain lines drawn on a sheet every run (skipped if an identical line already exists), keyed by sheet name. Endpoints in inches. E-01's divider runs border to border (sheet border top 23.625, bottom 0.375).",
+  "sitePlanScaleLabel": { "x": 1.0, "y": 1.0, "boxWidth": 0, "bold": true, "backgroundMask": true },
+  "_sitePlanScaleLabelNote": "A-01 'SCALE: <scale>' MText (Site Plan tab's chosen scale): top-left corner at x/y (inches), Notes style + sheetTitle font/height, background mask. boxWidth 0 = box fits the text.",
+  "titleBlockNoteRowHeight": 0.7,
+  "_titleBlockNoteRowHeightNote": "Right title block bottom table, row 2 (property/disclosure note): fixed height sized to its ~4 lines of 0.075in text so there's no gap above/below. Grows only if the note wraps past that.",
+  "titleBlockProject": {
+    "_note": "Right title block project block: 3 columns (REV | DATE | DESCRIPTION, 3.5in total). rows grow to fit their text, so these are minimums. rowHeights = rows 0-5 (project line, project name, address, site coordinates, REVISION HISTORY title, column headers); every revision row uses revisionRowHeight; at least revisionMinRows revision rows are drawn.",
+    "colWidths": [0.5, 1.0, 2.0],
+    "rowHeights": [0.25, 0.25, 0.25, 0.25, 0.25, 0.25],
+    "revisionRowHeight": 0.25,
+    "revisionMinRows": 10,
+    "revisionRowsBold": false,
+    "textHeight": 0.11,
+    "nameTextHeight": 0.11
+  },
+  "g01TitleBanner": {
+    "_note": "G-01 top band table (left border to the title block line): ONE cell, one centered line per entry below (top to bottom, entries with no value skipped). field: projectName | projectSubtitle | addressLine (address, city, state zip).",
+    "x": 0.375,
+    "y": 23.625,
+    "width": 31.75,
+    "height": 2.5,
+    "rows": [
+      { "field": "projectName", "bold": true, "textHeight": 0.45 },
+      { "field": "projectSubtitle", "bold": true, "textHeight": 0.45 },
+      { "field": "addressLine", "bold": true, "textHeight": 0.45 }
+    ]
+  },
+  "g02TopY": 23.375,
+  "_g02TopYNote": "G-02: the first visible section of every notes column starts at this y (text top), so all columns line up.",
+  "g02TableStack": {
+    "_note": "G-02 tables drawn one below another in this order (section ids from generalNotes.json), each gap inches below the previous table's real bottom edge. The first starts on g02TopY; x comes from each table's own entry under sheets.G-02.",
+    "order": ["sec-abbrev", "sec-legends", "sec-conductor-table"],
+    "gap": 0.25
+  },
+  "clientLogo": {
+    "_note": "Client Logo box (right title block top, 3.5in square, every sheet): the logo is fitted inside it, centered, keeping its aspect, with this margin (inches) on every side.",
+    "margin": 0.15
+  },
+  "companyLogo": {
+    "_note": "Company Information cell (right title block, bottom table row 1, every sheet), inches. The row is sized to its content, no fixed height: margin + logo height (cell width minus 2x margin, divided by the logo aspect ratio, capped at maxHeight) + logoTextGap + one textLineHeight per company-info line + margin. The logo sits margin below the row top; the text is bottom-aligned under it.",
+    "margin": 0.08,
+    "maxHeight": 0.9,
+    "logoTextGap": 0.08,
+    "textLineHeight": 0.1833
+  },
+  "g01NotesBox": {
+    "_note": "G-01 GENERAL NOTES / ENGINEERING SCOPE OF WORK body layout, inches from the box's left edge. Number and note text are separate MTEXTs so wrapped lines stay aligned under the text (BricsCAD ignores MTEXT \\pxi indents). Sub-items (lines starting 'A.') use the sub* columns. textHeight also sizes every other sheet's Notes block (InsertNotes); line spacing comes from g02StackedColumn.",
+    "textHeight": 0.12,
+    "numberX": 0.3,
+    "textX": 0.7,
+    "subNumberX": 0.85,
+    "subTextX": 1.2,
+    "rightMargin": 0.4,
+    "topGap": 0.2
+  },
+  "g02StackedColumn": {
+    "_note": "G-02 notes column whose sections (in column order) are drawn one below another, each starting 'gap' inches under the previous one's text. columnIndex 0 = COLUMN 1 in the General Notes editor.",
+    "columnIndex": 0,
+    "x": 0.5,
+    "width": 10.0,
+    "textHeight": 0.11,
+    "lineSpacingFactor": 1.5,
+    "gap": 0.25,
+    "paragraph": { "numberIndent": 0.3, "justify": true, "subHeadingMaxLength": 60 }
+  },
+  "columnDividers": {
+    "G-02": [
+      { "x": 10.9583, "yTop": 23.625, "yBottom": 0.375 },
+      { "x": 21.5417, "yTop": 23.625, "yBottom": 0.375 }
     ]
   }
 }

@@ -421,7 +421,7 @@
   (vl-catch-all-apply
     '(lambda ()
        (cond
-         ((= kind "transformer")
+         ((or (= kind "transformer") (= kind "stepUpTransformer") (= kind "stepDownTransformer"))
           (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
           (vlax-safearray-fill pt (list (- x (* r 0.6)) y 0.0))
           (setq c1 (vla-addcircle space pt (* r 0.75)))
@@ -439,6 +439,39 @@
           (setq pt2 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
           (vlax-safearray-fill pt2 (list (- x (* r 0.55)) (- y (* r 0.3)) 0.0))
           (setq mtextObj (vla-addmtext space pt2 (* r 1.5) "EV"))
+          (vla-put-height mtextObj (* r 0.7))
+          (vla-put-layer mtextObj "E-SLD-SYMBOLS")
+         )
+         ((= kind "utilityMeter")
+          (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+          (vlax-safearray-fill pt (list x y 0.0))
+          (setq c1 (vla-addcircle space pt r))
+          (vla-put-layer c1 "E-SLD-SYMBOLS")
+          (setq pt2 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+          (vlax-safearray-fill pt2 (list (- x (* r 0.55)) (- y (* r 0.3)) 0.0))
+          (setq mtextObj (vla-addmtext space pt2 (* r 1.5) "M"))
+          (vla-put-height mtextObj (* r 0.7))
+          (vla-put-layer mtextObj "E-SLD-SYMBOLS")
+         )
+         ((= kind "ctCabinet")
+          (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+          (vlax-safearray-fill pt (list x y 0.0))
+          (setq c1 (vla-addcircle space pt r))
+          (vla-put-layer c1 "E-SLD-SYMBOLS")
+          (setq pt2 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+          (vlax-safearray-fill pt2 (list (- x (* r 0.7)) (- y (* r 0.3)) 0.0))
+          (setq mtextObj (vla-addmtext space pt2 (* r 1.5) "CT"))
+          (vla-put-height mtextObj (* r 0.55))
+          (vla-put-layer mtextObj "E-SLD-SYMBOLS")
+         )
+         ((= kind "acDisconnect")
+          (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+          (vlax-safearray-fill pt (list x y 0.0))
+          (setq c1 (vla-addcircle space pt r))
+          (vla-put-layer c1 "E-SLD-SYMBOLS")
+          (setq pt2 (vlax-make-safearray vlax-vbDouble '(0 . 2)))
+          (vlax-safearray-fill pt2 (list (- x (* r 0.55)) (- y (* r 0.3)) 0.0))
+          (setq mtextObj (vla-addmtext space pt2 (* r 1.5) "D"))
           (vla-put-height mtextObj (* r 0.7))
           (vla-put-layer mtextObj "E-SLD-SYMBOLS")
          )
@@ -776,23 +809,31 @@
       (setq pt (vlax-make-safearray vlax-vbDouble '(0 . 2)))
       (vlax-safearray-fill pt (list clampedX clampedY 0.0))
       
-      ;; Build structured text string with bold header in Verdana (matching drawing text style table) and newline separated points
-      (setq textStr (strcat "{\\fVerdana|b1|i0|c0|p34;" headerText "}"))
+      ;; Bold + underlined Verdana header, same convention InsertOcpdCalculation/
+      ;; InsertWireCalculation's own JS-built header line uses (\L starts underline, \l ends
+      ;; it), so Notes reads as the same family of calc text on the sheet instead of a visibly
+      ;; different font/size/style.
+      (setq textStr (strcat "{\\fVerdana|b1|i0|c0|p34;\\L" headerText "\\l}"))
       (setq lineIdx 1)
       (foreach noteItem notesList
         (setq textStr (strcat textStr "\\P" (itoa lineIdx) ". " noteItem))
         (setq lineIdx (1+ lineIdx))
       )
-      
+
       (if (and boxWidth (> boxWidth 0.0))
         (setq targetWidth boxWidth)
         (setq targetWidth 9.5)
       )
-      
+
       (vl-catch-all-apply
         '(lambda ()
+           ;; Same text style/height as InsertOcpdCalculation/InsertWireCalculation (Standard
+           ;; style, 0.125" height) — Notes previously used neither, so it stood out at a
+           ;; different size/font next to the OCPD/Wire Calc text on the same sheet.
+           (EnsureTextStyleNotes)
            (setq txt (vla-addmtext block pt targetWidth textStr))
-           (vla-put-height txt 0.1875)
+           (vla-put-stylename txt "Standard")
+           (vla-put-height txt 0.125)
            (vla-put-attachmentpoint txt 1) ; 1 = acAttachmentPointTopLeft
            (vla-put-insertionpoint txt pt)
          )
@@ -1212,7 +1253,7 @@
          ("E-01" "ENLARGED SITE PLAN")
          ("E-02" "MOUNTING DETAILS")
          ("E-03" "ELECTRICAL DIAGRAM AND CALCULATIONS")
-         ("E-03.1" "LOAD CALCULATIONS")
+         ("E-03.1" "ELECTRICAL DETAILS")
          ("E-03.2" "ELECTRICAL DETAILS")
          ("SS" "SPEC SHEETS")
           )
@@ -1333,17 +1374,26 @@ Inserting OCPD calculation notes on layout: " layoutName))
 
 ;; ==========================================================================
 ;; FUNCTION: DrawTrackedHorizontalLine
-;; Description: Draws exactly ONE horizontal divider line starting at x1, self-correcting when
-;;              its Y position moves (e.g. a table above it grows/shrinks row count) — any
-;;              existing horizontal line on this layout that starts at x1 (same left anchor) is
-;;              erased first, so a stale line from a previous height never lingers alongside the
-;;              new one. Use this instead of DrawLineOnLayoutIfMissing for dividers whose position
-;;              is computed off something that can change size; use DrawLineOnLayoutIfMissing for
-;;              genuinely fixed dividers.
-;; Arguments:   layoutName (STR), x1 (REAL) - left anchor, y (REAL) - height, x2 (REAL) - right end.
+;; Description: Draws one horizontal divider line starting at x1, self-correcting when ITS OWN Y
+;;              position drifts a little (e.g. a table above it grows/shrinks a row) — an existing
+;;              horizontal line on this layout that starts at x1 (same left anchor) AND sits within
+;;              2" of the new y is treated as the SAME divider (stale from the last height) and
+;;              erased before the new one is drawn. The 2" bound matters: every Load Schedule
+;;              table's own divider on a sheet shares this exact x1 (the common left margin), so
+;;              without it this would erase every OTHER table's divider too, not just this one's
+;;              stale copy — multiple tables cascaded on one sheet would only ever keep the last
+;;              divider drawn. Real height drift (a wrapped row, etc.) is at most ~1"; two
+;;              different tables' dividers are always ≥4" apart (cascade gap + a table's own
+;;              height), so 2" safely separates "this divider moved a bit" from "that's a
+;;              different table's divider entirely."
+;;              drawIt (T/nil) — when nil, any stale line found near y is still erased (so a table
+;;              that used to cascade something below it and no longer does doesn't leave an orphan
+;;              line behind), but no new line is drawn.
+;; Arguments:   layoutName (STR), x1 (REAL) - left anchor, y (REAL) - height, x2 (REAL) - right end,
+;;              drawIt (T/nil).
 ;; Returns:     None
 ;; ==========================================================================
-(defun DrawTrackedHorizontalLine (layoutName x1 y x2 / acadObj doc lay block sp ep toErase)
+(defun DrawTrackedHorizontalLine (layoutName x1 y x2 drawIt / acadObj doc lay block sp ep toErase)
   (setq acadObj (vlax-get-acad-object))
   (setq doc (vla-get-activedocument acadObj))
   (setq lay (GetLayout layoutName))
@@ -1355,14 +1405,17 @@ Inserting OCPD calculation notes on layout: " layoutName))
         (setq sp (vl-catch-all-apply '(lambda () (vlax-safearray->list (vlax-variant-value (vla-get-startpoint ent))))))
         (setq ep (vl-catch-all-apply '(lambda () (vlax-safearray->list (vlax-variant-value (vla-get-endpoint ent))))))
         (if (and (not (vl-catch-all-error-p sp)) (not (vl-catch-all-error-p ep))
-                 (equal (car sp) x1 0.01) (equal (cadr sp) (cadr ep) 0.01))
+                 (equal (car sp) x1 0.01) (equal (cadr sp) (cadr ep) 0.01)
+                 (<= (abs (- (cadr sp) y)) 2.0))
           (setq toErase (cons ent toErase))
         )
       )
     )
   )
   (foreach ent toErase (vl-catch-all-apply 'vla-delete (list ent)))
-  (vl-catch-all-apply '(lambda () (vla-addline block (Pt3 x1 y) (Pt3 x2 y))))
+  (if drawIt
+    (vl-catch-all-apply '(lambda () (vla-addline block (Pt3 x1 y) (Pt3 x2 y))))
+  )
   (princ)
 )
 
@@ -1725,7 +1778,7 @@ Inserting OCPD calculation notes on layout: " layoutName))
 ;;              mergeRanges (LIST of LIST of 4 INT) - cells to merge after population.
 ;; Returns:     None
 ;; ==========================================================================
-(defun InsertLoadScheduleTable (layoutName x y width height numRows numCols bannerText columnHeaders dataRows summaryRows mergeRanges / acadObj doc layouts lay block pt tableObj i r c rowData val allRows mr)
+(defun InsertLoadScheduleTable (layoutName x y width height numRows numCols bannerText columnHeaders dataRows summaryRows mergeRanges drawDivider / acadObj doc layouts lay block pt tableObj i r c rowData val allRows mr realHeight lineY)
   (EnsureTextStyleNotes)
   (setq acadObj (vlax-get-acad-object))
   (setq doc (vla-get-activedocument acadObj))
@@ -1785,7 +1838,76 @@ Inserting OCPD calculation notes on layout: " layoutName))
        (foreach mr mergeRanges
          (vl-catch-all-apply 'vla-MergeCells (list tableObj (nth 0 mr) (nth 1 mr) (nth 2 mr) (nth 3 mr)))
        )
+
+       ;; Re-apply row height to every merged row — vla-MergeCells silently grows a row (most
+       ;; visibly the full-width NOTE row, merged 0..numCols-1 in one shot) past whatever
+       ;; SetRowHeight assigned it above, seemingly to its own larger internal default. Redone
+       ;; here, after merging, so the merge can't have the last word on how tall these rows end
+       ;; up — same target height as every other row, no bigger.
+       (foreach mr mergeRanges
+         (vl-catch-all-apply 'vla-SetRowHeight (list tableObj (nth 0 mr) (/ (- height 0.4375) (float (1- numRows)))))
+       )
+
+       ;; Divider line 1" below this table's REAL bottom edge — measured off the table object
+       ;; itself (Table.Height) rather than trusting the same "numRows * row height" estimate
+       ;; that built it, so a row BricsCAD auto-grows taller than its SetRowHeight call (e.g. a
+       ;; long wrapped NOTE row) still leaves exactly a 1" gap instead of the line drifting off
+       ;; wherever the estimate assumed the table would end. Only actually DRAWN when drawDivider
+       ;; is T — the last Load Schedule table on a sheet, with nothing cascading below it, passes
+       ;; nil so no stray line is left sitting in the empty space above the sheet border.
+       (setq realHeight (vl-catch-all-apply 'vla-get-Height (list tableObj)))
+       (if (vl-catch-all-error-p realHeight) (setq realHeight height))
+       (setq lineY (- y realHeight 1.0))
+       (DrawTrackedHorizontalLine layoutName 0.3750 lineY 32.1250 drawDivider)
+       ;; *CascadeY* (global, deliberately not localized above) — "the Y ready for whatever
+       ;; cascades next", 1" below the line just drawn. Read by the Voltage Drop Title/Table
+       ;; placement further down this same generated script (see their own comments) so they
+       ;; chain off this table's REAL rendered position instead of a separate pre-computed
+       ;; estimate that could drift from it.
+       (setq *CascadeY* (- lineY 1.0))
      )
+  )
+  (princ)
+)
+
+;; ==========================================================================
+;; FUNCTION: DrawLoadScheduleDividerAt
+;; Description: (Re)draws the divider line 1" below an ALREADY-EXISTING Load Schedule table at
+;;              (x,y), and advances *CascadeY* the same way InsertLoadScheduleTable's own
+;;              trailing divider does. Needed because that divider is drawn INSIDE
+;;              InsertLoadScheduleTable, which a plain MAIN re-run skips entirely once
+;;              CustomTableAtCoordinateExists says the table is already there — without this,
+;;              a sheet whose tables were inserted before the divider-line feature existed would
+;;              never get the missing lines added on a later regen. drawDivider (T/nil) mirrors
+;;              InsertLoadScheduleTable's own flag — nil erases a stale line near this Y without
+;;              redrawing it, for the last table on a sheet with nothing cascading below it.
+;; Arguments:   layoutName (STR), x/y (REAL) - the table's own insertion point, drawDivider (T/nil).
+;; Returns:     None
+;; ==========================================================================
+(defun DrawLoadScheduleDividerAt (layoutName x y drawDivider / acadObj doc lay block tableObj ent insPt realHeight lineY)
+  (setq acadObj (vlax-get-acad-object))
+  (setq doc (vla-get-activedocument acadObj))
+  (setq lay (GetLayout layoutName))
+  (setq block (vla-get-block lay))
+  (setq tableObj nil)
+  (vlax-for ent block
+    (if (and (not tableObj) (= (vla-get-objectname ent) "AcDbTable"))
+      (progn
+        (setq insPt (vl-catch-all-apply '(lambda () (vlax-safearray->list (vlax-variant-value (vla-get-insertionpoint ent))))))
+        (if (and (not (vl-catch-all-error-p insPt)) (equal (car insPt) x 0.01) (equal (cadr insPt) y 0.01))
+          (setq tableObj ent)
+        )
+      )
+    )
+  )
+  (if tableObj
+    (progn
+      (setq realHeight (vl-catch-all-apply 'vla-get-Height (list tableObj)))
+      (if (vl-catch-all-error-p realHeight) (setq realHeight 0.0))
+      (setq lineY (- y realHeight 1.0))
+      (DrawTrackedHorizontalLine layoutName 0.3750 lineY 32.1250 drawDivider)
+      (setq *CascadeY* (- lineY 1.0))
+    )
   )
   (princ)
 )
@@ -2171,56 +2293,45 @@ block_props.txt successfully written using ActiveX!")
     )
     ((= name "E-03")
      (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: E-03 - ELECTRICAL DIAGRAM AND CALCULATIONS" "PROJECT: EVM-EVCS-2026-30" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "MAX. AMBIENT TEMP: 30.5%%dC" "-"))
-     (AddTextToLayout layoutName "{\\fVerdana|b1|i0|c0|p34;ELECTRICAL DIAGRAM AND CALCULATIONS}" 0.6250 23.1875 0.25 9.5)
-     (InsertNotesMTextAt layoutName "NOTE:" (list "NOTES") 0.6250 22.5000 9.5)
-     (InsertWireCalculation layoutName (list 0.6250 7.5000 0.0) (strcat "{\\fVerdana|b1|i0|c0|p34;\\LELECTRICAL CALCULATIONS:\\l}" "\n"
+     (AddTextToLayout layoutName "{\\fVerdana|b1|i0|c0|p34;\\LELECTRICAL DIAGRAM AND CALCULATIONS\\l}" 0.6250 23.1875 0.25 9.5)
+     (InsertNotesMTextAt layoutName "NOTES:" (list "SCOPE OF WORK SHALL COMPLY WITH THE 2023 NEC ART. 625 – ELECTRIC VEHICLE POWER TRANSFER SYSTEM." "ALL CONDUCTORS SHALL BE COPPER, THHN/THWN-2 INSULATION, UNLESS OTHERWISE NOTED." "ALL OVERCURRENT PROTECTIVE DEVICES SHALL BE SIZED PER 2023 NEC 240.6(A) UNLESS OTHERWISE NOTED." "CONTRACTOR SHALL VERIFY ALL FIELD CONDITIONS, DIMENSIONS, AND AVAILABLE UTILITY CAPACITY PRIOR TO ROUGH-IN." "ALL WIRE SIZING, OCPD, AND VOLTAGE DROP CALCULATIONS ON THIS SHEET ARE BASED ON THE CONNECTED LOADS SHOWN AND SHALL BE FIELD-VERIFIED PRIOR TO INSTALLATION.") 0.6250 22.5000 9.5)
+     (InsertWireCalculation layoutName (list 0.6250 7.5000 0.0) (strcat "ELECTRICAL CALCULATIONS:" "\n"
       "" "\n"
-      "{\\fVerdana|b1|i0|c0|p34;\\LWIRE SIZING (TAG 1) (Cu):\\l}" "\n"
-      "{\\fVerdana|b1|i0|c0|p34;\\LNO OF PARALLEL FEEDERS: 5\\l}" "\n"
-      "MAX AC OUTPUT CURRENT = MAX AC INPUT CURRENT/PARALLEL FEEDERS = 1600A/5 = 320A" "\n"
+      "WIRE SIZING (TAG 1) (Al):" "\n"
+      "NO OF PARALLEL FEEDER: 4" "\n"
+      "MAX AC OUTPUT CURRENT = MAX AC INPUT CURRENT/PARALLEL FEEDER = 1200A/4 = 300A" "\n"
       "ADJUSTED CONDUCTOR AMPACITY = (HIGH TEMP) [PER TABLE 310.15(B)(1)(1)] X (CONDUIT FILL)" "\n"
-      "[PER TABLE 310.15(C)(1)] X (CONDUCTOR AMPACITY) [PER TABLE 310.16] = 0.96 X 0.80 X 430A = 330.24A" "\n"
-      "TERMINAL RATING, [PER CEC 110.14(C)] - {\\fVerdana|b1|i0|c0|p34;500 KCMIL}, 75%%dC RATED = 380A" "\n"
-      "330.24A > 320A, SO THE ADJUSTED CONDUCTOR AMPACITY GOVERNS THE CONDUCTOR SIZING" "\n"
-      "ALSO, 380A > 320A, AND {\\fVerdana|b1|i0|c0|p34;500 KCMIL} IS SUFFICIENT" "\n"
+      "[PER TABLE 310.15(C)(1)] X (CONDUCTOR AMPACITY) [PER TABLE 310.16] = 0.91 X 1 X 350A = 318.5A" "\n"
+      "TERMINAL RATING, [PER CEC 110.14(C)] - 500 KCMIL, 75°C RATED = 310A" "\n"
+      "310A > 300A, SO THE TERMINAL RATING GOVERNS THE CONDUCTOR SIZING" "\n"
+      "ALSO, 318.5A > 300A, AND 500 KCMIL IS SUFFICIENT" "\n"
       "" "\n"
-      "{\\fVerdana|b1|i0|c0|p34;\\LWIRE SIZING (TAG 2) (Cu):\\l}" "\n"
-      "{\\fVerdana|b1|i0|c0|p34;\\LNO OF PARALLEL FEEDERS: 2\\l}" "\n"
-      "MAX AC OUTPUT CURRENT = MAX AC INPUT CURRENT/PARALLEL FEEDERS = 500A/2 = 250A" "\n"
+      "WIRE SIZING (TAG 2) (Cu):" "\n"
+      "NO OF PARALLEL FEEDERS: 2" "\n"
+      "MAX AC OUTPUT CURRENT = MAX AC INPUT CURRENT/PARALLEL FEEDERS = 599.92A/2 = 299.96A" "\n"
       "ADJUSTED CONDUCTOR AMPACITY = (HIGH TEMP) [PER TABLE 310.15(B)(1)(1)] X (CONDUIT FILL)" "\n"
-      "[PER TABLE 310.15(C)(1)] X (CONDUCTOR AMPACITY) [PER TABLE 310.16] = 0.96 X 0.80 X 350A = 268.8A" "\n"
-      "TERMINAL RATING, [PER CEC 110.14(C)] - {\\fVerdana|b1|i0|c0|p34;350 KCMIL}, 75%%dC RATED = 310A" "\n"
-      "268.8A > 250A, SO THE ADJUSTED CONDUCTOR AMPACITY GOVERNS THE CONDUCTOR SIZING" "\n"
-      "ALSO, 310A > 250A, AND {\\fVerdana|b1|i0|c0|p34;350 KCMIL} IS SUFFICIENT"))
+      "[PER TABLE 310.15(C)(1)] X (CONDUCTOR AMPACITY) [PER TABLE 310.16] = 0.91 X 1 X 350A = 318.5A" "\n"
+      "TERMINAL RATING, [PER CEC 110.14(C)] - 350 KCMIL, 75°C RATED = 310A" "\n"
+      "310A > 299.96A, SO THE TERMINAL RATING GOVERNS THE CONDUCTOR SIZING" "\n"
+      "ALSO, 318.5A > 299.96A, AND 350 KCMIL IS SUFFICIENT"))
      (if (not (CustomTableAtCoordinateExists layoutName 10.6250 7.0000))
-       (InsertCustomTableAt layoutName "{\\fArial|b0;CONDUIT SCHEDULE (TABLE)}" 10.6250 7.0000 16.5626 1.9000 4 6 (list 2.2183 2.6620 2.6620 3.2535 3.2535 2.5133) (list "TAG ID" "PARALLEL RUNS" "CONDUIT SIZE" "CONDUCTOR" "NEUTRAL" "GROUND") (list (list "1" "5" "3\" PVC" "(3) 500 KCMIL THHN/THWN-2 (Cu)" "(1) 500 KCMIL THHN/THWN-2 (Cu)" "NONE") (list "2" "2" "3\" PVC" "(3) 350 KCMIL THHN/THWN-2 (Cu)" "(1) 350 KCMIL THHN/THWN-2 (Cu)" "(1) 2 AWG THHN/THWN-2 (Cu)")) nil)
-     )
-     (InsertOcpdCalculation layoutName (list 0.6250 8.2500 0.0) (strcat "{\\fVerdana|b1|i0|c0|p34;\\LOCPD FOR EV CHARGER:\\l}" "\n"
-      "=(CHARGER RATED CURRENT (A)) X 1.25 [PER 625.41]" "\n"
-      "=(400) X 1.25 = 500.00A = 500A OCPD"))
-     (if (not (CustomTableAtCoordinateExists layoutName 14.5000 19.5000))
-       (InsertCustomTableAt layoutName "{\\fArial|b0;VOLTAGE DROP CALCULATIONS SCHEDULE (TABLE)}" 14.5000 19.5000 29.6875 1.9000 4 13 (list 3.7000 3.7000 1.3000 2.4000 1.6000 1.6000 1.9000 1.8000 2.5000 1.3000 2.6000 2.6000 2.6875) (list "SOURCE" "TERMINATION" "TAG" "CONDUIT TYPE" "CURRENT" "VOLTAGE" "LENGTH (FT)" "# SETS PARALLEL" "CONDUCTOR" "MATERIAL" "R @75°C (Ω/FT)" "R @2%DB (Ω/FT)" "%V.DROP") (list (list "TRANSFORMER" "EV DISTRIBUTION PANEL " "1" "PVC" "1203 A" "480V" "15 FT" "6" "300 KCMIL" "CU" "0.000049" "0.000043" "0.05%") (list "EV DISTRIBUTION PANEL " "EV CHARGER 01-04" "2" "PVC" "400 A" "480V" "-" "2" "350 KCMIL" "CU" "-" "-" "-")) nil)
+       (InsertCustomTableAt layoutName "{\\fArial|b0;CONDUIT SCHEDULE}" 10.6250 7.0000 19.0625 1.8375 5 6 (list 1.7000 2.5000 3.0638 3.7446 3.7446 4.3095) (list "TAG ID" "PARALLEL RUNS" "CONDUIT SIZE" "CONDUCTOR" "NEUTRAL" "GROUND") nil nil)
      )
      (DrawLineOnLayoutIfMissing layoutName 0.3750 7.9375 32.0625 7.9375)
      (DrawLineOnLayoutIfMissing layoutName 10.0000 7.9375 10.0000 0.3125)
     )
     ((= name "E-03.1")
-     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: E-03.1 - LOAD CALCULATIONS" "PROJECT: EVM-EVCS-2026-30" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "MAX. AMBIENT TEMP: 30.5%%dC" "-"))
-     (AddTextToLayout layoutName "{\\fVerdana|b1|i0|c0|p34;LOAD CALCULATIONS}" 1.3750 22.8750 0.25 9.5)
+     (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: E-03.1 - ELECTRICAL DETAILS" "PROJECT: EVM-EVCS-2026-30" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "MAX. AMBIENT TEMP: 30.5%%dC" "-"))
+     (AddTextToLayout layoutName "{\\fVerdana|b1|i0|c0|p34;\\LLOAD CALCULATIONS\\l}" 1.3750 22.8750 0.25 9.5)
      (if (not (CustomTableAtCoordinateExists layoutName 1.3750 21.5000))
-       (InsertLoadScheduleTable layoutName 1.3750 21.5000 29.6875 3.1375 10 13 "(N) 1600A EV DISTRIBUTION PANEL  - 480Y/277V - 3PH - 4W" (list "CIRCUIT" "NAME" "OCPD RATING" "POLES" "CONNECTED LOAD" "A" "B" "C" "CONNECTED LOAD" "POLES" "OCPD RATING" "NAME" "CIRCUIT") (list (list "1" "EV-CHARGER 01" "500A" "3" "110,848" "277,120" "" "" "166,272" "2" "500A" "EV-CHARGER 02" "2") (list "3" "EV-CHARGER 01" "500A" "3" "110,848" "" "277,120" "" "166,272" "2" "500A" "EV-CHARGER 02" "4") (list "5" "EV-CHARGER 01" "500A" "3" "110,848" "" "" "277,120" "166,272" "2" "500A" "EV-CHARGER 03" "6") (list "7" "EV-CHARGER 04" "500A" "2" "166,272" "332,544" "" "" "166,272" "2" "500A" "EV-CHARGER 03" "8") (list "9" "EV-CHARGER 04" "500A" "2" "166,272" "" "166,272" "" "-" "-" "-" "-" "-")) (list (list "CONNECTED LOAD (VA)" "" "" "" "" "609,664" "443,392" "277,120" "TOTAL DEMAND (VA): 1,662,720" "" "" "" "") (list "DEMAND LOAD (VA)" "" "" "" "" "762,080" "554,240" "346,400" "TOTAL DEMAND (A): 2000.00" "" "" "" "") (list "LINE CURRENT (A)" "" "" "" "" "2751.19" "2000.87" "1250.54" "MAX LINE CURRENT (A): 2751.19" "" "" "" "")) (list (list 2 4 1 1) (list 2 4 2 2) (list 2 4 3 3) (list 2 3 11 11) (list 2 3 10 10) (list 2 3 9 9) (list 4 5 11 11) (list 4 5 10 10) (list 4 5 9 9) (list 5 6 1 1) (list 5 6 2 2) (list 5 6 3 3) (list 7 7 0 4) (list 7 7 8 12) (list 8 8 0 4) (list 8 8 8 12) (list 9 9 0 4) (list 9 9 8 12)))
+       (InsertCustomTableAt layoutName "{\\fArial|b0;LOAD CALCULATIONS SCHEDULE}" 1.3750 21.5000 10.4000 1.8375 5 6 (list 1.8000 1.8000 1.6000 1.8000 1.8000 1.6000) (list "LOAD TAG / DESC" "CONNECTED (kVA)" "DEMAND FACTOR" "DEMAND LOAD (kVA)" "VOLTAGE / PHASE" "OCPD RATING") nil nil)
      )
-     (DrawTrackedHorizontalLine layoutName 0.3750 17.3625 32.1250)
     )
     ((= name "E-03.2")
      (InsertRightSideTitleBlockAt layoutName 32.1250 23.6250 (list "SHEET: E-03.2 - ELECTRICAL DETAILS" "PROJECT: EVM-EVCS-2026-30" "-, -, - -" "DESIGNED BY: -" "REVIEWED BY: -" "REV: -" "MAX. AMBIENT TEMP: 30.5%%dC" "-"))
-     (AddTextToLayout layoutName "{\\fVerdana|b1|i0|c0|p34;LOAD CALCULATIONS}" 1.3750 22.8750 0.25 9.5)
-     (AddTextToLayout layoutName "{\\fVerdana|b1|i0|c0|p34;VOLTAGE DROP CALCULATIONS}" 1.3750 13.0625 0.25 9.5)
-     (if (not (CustomTableAtCoordinateExists layoutName 0.6250 19.5000))
-       (InsertCustomTableAt layoutName "{\\fArial|b0;LOAD CALCULATIONS SCHEDULE (TABLE)}" 0.6250 19.5000 10.4000 2.2500 5 6 (list 1.8000 1.8000 1.6000 1.8000 1.8000 1.6000) (list "LOAD TAG / DESC" "CONNECTED (kVA)" "DEMAND FACTOR" "DEMAND LOAD (kVA)" "VOLTAGE / PHASE" "OCPD RATING") nil nil)
-     )
-     (if (not (CustomTableAtCoordinateExists layoutName 14.5000 19.5000))
-       (InsertCustomTableAt layoutName "{\\fArial|b0;VOLTAGE DROP CALCULATIONS SCHEDULE (TABLE)}" 14.5000 19.5000 29.6875 2.2500 5 13 (list 3.7000 3.7000 1.3000 2.4000 1.6000 1.6000 1.9000 1.8000 2.5000 1.3000 2.6000 2.6000 2.6875) (list "SOURCE" "TERMINATION" "TAG" "CONDUIT TYPE" "CURRENT" "VOLTAGE" "LENGTH (FT)" "# SETS PARALLEL" "CONDUCTOR" "MATERIAL" "R @75°C (Ω/FT)" "R @2%DB (Ω/FT)" "%V.DROP") nil nil)
+     (AddTextToLayout layoutName "{\\fVerdana|b1|i0|c0|p34;\\LLOAD CALCULATIONS\\l}" 1.3750 22.8750 0.25 9.5)
+     (if (not (CustomTableAtCoordinateExists layoutName 1.3750 19.5000))
+       (InsertCustomTableAt layoutName "{\\fArial|b0;LOAD CALCULATIONS SCHEDULE}" 1.3750 19.5000 10.4000 1.8375 5 6 (list 1.8000 1.8000 1.6000 1.8000 1.8000 1.6000) (list "LOAD TAG / DESC" "CONNECTED (kVA)" "DEMAND FACTOR" "DEMAND LOAD (kVA)" "VOLTAGE / PHASE" "OCPD RATING") nil nil)
      )
     )
     ((or (= name "SS") (= name "SS-01") (= name "SS"))
@@ -2230,25 +2341,9 @@ block_props.txt successfully written using ActiveX!")
   (princ)
 )
 
-;; ==========================================================================
-;; FUNCTION: InsertEquipmentSldDiagram
-;; Description: Draws the manual Equipment Details graph (E-03's sldEquipment) once into
-;;              ModelSpace, then frames it with a paper-space viewport on E-03.
-;; ==========================================================================
+;; No equipment tagged in Equipment Details (E-03) yet — nothing to draw.
 (defun InsertEquipmentSldDiagram ()
-  (setq *SldNodeBBox* '())
-  (EnsureLayerExists "E-SLD-SYMBOLS" 5)
-  (EnsureLayerExists "E-SLD-WIRES" 4)
-  (PurgeLayerEntities "E-SLD-SYMBOLS")
-  (PurgeLayerEntities "E-SLD-WIRES")
-  (LogMsg "\n[SLD-EQ] Placing 6 equipment node(s), touching directly — no wires...")
-  (InsertEquipmentSldNode "sld-1786383906223" "transformer" "TRANSFORMERS" "" "C:\\Users\\IL010599\\OneDrive - Illumine Industries Private Limited\\00\\PROJECTS\\BLOCKS\\BLOCKS.dwg" 32.0000 "" 0 1 "3Ø 480Y/277V SECONDARY" "TRANSFORMER" nil 0.0000 0.0000 T -105.8125 -188.7970 nil)
-  (InsertEquipmentSldNode "sld-1786383908464" "panel" "EVCS_PANEL" "" "C:\\Users\\IL010599\\OneDrive - Illumine Industries Private Limited\\00\\PROJECTS\\BLOCKS\\BLOCKS.dwg" 0.0000 "sld-1786383906223" 0 1 "EVCS 3Ø 480Y/277V PANEL" "EV DISTRIBUTION PANEL " nil 0.0000 0.0000 nil 0.0000 0.0000 nil)
-  (InsertEquipmentSldNode "sld-1786383911705" "evCharger" "" "" "C:\\Users\\IL010599\\OneDrive - Illumine Industries Private Limited\\00\\PROJECTS\\BLOCKS\\BLOCKS.dwg" -24.0000 "sld-1786383908464" 0 1 "" "EV Charger 01" nil 0.0000 0.0000 nil 0.0000 0.0000 nil)
-  (InsertEquipmentSldNode "sld-1786384394441" "evCharger" "" "" "C:\\Users\\IL010599\\OneDrive - Illumine Industries Private Limited\\00\\PROJECTS\\BLOCKS\\BLOCKS.dwg" -8.0000 "sld-1786383908464" 0 1 "" "EV Charger 02" nil 0.0000 0.0000 nil 0.0000 0.0000 nil)
-  (InsertEquipmentSldNode "sld-1786384394961" "evCharger" "" "" "C:\\Users\\IL010599\\OneDrive - Illumine Industries Private Limited\\00\\PROJECTS\\BLOCKS\\BLOCKS.dwg" 8.0000 "sld-1786383908464" 0 1 "" "EV Charger 03" nil 0.0000 0.0000 nil 0.0000 0.0000 nil)
-  (InsertEquipmentSldNode "sld-1786384395643" "evCharger" "" "" "C:\\Users\\IL010599\\OneDrive - Illumine Industries Private Limited\\00\\PROJECTS\\BLOCKS\\BLOCKS.dwg" 24.0000 "sld-1786383908464" 0 1 "" "EV Charger 04" nil 0.0000 0.0000 nil 0.0000 0.0000 nil)
-  (CreateEquipmentSldViewport "E-03" 32.0000 -20.0000 60.0000 0.6250 9.0000 31.0000 11.5000)
+  (princ "\nSLD-EQ: No equipment on E-03 yet — nothing to draw.")
   (princ)
 )
 
@@ -2409,7 +2504,14 @@ block_props.txt successfully written using ActiveX!")
   (vl-catch-all-apply 'setvar (list "LUPREC" 4))       ; 1/16" precision
   (vl-catch-all-apply 'setvar (list "AUNITS" 0))       ; Decimal Degrees
   (vl-catch-all-apply 'setvar (list "AUPREC" 2))       ; 2 decimal places
-  (vl-catch-all-apply 'setvar (list "LAYOUTCREATEVIEWPORT" 0)) ; Prevent BricsCAD from auto-creating viewports in layouts
+  ;; CREATEVIEWPORTS (not LAYOUTCREATEVIEWPORT, which isn't a real BricsCAD sysvar and silently
+  ;; no-ops behind vl-catch-all-apply) is the actual switch for "auto-add a viewport to every new
+  ;; layout" — an app-level REGISTRY setting (On by default), not saved per-drawing, so this fix
+  ;; sticks for the whole BricsCAD install going forward, not just this run. This is what was
+  ;; letting BricsCAD keep re-adding a floating viewport to empty title-block sheets (SetupLayoutViewport
+  ;; below only ever deletes it after the fact, one run at a time — it never stopped BricsCAD from
+  ;; re-creating one the next time a user clicks that layout's tab).
+  (vl-catch-all-apply 'setvar (list "CREATEVIEWPORTS" 0))
   (princ "\nDrawing units configured: Inches (Architectural, 1/16\" precision).")
 )
 
@@ -2564,7 +2666,7 @@ block_props.txt successfully written using ActiveX!")
 
   ;; (if (LayoutExists "E-03.1")
   ;;   (progn
-  ;;     (AddTextToLayout "E-03.1" "LOAD CALCULATIONS" 18.0 12.0 1.5)
+  ;;     (AddTextToLayout "E-03.1" "ELECTRICAL DETAILS" 18.0 12.0 1.5)
   ;;     (AddTextToLayout "E-03.1" "Scale: N.T.S." 18.0 10.0 0.8)
   ;;   )
   ;; )
@@ -2585,7 +2687,7 @@ block_props.txt successfully written using ActiveX!")
 
   ;; 4a. Title Block project information (G-01)
   (if (LayoutExists "G-01")
-  (AddTextToLayout "G-01" "EVM-EVCS-2026-30 ELECTRIC VEHICLE CHARGING STATION , , , " 0.0 0.0 0.9)
+  (AddTextToLayout "G-01" "EVM-EVCS-2026-30 ELECTRIC VEHICLE CHARGING STATION , , , " 0.0 0.0 0.9 nil)
 )
 
   ;; 3b. Insert the Equipment Details SLD (manual graph, E-03) once into model space + viewport
@@ -2594,17 +2696,33 @@ block_props.txt successfully written using ActiveX!")
   ;; 4. Zoom to fit sheets to screen (Zoom Extents)
   (ZoomExtentsAllLayouts targetLayouts)
   
-  ;; 5. Clean up temporary layout
+  ;; 5. Clean up temporary layout — vla-delete on a Layout object has been flaky before in this
+  ;; codebase (see the same caveat in DeleteExistingLayouts), so this verifies the delete actually
+  ;; took instead of trusting a silently-swallowed vl-catch-all-apply, retries once (CTAB forced
+  ;; back to G-01 first in case it drifted), and logs a WARNING to the verification report if it's
+  ;; still there — so a leftover "CAD_Automation_Temp" tab shows up as a visible, diagnosable line
+  ;; instead of a silent recurring mystery.
   (if (setq tempLay (GetLayout "CAD_Automation_Temp"))
-    (vl-catch-all-apply 'vla-delete (list tempLay))
+    (progn
+      (vl-catch-all-apply 'vla-delete (list tempLay))
+      (if (setq tempLay (GetLayout "CAD_Automation_Temp"))
+        (progn
+          (vl-catch-all-apply '(lambda () (setvar "CTAB" "G-01")))
+          (vl-catch-all-apply 'vla-delete (list tempLay))
+          (if (GetLayout "CAD_Automation_Temp")
+            (LogMsg "\n[LAYOUT] WARNING: Could not delete temporary layout 'CAD_Automation_Temp' after 2 attempts — it will show as an extra sheet tab. Close any floating viewport on it and delete it manually (right-click the tab > Delete), then re-run MAIN.")
+          )
+        )
+      )
+    )
   )
-  
+
   ;; 6. Write the verification report (block imports, warnings from this run)
   (WriteVerificationReport)
 
   (princ "\n==================================================")
   (princ "\nAutomation complete.")
-  (princ "\nType 'EVM_EVCS_2026_30_SETUP' or 'EVM_EVCS_2026_30_MAIN' at any time to rerun.")
+  (princ "\nType 'SETUP' or 'MAIN' at any time to rerun.")
   (princ "\n==================================================")
 
   ;; Restore standard error handler
@@ -2613,28 +2731,28 @@ block_props.txt successfully written using ActiveX!")
 )
 
 ;; ==========================================================================
-;; COMMAND REGISTER: C:EVM_EVCS_2026_30_SETUP & C:EVM_EVCS_2026_30_MAIN
+;; COMMAND REGISTER: C:SETUP & C:MAIN
 ;; Description: Registers this project's own command keywords within the BricsCAD session — named
 ;; from the project name (see projectCommandSlug in lispGenerator.ts) so this file's commands never
 ;; collide with another project's .lsp loaded into the same session.
 ;; ==========================================================================
-(defun c:EVM_EVCS_2026_30_SETUP ()
+(defun c:SETUP ()
   (Main)
   (princ)
 )
 
-(defun c:EVM_EVCS_2026_30_MAIN ()
+(defun c:MAIN ()
   (Main)
   (princ)
 )
 
-(defun c:EVM_EVCS_2026_30_RL ()
-  (load "C:/Users/janan/OneDrive/Desktop/00/08-08-2026/bricscad-autolisp-workspace-main 8/bricscad-autolisp-workspace-main/generate_sheets.lsp")
+(defun c:RL ()
+  (load "C:/Users/janan/OneDrive/Desktop/00/15-08-2026/bricscad-autolisp-workspace-main 10/bricscad-autolisp-workspace-main/generate_sheets.lsp")
   (princ "\n[SUCCESS] LISP code reloaded from disk.")
   (princ)
 )
 
 ;; Print load confirmation to command line
 (princ "\n[SUCCESS] EVM_EVCS_2026_30 project LISP loaded successfully.")
-(princ "\nType 'EVM_EVCS_2026_30_SETUP' or 'EVM_EVCS_2026_30_MAIN' to execute drawing automation.")
+(princ "\nType 'SETUP' or 'MAIN' to execute drawing automation.")
 (princ)

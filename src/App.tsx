@@ -1,7 +1,8 @@
-import React, { useState, useRef, useEffect } from "react";
+﻿import React, { useState, useRef, useEffect } from "react";
 import {
   DEFAULT_LAYOUTS_CONFIG,
   LayoutConfig,
+  BlockConfig,
   ProjectInfo,
   BLOCK_COORDINATE_MAPS,
   generateAutoLispCode,
@@ -20,23 +21,42 @@ import {
   loadScheduleBlockName,
   applyAutoSheetTitles,
   projectCommandSlug,
-  generatePythonController
+  projectMainCommand,
+  projectReloadCommand,
+  generatePythonController,
+  TabFeedback,
+  EntityFeedback,
+  VOLTAGE_DROP_TABLE_HEADERS,
+  VOLTAGE_DROP_TABLE_COL_WIDTHS,
+  LogoLibraryEntry,
+  formatSiteCoordinates,
 } from "./utils/lispGenerator";
+import { parseLispProject, ParsedLispImport } from "./utils/lispParser";
 import { PanelHeaderInfo, PanelPhaseConfig, SavedPanel } from "./types/nec";
 import { SldEquipmentKind } from "./types/sld";
+import { equipmentDetailsIncomplete } from "./utils/sldTopology";
 import { syncLoadSchedulePanels } from "./utils/necCalculator";
+import { syncCalcsFromEquipment } from "./utils/calcSync";
+import { parseUsAddress } from "./utils/addressParse";
+import { geocodeAddress as geocodeLatLng } from "./utils/geocode";
 import { generateMultiSheetPdf, downloadPdf } from "./utils/pdfGenerator";
 import WireSizer from "./components/WireSizer";
+import { mascotSrc } from "./components/Mascot";
+
+const headerMascotSrc = mascotSrc("header");
 import OcpdSizer from "./components/OcpdSizer";
 import EquipmentTagList from "./components/EquipmentTagList";
 import ConduitSchedule from "./components/ConduitSchedule";
 import VoltageDropSchedule from "./components/VoltageDropSchedule";
 import PanelLoadSchedule from "./components/PanelLoadSchedule";
 import LookupTables from "./components/LookupTables";
-import SpecSheetsManager from "./components/SpecSheetsManager";
-import TemplateBlockPreview from "./components/TemplateBlockPreview";
 import SheetPdfPreview from "./components/SheetPdfPreview";
+import SheetNotesTab from "./components/SheetNotesTab";
+import SldGeneratorTab from "./components/SldGeneratorTab";
+import retiredNotesConfig from "./config/retiredNotes.json";
 import NotesEditor, { parseNotesItems, formatNotesContent } from "./components/NotesEditor";
+import G02NotesEditor from "./components/G02NotesEditor";
+import NecCecTags from "./components/NecCecTags";
 import Card from "./components/ui/Card";
 import SectionTitle from "./components/ui/SectionTitle";
 import Badge from "./components/ui/Badge";
@@ -44,10 +64,14 @@ import Button from "./components/ui/Button";
 import { clampPopupX, clampPopupY } from "./utils/popupPosition";
 import revisionReasonsConfig from "./config/revisionReasons.json";
 import labelsConfig from "./config/labels.json";
+import projectScopeConfig from "./config/projectScope.json";
 import defaultsLibraryCategoriesConfig from "./config/defaultsLibraryCategories.json";
 import workspaceTabsConfig from "./config/workspaceTabs.json";
+import workspaceTabGroupsConfig from "./config/workspaceTabGroups.json";
 import sampleDefaultsConfig from "./config/sampleDefaults.json";
-import FeedbackTab from "./components/FeedbackTab";
+import aerialViewConfig from "./config/aerialView.json";
+import editPermissionsConfig from "./config/editPermissions.json";
+import AerialViewTab from "./components/AerialViewTab";
 import { 
   Copy,
   Check,
@@ -89,7 +113,17 @@ import {
   FilePlus,
   FolderOpen,
   MessageSquare,
-  Filter
+  Filter,
+  Upload,
+  AlertTriangle,
+  Rocket,
+  Archive,
+  ArchiveRestore,
+  ChevronDown,
+  ChevronRight,
+  Shield,
+  Link as LinkIcon,
+  MapPin,
 } from "lucide-react";
 
 export interface ThemeVariant {
@@ -116,7 +150,13 @@ export const THEME_VARIANTS: ThemeVariant[] = [
 
 // Default MLeader + MText label for G-01's Location Map / Vicinity Map blocks — applies until
 // the user right-clicks and overrides it, so the common case needs no manual entry.
-const DEFAULT_LEADER_TEXT = "PROPOSED EVCS LOCATION";
+const DEFAULT_LEADER_TEXT = labelsConfig.mapLeaderDefaultText;
+
+// Defaults Library categories offered as type-or-pick dropdowns (<datalist id="lib-<key>">).
+const LIBRARY_DATALIST_KEYS = ["evChargerName", "county", "permittingAuthority", "utility"] as const;
+
+// Top-level tabs that hold other workspace tabs as sub-tabs (see workspaceTabGroups.json).
+const WORKSPACE_TAB_GROUPS: { id: string; label: string; tabs: string[] }[] = workspaceTabGroupsConfig;
 
 // Wrapping next/previous lookup for the arrow-key tab navigation (Up/Down/Left/Right,
 // Ctrl+Left/Right) — shared by every tab row it cycles through.
@@ -160,6 +200,13 @@ function gridCellHasSelection(el: HTMLInputElement | HTMLTextAreaElement): boole
   }
 }
 
+// Notes Library starter point #1 — kept in sync with src/config/notes.json's own seed entry (that
+// file is read/written live through /api/read-notes and /api/save-notes, never statically
+// imported, so this is duplicated rather than shared — see the projectInfo useState migration
+// below and resolveNotesLibrary). {CODE_YEAR} is resolved per-project (e.g. "2023 NEC"/"2025 CEC")
+// rather than baked in, so it can't go stale the moment a project switches code editions.
+const MANDATORY_FIRST_LIBRARY_NOTE = "SCOPE OF WORK SHALL COMPLY WITH THE {CODE_YEAR} ART. 625 – ELECTRIC VEHICLE POWER TRANSFER SYSTEM.";
+
 // A brand-new project's blank ProjectInfo — shared between the initial useState fallback and the
 // "Reset Inputs" button so both produce the exact same blank slate.
 const BLANK_PROJECT_INFO: ProjectInfo = {
@@ -185,23 +232,14 @@ interface SavedProject {
   projectInfo: ProjectInfo;
   layouts: LayoutConfig[];
   updatedAt: string;
+  archived?: boolean; // hidden from the quick-switch dropdown/list until unarchived; cleared
+  // automatically the next time this project becomes active again (snapshotActiveProject's own
+  // literal never carries it forward — see there)
 }
 
 // Strips the "(Table)"/"(MText)" suffix for display — the block name itself ("TEMPLATE BLOCK")
 // already matches the real dynamic block name inside the .dwg, so no aliasing is needed.
 const displayBlockName = (name: string) => name.replace(/\s*\((Table|MText)\)/i, "");
-
-// Template Manager > Template Block sub-nav categories. Display order and sheet coordinates are
-// per-project (projectInfo.templateBlockOrder / templateBlockCoords), set via right-click on a
-// category — this array is just the fixed catalog (key, label, icon).
-const TEMPLATE_BLOCK_CATEGORIES: [string, string, typeof Table][] = [
-  ["logo", "Client Logo", ImagePlus],
-  ["system", "System Information", Cpu],
-  ["projectinfo", "Project Info", ClipboardList],
-  ["revhistory", "Revision History", Table],
-  ["companyinfo", "Company Information", ClipboardList],
-  ["sheetinfo", "Sheet Information", BookOpen],
-];
 
 // G-01 block text composers — pure functions of ProjectInfo, shared between the Input Tab's
 // General Inputs fields and the G-01 sheet's own right-click popups so both stay in sync no
@@ -230,9 +268,28 @@ function composeApplicableCodesText(info: ProjectInfo): string {
   return [...codeNotesBefore, ...codeLines, ...codeNotesAfter].join("\n");
 }
 
+// "2023 NEC" / "2025 CEC" — same electrical-code year + standard abbreviation pairing
+// composeApplicableCodesText uses for G-01's own codeLines[0], factored out here so a Notes
+// Library entry can reference the project's actual selected code edition instead of a literal
+// year that goes stale the moment the project switches editions.
+function resolveCodeYearLabel(info: ProjectInfo): string {
+  return info.codeStandard === "CEC" ? `${info.cecYear || 2025} CEC` : `${info.necYear || 2023} NEC`;
+}
+
+// Notes Library entries can carry a {CODE_YEAR} placeholder (see MANDATORY_FIRST_LIBRARY_NOTE)
+// that's resolved here — every "+ Add Predefined" quick-pick (NotesEditor) should be fed this
+// resolved list, not projectInfo.notesLibrary directly, so what actually gets inserted onto a
+// sheet reads the real code year, not the literal placeholder text. The Library management UI
+// itself (Template Manager) is the one place that should keep showing the RAW unresolved entries,
+// so the user is still editing the real template.
+function resolveNotesLibrary(library: string[] | undefined, info: ProjectInfo): string[] {
+  const codeYearLabel = resolveCodeYearLabel(info);
+  return (library || []).map(note => note.replace(/\{CODE_YEAR\}/g, codeYearLabel));
+}
+
 function composeLocationInfoText(info: ProjectInfo): string {
   const rows: [string, string][] = [
-    ["SITE COORDINATES", info.siteCoordinates || ""],
+    ["SITE COORDINATES", formatSiteCoordinates(info.siteCoordinates)],
     ["ADDRESS", info.address || ""],
     ["CITY", info.city || ""],
     ["STATE", info.state || ""],
@@ -253,28 +310,44 @@ function deriveAsceFromBuildingCode(info: ProjectInfo): string {
   return match?.value || "";
 }
 
-type ProjectScopeFieldKey = "numEvcs" | "evcsMfgModel" | "evcsMounting" | "pedestalQty" | "bollardQty" | "signageQty" | "numAccessibleEvcs" | "asce" | "windSpeed" | "snowLoad" | "windExposureCat" | "riskCategory";
-const PROJECT_SCOPE_FIELDS: [string, ProjectScopeFieldKey][] = [
-  ["NO OF EVCS", "numEvcs"],
-  ["EVCS MFG. & MODEL", "evcsMfgModel"],
-  ["EVCS MOUNTING", "evcsMounting"],
-  ["PEDESTAL QTY.", "pedestalQty"],
-  ["BOLLARD QTY", "bollardQty"],
-  ["SIGNAGE QTY", "signageQty"],
-  ["NO OF ACCESSIBLE EVCS", "numAccessibleEvcs"],
-  ["ASCE", "asce"],
-  ["WIND SPEED", "windSpeed"],
-  ["SNOW LOAD", "snowLoad"],
-  ["WIND EXPOSURE CAT.", "windExposureCat"],
-  ["RISK CATEGORY", "riskCategory"],
-];
+type ProjectScopeFieldKey = "numEvcs" | "evcsMfgModel" | "evcsMounting" | "electricalService" | "pedestalQty" | "bollardQty" | "wheelstopQty" | "signageQty" | "numAccessibleEvcs" | "asce" | "windSpeed" | "snowLoad" | "windExposureCat" | "riskCategory";
+// Same list/order the LISP generator prints (src/config/projectScope.json).
+const PROJECT_SCOPE_FIELDS: [string, ProjectScopeFieldKey][] = projectScopeConfig.fields.map(f => [f.label, f.field as ProjectScopeFieldKey]);
+// Fields whose row is left out of the G-01 scope table when blank (projectScope.json omitWhenBlank).
+const PROJECT_SCOPE_OMIT_WHEN_BLANK = new Set(projectScopeConfig.fields.filter(f => "omitWhenBlank" in f && f.omitWhenBlank).map(f => f.field));
 
 function composeProjectScopeText(info: ProjectInfo): string {
   const hidden = info.projectScopeHidden || [];
   return PROJECT_SCOPE_FIELDS
     .filter(([, field]) => !hidden.includes(field))
+    .filter(([, field]) => !PROJECT_SCOPE_OMIT_WHEN_BLANK.has(field) || String(info[field] ?? "").trim() !== "")
     .map(([label, field]) => `${label} : ${info[field] || ""}`.toUpperCase())
     .join("\n");
+}
+
+// Groups every E-03(.x) sheet contiguously, in numeric order (E-03, E-03.1, E-03.2, ...), at
+// wherever the first one currently sits — the sheet ORDER here is what actually drives the DWG's
+// layout tab order (see generateAutoLispCode's targetLayouts/CreateLayouts, built straight off
+// this array's order), so a project where something else ended up wedged between E-03.1 and
+// E-03.2 (e.g. SS, added afterward) would print/tab in that same split order. Every non-E-03 sheet
+// keeps its own relative position; returns the same array reference when nothing needs to move.
+function reorderE03FamilyAdjacent(list: LayoutConfig[]): LayoutConfig[] {
+  const isE03 = (n: string) => /^E-03(\.\d+)?$/.test(n);
+  const e03Sheets = list.filter(l => isE03(l.name));
+  if (e03Sheets.length <= 1) return list;
+  const suffixOf = (n: string) => { const m = n.match(/^E-03\.(\d+)$/); return m ? parseInt(m[1], 10) : 0; };
+  const sortedE03 = [...e03Sheets].sort((a, b) => suffixOf(a.name) - suffixOf(b.name));
+  const result: LayoutConfig[] = [];
+  let inserted = false;
+  list.forEach(l => {
+    if (isE03(l.name)) {
+      if (!inserted) { result.push(...sortedE03); inserted = true; }
+    } else {
+      result.push(l);
+    }
+  });
+  const unchanged = result.length === list.length && result.every((l, i) => l === list[i]);
+  return unchanged ? list : result;
 }
 
 export default function App() {
@@ -289,17 +362,130 @@ export default function App() {
     return m ? m[1] : null;
   })();
 
+  // An Admin Account's own link — yoursite.com/a/<slug>, the ONLY way into Admin Mode (see the
+  // Mode toggle below, which no longer switches into "admin" itself). Same parse-once convention
+  // as testerSlug above.
+  const adminSlug = (() => {
+    const m = window.location.pathname.match(/^\/a\/([\w-]+)/);
+    return m ? m[1] : null;
+  })();
+
+  // Admin Accounts (server.ts /api/admins) — named, password-protected accounts, each with its
+  // own shareable link (adminSlug above), that gate access to Admin Mode. Only Developer Mode
+  // (the bare "/" instance) can create/edit/delete them, via the Manage Admins modal below.
+  // loggedInAdmin persists across reloads (so returning to an already-logged-into link doesn't
+  // re-ask for the password every time) but is keyed to a SPECIFIC slug — see isAdminLinkAuthed
+  // below, which only trusts it when it matches THIS link's own adminSlug.
+  interface AdminAccount { id: string; slug: string; name: string; moduleId?: string; createdAt: string; updatedAt: string; }
+  const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>([]);
+  const [loggedInAdmin, setLoggedInAdmin] = useState<{ id: string; slug: string; name: string; moduleId?: string } | null>(() => {
+    try {
+      const saved = localStorage.getItem("bricscad_logged_in_admin");
+      return saved ? JSON.parse(saved) : null;
+    } catch { return null; }
+  });
+  const setLoggedInAdminPersisted = (admin: { id: string; slug: string; name: string; moduleId?: string } | null) => {
+    setLoggedInAdmin(admin);
+    try {
+      if (admin) localStorage.setItem("bricscad_logged_in_admin", JSON.stringify(admin));
+      else localStorage.removeItem("bricscad_logged_in_admin");
+    } catch {}
+  };
+  // True once this exact link's login has succeeded (this session or a prior one, same browser).
+  // adminSlug === null (root "/" or a tester link) is trivially "authenticated" — this only gates
+  // an actual /a/<slug> visit.
+  const isAdminLinkAuthed = !adminSlug || loggedInAdmin?.slug === adminSlug;
+
   // Developer Mode vs Admin Mode — only meaningful for this non-tester ("/") app instance, a
-  // separate axis from testerSlug above. Developer Mode sandboxes work to the single project
-  // named "TEST" (New Project/Projects switching hidden, Project Name locked) so day-to-day
-  // development/testing never touches real project data; Admin Mode is the existing full app,
-  // and additionally auto-saves the active project to the server under a fixed "admin" slug (see
-  // the debounced effect near the tester auto-save one) so it shows up in Settings > UAT Report
-  // alongside real testers instead of staying local-only. A free toggle, not gated by
-  // ADMIN_ACCESS_CODE. Defaults to "admin" so existing sessions/data aren't suddenly locked down.
+  // separate axis from testerSlug above. Developer Mode is just a sandboxed dev/testing
+  // interface — no dedicated "TEST" project required, whichever project happens to be active
+  // stays active and its generated commands are still named after it (see cmdPrefix in
+  // generateAutoLispCode); New Project/Projects switching stays hidden while in this mode.
+  // Admin Mode is the existing full app, and additionally auto-saves the active project to the
+  // server under a fixed "admin" slug (see the debounced effect near the tester auto-save one) so
+  // it shows up in Settings > UAT Report alongside real testers instead of staying local-only.
+  // Reachable ONLY via an Admin Account's own link (adminSlug, after isAdminLinkAuthed) — the
+  // root "/" instance has no same-page way to become "admin" anymore, only to manage/create those
+  // links (Manage Admins). An /a/<slug> visit starts as "developer" (i.e. locked out) until that
+  // link's own login succeeds, even if this browser's last-used mode elsewhere was "admin" — a
+  // stray localStorage default must never grant Admin Mode to an unauthenticated link visit.
   const [appMode, setAppModeState] = useState<"developer" | "admin">(() => {
+    if (adminSlug) return isAdminLinkAuthed ? "admin" : "developer";
     try { return (localStorage.getItem("bricscad_app_mode") as "developer" | "admin") || "admin"; } catch { return "admin"; }
   });
+  // Notes text is editable while it's being developed (editPermissions.json notesEditable); once
+  // that's switched off, only Developer mode can still edit it.
+  const notesEditable = editPermissionsConfig.notesEditable || appMode === "developer";
+
+  const loadAdminAccounts = () => {
+    return fetch("/api/admins")
+      .then(r => (r.ok ? r.json() : { admins: [] }))
+      .then(data => setAdminAccounts(data.admins || []))
+      .catch(err => console.error("Failed to load admin accounts:", err));
+  };
+
+  // /a/<slug> login screen state — resolves just this one account's name (never the full
+  // roster — see GET /api/admins/by-slug/:slug) and checks its password.
+  const [adminLinkAccountName, setAdminLinkAccountName] = useState<string | null>(null);
+  const [adminLinkNotFound, setAdminLinkNotFound] = useState(false);
+  const [adminLinkPassword, setAdminLinkPassword] = useState("");
+  const [adminLinkError, setAdminLinkError] = useState<string | null>(null);
+  const [adminLinkSubmitting, setAdminLinkSubmitting] = useState(false);
+  useEffect(() => {
+    if (!adminSlug || isAdminLinkAuthed) return;
+    fetch(`/api/admins/by-slug/${adminSlug}`)
+      .then(r => (r.ok ? r.json() : Promise.reject()))
+      .then(data => setAdminLinkAccountName(data.name))
+      .catch(() => setAdminLinkNotFound(true));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminSlug]);
+
+  const handleAdminLinkLogin = async () => {
+    if (!adminSlug) return;
+    setAdminLinkSubmitting(true);
+    setAdminLinkError(null);
+    try {
+      const res = await fetch("/api/admins/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slug: adminSlug, password: adminLinkPassword })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { setAdminLinkError(data.error || "Login failed"); return; }
+      setLoggedInAdminPersisted({ id: data.admin.id, slug: adminSlug, name: data.admin.name, moduleId: data.admin.moduleId || "" });
+      setAppMode("admin");
+    } catch {
+      setAdminLinkError("Login failed — check the server connection.");
+    } finally {
+      setAdminLinkSubmitting(false);
+    }
+  };
+
+  // Refreshes an already-authed admin session's own moduleId/name on load — so a Module change
+  // made in Manage Admins takes effect the next time this admin opens their link, without forcing
+  // a re-login. Same by-slug lookup the pre-login screen uses above (data shape already includes
+  // moduleId for exactly this reason).
+  useEffect(() => {
+    if (!adminSlug || !loggedInAdmin || loggedInAdmin.slug !== adminSlug) return;
+    fetch(`/api/admins/by-slug/${adminSlug}`)
+      .then(r => (r.ok ? r.json() : Promise.reject()))
+      .then(data => setLoggedInAdminPersisted({ ...loggedInAdmin, name: data.name, moduleId: data.moduleId || "" }))
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminSlug]);
+
+  // Manage Admins (Developer Mode / root "/" only, now a Settings sub-tab — see
+  // activeSettingsSubTab === "admins") — create/rename/reset-password/delete the Admin Accounts
+  // above, and copy each one's own /a/<slug> link.
+  const [newAdminName, setNewAdminName] = useState("");
+  const [newAdminPassword, setNewAdminPassword] = useState("");
+  // "" means Full Access (unrestricted) — same convention as the server's moduleId default.
+  const [newAdminModuleId, setNewAdminModuleId] = useState("");
+  const [manageAdminsError, setManageAdminsError] = useState<string | null>(null);
+  const [editingAdminId, setEditingAdminId] = useState<string | null>(null);
+  const [editAdminName, setEditAdminName] = useState("");
+  const [editAdminPassword, setEditAdminPassword] = useState("");
+  const [editAdminModuleId, setEditAdminModuleId] = useState("");
 
   // UAT module catalog (src/config/uatModules.json) — each module names which workspace tabs a
   // tester assigned to it can see. Loaded once for both the admin (module picker/manager in
@@ -308,7 +494,14 @@ export default function App() {
   // UAT_MODULE_SUB_TAB_OPTIONS below) — keyed by the parent tab's id. A parent tab with no entry
   // here (or an entry that lists every one of its sub-tab options) is unrestricted: all of its
   // sub-tabs show. This keeps every module saved before sub-tab control existed valid as-is.
-  interface UatModule { id: string; name: string; description: string; visibleTabs: string[]; visibleSubTabs?: Record<string, string[]>; }
+  // requiredSections is a SUBSET of visibleTabs — which of this module's visible tabs actually
+  // need UAT sign-off in the Feedback tab (a tab can be visible to browse without requiring formal
+  // verification). No entry (or one covering every visibleTabs entry) means "require all of
+  // them", same convention as visibleSubTabs' own default. bricscadEntities is a separate,
+  // developer-authored free-text checklist (e.g. "Title Block", "SLD Diagram") shown as its own
+  // table in the Feedback tab — independent of any actual generated sheet block (that's
+  // BlockConfig.uatStatus, a different mechanism entirely).
+  interface UatModule { id: string; name: string; description: string; visibleTabs: string[]; visibleSubTabs?: Record<string, string[]>; requiredSections?: string[]; bricscadEntities?: string[]; }
   const [uatModules, setUatModules] = useState<UatModule[]>([]);
   const loadUatModules = () => {
     return fetch("/api/config-file/uatModules.json")
@@ -323,8 +516,19 @@ export default function App() {
       const saved = localStorage.getItem("bricscad_layouts_config");
       if (saved) {
         const parsed = JSON.parse(saved) as LayoutConfig[];
+        // Resolved once for the whole array (not per-layout) — same {CODE_YEAR} -> "2023 NEC"/
+        // "2025 CEC" resolution resolveNotesLibrary applies to a live Notes Library pick, needed
+        // again here to retroactively fix a NOTE block that already has the literal placeholder
+        // baked into its stored text (inserted before this resolution existed, or before the
+        // parseNotesItems bug below was fixed).
+        let codeYearInfoForMigration: ProjectInfo = BLANK_PROJECT_INFO;
+        try {
+          const savedInfo = localStorage.getItem("bricscad_project_info");
+          if (savedInfo) codeYearInfoForMigration = JSON.parse(savedInfo) as ProjectInfo;
+        } catch {}
+        const codeYearLabelForMigration = resolveCodeYearLabel(codeYearInfoForMigration);
         // Only fill in default blocks for a layout that has none saved yet — never overwrite existing edits
-        return parsed.map(layout => {
+        const migrated = parsed.map(layout => {
           let currentBlocks = layout.blocks || [];
           if (currentBlocks.length === 0) {
             const defaultConfig = DEFAULT_LAYOUTS_CONFIG.find(d => d.name === layout.name);
@@ -333,21 +537,9 @@ export default function App() {
             }
           }
 
-          // Rename pre-existing "RIGHT SIDE TITLE BLOCK"/"RIGHT TITLE BLOCK" blocks (old internal
-          // name) to the real BricsCAD dynamic block name "TEMPLATE BLOCK" — pure rename, no data loss.
-          currentBlocks = currentBlocks.map(b =>
-            /RIGHT SIDE TITLE BLOCK|RIGHT TITLE BLOCK/i.test(b.name)
-              ? { ...b, name: b.name.replace(/RIGHT SIDE TITLE BLOCK|RIGHT TITLE BLOCK/i, "TEMPLATE BLOCK") }
-              : b
-          );
-
-          // Ensure TEMPLATE BLOCK is registered on all layouts
-          if (!currentBlocks.some(b => b.name.toUpperCase().includes("TEMPLATE BLOCK") || b.name.toUpperCase().includes("RIGHT TITLE BLOCK"))) {
-            currentBlocks = [
-              { name: "TEMPLATE BLOCK (Table)", x: 32.125, y: 23.625, scale: 1.0, visible: true, locked: true },
-              ...currentBlocks
-            ];
-          }
+          // Strip any pre-existing right-side title block entries left over from a prior save —
+          // the feature has been removed, so these are no longer registered on any layout.
+          currentBlocks = currentBlocks.filter(b => !/RIGHT SIDE TITLE BLOCK|RIGHT TITLE BLOCK|TEMPLATE BLOCK/i.test(b.name));
 
           // Ensure G-02's General Notes sections are all registered as blocks — backfill any missing from a prior save
           if (layout.name === "G-02") {
@@ -364,17 +556,120 @@ export default function App() {
             if (ocpdDefault) currentBlocks = [...currentBlocks, ocpdDefault];
           }
 
-          // Ensure E-03.1 has BOTH title blocks registered — "Sheet Title" (LOAD CALCULATIONS,
-          // above the Load Schedule table) and "Voltage Drop Title" (above the Voltage Drop
-          // table) — backfill for prior saves made before either existed or before they were
-          // split into two separate titles.
+          // Repair any NOTE block whose stored text already carries the bug fixed in
+          // NotesEditor.tsx's parseNotesItems (an empty note round-trips through
+          // formatNotesContent as "[x] ", loses its trailing space to .trim(), and the bare
+          // "[x]" that's left silently became the note's literal printed text instead of parsing
+          // back to "empty") and/or a still-unresolved "{CODE_YEAR}" placeholder (a Library pick
+          // inserted before resolveNotesLibrary existed). Re-parsing with the FIXED parser drops
+          // the bogus "[x]" item (its text is genuinely empty now), and {CODE_YEAR} is resolved
+          // the same way a live Library pick already is. Runs for every sheet, not just E-03 —
+          // the corrupted/unresolved text could have landed on any NOTE block.
+          currentBlocks = currentBlocks.map(b => {
+            if (!b.name.toUpperCase().includes("NOTE") || !b.textContent) return b;
+            const items = parseNotesItems(b.textContent)
+              .filter(i => i.text.trim())
+              .map(i => ({ ...i, text: i.text.replace(/\{CODE_YEAR\}/g, codeYearLabelForMigration) }));
+            const fixed = formatNotesContent(items);
+            return fixed === b.textContent ? b : { ...b, textContent: fixed };
+          });
+
+          // Ensure A-01 / E-01 have their Sheet Title block ("SITE PLAN" / "ENLARGED EVCS SITE
+          // PLAN:") — backfill for prior saves.
+          if ((layout.name === "A-01" || layout.name === "E-01") && !currentBlocks.some(b => b.name.toUpperCase().includes("SHEET TITLE"))) {
+            const titleDefault = DEFAULT_LAYOUTS_CONFIG.find(d => d.name === layout.name)?.blocks.find(b => b.name.toUpperCase().includes("SHEET TITLE"));
+            if (titleDefault) currentBlocks = [titleDefault, ...currentBlocks];
+          }
+          // A-01's title was briefly seeded as "SITE PLAN" (no colon) — bring those up to date.
+          if (layout.name === "A-01") {
+            currentBlocks = currentBlocks.map(b => b.name.toUpperCase().includes("SHEET TITLE") && b.textContent === "SITE PLAN"
+              ? { ...b, textContent: sampleDefaultsConfig.a01.sheetTitleText } : b);
+          }
+
+          // (E-03's NOTES block is no longer seeded with starter notes — sheets start empty and
+          // get notes from General Inputs > NOTES.)
+
+          // Ensure E-03.1 has its "Sheet Title" block registered (LOAD CALCULATIONS, above the
+          // Load Schedule table) — backfill for prior saves made before it existed.
           if (layout.name === "E-03.1" && !currentBlocks.some(b => b.name.toUpperCase().includes("SHEET TITLE"))) {
             const titleDefault = DEFAULT_LAYOUTS_CONFIG.find(d => d.name === "E-03.1")?.blocks.find(b => b.name.toUpperCase().includes("SHEET TITLE"));
             if (titleDefault) currentBlocks = [titleDefault, ...currentBlocks];
           }
-          if (layout.name === "E-03.1" && !currentBlocks.some(b => b.name.toUpperCase().includes("VOLTAGE DROP TITLE"))) {
-            const vdTitleDefault = DEFAULT_LAYOUTS_CONFIG.find(d => d.name === "E-03.1")?.blocks.find(b => b.name.toUpperCase().includes("VOLTAGE DROP TITLE"));
+          // Ensure any E-03.x sheet that actually HAS Voltage Drop rows also has a "Voltage Drop
+          // Title" MText block above its table. E-03.1's own default template no longer includes
+          // this block (Voltage Drop moved to E-03.2's template in a later restructure — see
+          // DEFAULT_LAYOUTS_CONFIG), so a project whose Voltage Drop table still lives on E-03.1
+          // (or was moved to some other E-03.x sheet via VoltageDropSchedule's "Move to Sheet")
+          // could never get one backfilled by looking up that sheet's OWN template, since it might
+          // not have one to copy. E-03.2's template still does, so that's the one borrowed from —
+          // its block shape (position, default text) is the same regardless of which sheet it
+          // ends up on.
+          if (/^E-03\.\d+$/.test(layout.name) && (layout.voltageDropRows || []).length > 0
+              && !currentBlocks.some(b => b.name.toUpperCase().includes("VOLTAGE DROP TITLE"))) {
+            const vdTitleDefault = DEFAULT_LAYOUTS_CONFIG.find(d => d.name === "E-03.2")?.blocks.find(b => b.name.toUpperCase().includes("VOLTAGE DROP TITLE"));
             if (vdTitleDefault) currentBlocks = [vdTitleDefault, ...currentBlocks];
+          }
+
+          // Rename any pre-existing Voltage Drop table block still carrying its old registered
+          // name/printed banner ("...SCHEDULE") — the block name IS the text printed on the
+          // drawing for this generic-custom-table path (see generateAutoLispCode's
+          // isCustomTable branch), so a project saved before this rename would otherwise keep
+          // printing "VOLTAGE DROP CALCULATIONS SCHEDULE" forever, no matter what
+          // DEFAULT_LAYOUTS_CONFIG/coordinates.json now say for a BRAND NEW block.
+          currentBlocks = currentBlocks.map(b =>
+            b.name.toUpperCase() === "VOLTAGE DROP CALCULATIONS SCHEDULE (TABLE)"
+              ? { ...b, name: "VOLTAGE DROP CALCULATIONS (Table)" }
+              : b
+          );
+
+          // A "LOAD CALCULATIONS SCHEDULE..." table block still sitting at its old x=0.625" —
+          // 0.75" further left than Sheet Title/Voltage Drop Title/Voltage Drop table's own left
+          // margin (1.375"), which every template now uses (see loadScheduleBlockDefaults). A
+          // project saved before that fix has its table's left edge sticking out past its own
+          // heading and never lining up with the Voltage Drop table cascaded below it — this only
+          // touches blocks still at the exact stale 0.625" default, so a position the user
+          // deliberately moved elsewhere is left alone.
+          currentBlocks = currentBlocks.map(b =>
+            b.isCustomTable && b.name.toUpperCase().includes("LOAD") && b.name.toUpperCase().includes("SCHEDULE") && Math.abs(b.x - 0.625) < 0.01
+              ? { ...b, x: 1.375 }
+              : b
+          );
+
+          // Any E-03(.x) sheet can end up carrying a "Voltage Drop Title"/table block with no real
+          // data behind it — either a project saved before the E-03.1 -> E-03.2 template
+          // restructure (including the plain "E-03" wire calc sheet, which is where Voltage Drop
+          // originally lived before it got E-03.1/E-03.2 of its own), or (more commonly now) a
+          // sheet VoltageDropSchedule's "Move to Sheet" just moved the table OFF of, leaving its
+          // blocks behind since the move only ever touches the TARGET sheet's blocks. Drop it here,
+          // but only when THIS layout's own voltageDropRows are actually empty — a sheet with real
+          // Voltage Drop data of its own keeps it.
+          if (/^E-03(\.\d+)?$/.test(layout.name) && (layout.voltageDropRows || []).length === 0) {
+            currentBlocks = currentBlocks.filter(b => !b.name.toUpperCase().includes("VOLTAGE DROP"));
+          }
+
+          // A Voltage-Drop-only E-03.x sheet (no Load Schedule table of its own) whose Title/Table
+          // are still sitting at DEFAULT_LAYOUTS_CONFIG's "E-03.2" template values — that template
+          // assumes the Title cascades below a Load Schedule table on the SAME sheet (mid-sheet Y,
+          // table nudged right of it), which strands the Title mid-sheet with the Table floating
+          // off to the right, disconnected from it, once there's no Load Schedule table above to
+          // cascade from. Reposition both to the top-left corner (matching every other sheet's
+          // Sheet Title position) with the Table exactly 1" below — gated to the exact stale
+          // default position so a Title the user deliberately moved elsewhere is never overwritten.
+          if (/^E-03\.\d+$/.test(layout.name) && getLoadSchedulePanels(layout).length === 0) {
+            const STALE_TITLE = { x: 1.375, y: 13.0625 };
+            const STALE_TABLE = { x: 14.5, y: 19.5 };
+            const TOP_LEFT = { x: 1.375, y: 22.875 };
+            const isAt = (b: BlockConfig, p: { x: number; y: number }) => Math.abs(b.x - p.x) < 0.01 && Math.abs(b.y - p.y) < 0.01;
+            currentBlocks = currentBlocks.map(b => {
+              const nameUpper = b.name.toUpperCase();
+              if (nameUpper.includes("VOLTAGE DROP TITLE") && isAt(b, STALE_TITLE)) {
+                return { ...b, x: TOP_LEFT.x, y: TOP_LEFT.y };
+              }
+              if (nameUpper.includes("VOLTAGE DROP") && b.isCustomTable && isAt(b, STALE_TABLE)) {
+                return { ...b, x: TOP_LEFT.x, y: TOP_LEFT.y - 1.0 };
+              }
+              return b;
+            });
           }
 
           // Re-header any pre-existing "CONDUIT SCHEDULE" block from before the Conduit Schedule
@@ -384,8 +679,11 @@ export default function App() {
           currentBlocks = currentBlocks.map(b => {
             if (!b.isCustomTable || !b.customTableProps || !b.name.toUpperCase().includes("CONDUIT")) return b;
             const correctHeaders = ["TAG ID", "PARALLEL RUNS", "CONDUIT SIZE", "CONDUCTOR", "NEUTRAL", "GROUND"];
-            // Total width 1'-4 9/16" (16.5625") — same proportions as the old 11.2" total.
-            const correctColWidths = [2.2183, 2.6620, 2.6620, 3.2535, 3.2535, 2.5133];
+            // Total width kept at 1'-7 1/16" (19.0625") — TAG ID/PARALLEL RUNS only ever hold a
+            // one/two-digit number, so both are trimmed down and the freed width goes to GROUND,
+            // whose single-conductor text ("(1) 6 AWG THHN/THWN-2 (Cu)") was wrapping to 2 lines
+            // at the old 2.8926" width.
+            const correctColWidths = [1.7, 2.5, 3.0638, 3.7446, 3.7446, 4.3095];
             if (JSON.stringify(b.customTableProps.headers) === JSON.stringify(correctHeaders)
                 && JSON.stringify(b.customTableProps.colWidths) === JSON.stringify(correctColWidths)) return b;
             return {
@@ -399,25 +697,21 @@ export default function App() {
             };
           });
 
-          // Re-header any pre-existing "VOLTAGE DROP" block created before every input column
-          // (including the two Resistance columns) was shown in the actual generated table — the
-          // underlying voltageDropRows data already has these fields, they just weren't being
-          // printed. Kept in sync with buildVoltageDropTableRows (lispGenerator.ts) and
-          // voltageDropBlockDefaults (VoltageDropSchedule.tsx).
+          // Re-header any pre-existing "VOLTAGE DROP" block still on an older column shape — kept
+          // in sync with VOLTAGE_DROP_TABLE_HEADERS/VOLTAGE_DROP_TABLE_COL_WIDTHS (lispGenerator.ts),
+          // the single shared source buildVoltageDropTableRows and voltageDropBlockDefaults
+          // (VoltageDropSchedule.tsx) both read too, so none of the three can drift apart.
           currentBlocks = currentBlocks.map(b => {
             if (!b.isCustomTable || !b.customTableProps || !b.name.toUpperCase().includes("VOLTAGE DROP")) return b;
-            const correctHeaders = ["SOURCE", "TERMINATION", "TAG", "CONDUIT TYPE", "CURRENT", "VOLTAGE", "LENGTH (FT)", "# SETS PARALLEL", "CONDUCTOR", "MATERIAL", "R @75°C (Ω/FT)", "R @2%DB (Ω/FT)", "%V.DROP"];
-            // Total width kept at 2'-5 11/16" (29.6875").
-            const correctColWidths = [3.7, 3.7, 1.3, 2.4, 1.6, 1.6, 1.9, 1.8, 2.5, 1.3, 2.6, 2.6, 2.6875];
-            if (JSON.stringify(b.customTableProps.headers) === JSON.stringify(correctHeaders)
-                && JSON.stringify(b.customTableProps.colWidths) === JSON.stringify(correctColWidths)) return b;
+            if (JSON.stringify(b.customTableProps.headers) === JSON.stringify(VOLTAGE_DROP_TABLE_HEADERS)
+                && JSON.stringify(b.customTableProps.colWidths) === JSON.stringify(VOLTAGE_DROP_TABLE_COL_WIDTHS)) return b;
             return {
               ...b,
               customTableProps: {
                 ...b.customTableProps,
-                numCols: 13,
-                headers: correctHeaders,
-                colWidths: correctColWidths,
+                numCols: VOLTAGE_DROP_TABLE_HEADERS.length,
+                headers: VOLTAGE_DROP_TABLE_HEADERS,
+                colWidths: VOLTAGE_DROP_TABLE_COL_WIDTHS,
                 rowsData: undefined
               }
             };
@@ -431,15 +725,23 @@ export default function App() {
 
           // Drop stale auto-created placeholder blocks on E-01/E-02 (old template's NOTES/NA2/
           // A$C69E32D9E and bollard/reach-range/pick-point entries) — these were auto-populated,
-          // not added by the user, so until they add real blocks these sheets show only TEMPLATE BLOCK.
+          // not added by the user, so these sheets start empty until the user adds real blocks.
+          // Kept: the Sheet Title block (E-01's "ENLARGED EVCS SITE PLAN:", backfilled if missing)
+          // and a "NOTES (MText)" block that actually has notes (added from General Inputs > NOTES).
           if (layout.name === "E-01" || layout.name === "E-02") {
-            currentBlocks = currentBlocks.filter(b => b.name.toUpperCase().includes("TEMPLATE BLOCK"));
+            currentBlocks = currentBlocks.filter(b => {
+              const n = b.name.trim().toUpperCase();
+              return n.includes("SHEET TITLE") || (n === "NOTES (MTEXT)" && !!((b.textContent || "").trim() || (b.textContentCec || "").trim()));
+            });
+            const titleDefault = DEFAULT_LAYOUTS_CONFIG.find(d => d.name === layout.name)?.blocks.find(b => b.name.toUpperCase().includes("SHEET TITLE"));
+            if (titleDefault && !currentBlocks.some(b => b.name.toUpperCase().includes("SHEET TITLE"))) currentBlocks = [titleDefault, ...currentBlocks];
           }
 
           return { ...layout, blocks: currentBlocks };
         });
+        return reorderE03FamilyAdjacent(migrated);
       }
-      
+
       // Legacy format migration
       const legacySaved = localStorage.getItem("bricscad_layouts");
       if (legacySaved) {
@@ -463,9 +765,11 @@ export default function App() {
   const [activeEditorFile, setActiveEditorFile] = useState<"lsp">("lsp");
   const [copied, setCopied] = useState<boolean>(false);
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [openInBricscadStatus, setOpenInBricscadStatus] = useState<"idle" | "opening" | "opened" | "error">("idle");
+  const [openInBricscadError, setOpenInBricscadError] = useState<string | null>(null);
   const [editingNames, setEditingNames] = useState<Record<number, string>>({});
-  const WORKSPACE_TABS = ["sequence", "blocks", "general", "electrical", "lisp", "feedback", "settings"] as const;
-  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<"sequence" | "blocks" | "general" | "electrical" | "lisp" | "feedback" | "settings">(() => {
+  const WORKSPACE_TABS = ["sequence", "blocks", "aerial", "siteplan", "general", "electrical", "sld", "lisp", "projects", "settings"] as const;
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<typeof WORKSPACE_TABS[number]>(() => {
     // Tester links are scoped to Electrical Calculations only — always start there, never restore
     // an admin's last-used tab from this browser's localStorage.
     if (testerSlug) return "electrical";
@@ -475,6 +779,12 @@ export default function App() {
     } catch {}
     return "blocks";
   });
+  // Last sub-tab used inside each tab group (USER INPUTS etc.), so the group's top button returns there.
+  const [lastGroupTab, setLastGroupTab] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const group = WORKSPACE_TAB_GROUPS.find(g => g.tabs.includes(activeWorkspaceTab));
+    if (group) setLastGroupTab(prev => (prev[group.id] === activeWorkspaceTab ? prev : { ...prev, [group.id]: activeWorkspaceTab }));
+  }, [activeWorkspaceTab]);
   const [lispSubTab, setLispSubTab] = useState<"lisp" | "json">("lisp");
   const [configFiles, setConfigFiles] = useState<string[]>([]);
   const [activeConfigFile, setActiveConfigFile] = useState<string>("");
@@ -526,9 +836,19 @@ export default function App() {
   useEffect(() => {
     try { localStorage.setItem("bricscad_active_voltagedrop_sheet", activeVoltageDropCalcSheet); } catch {}
   }, [activeVoltageDropCalcSheet]);
-  const [activeSettingsSubTab, setActiveSettingsSubTab] = useState<"links" | "modules" | "projectinfo" | "themes">("links");
+  const [activeSettingsSubTab, setActiveSettingsSubTab] = useState<"links" | "modules" | "projectinfo" | "themes" | "ui" | "admins">("links");
+  // Users/Modules/UAT Report/Manage Admins are Developer-only (see the Settings sub-nav below) —
+  // if Admin Mode is entered while one of those was active (e.g. a Developer session's last-used
+  // sub-tab persisting into a fresh /a/<slug> login), fall back to Theme Color Presets instead of
+  // silently rendering a panel whose own nav button is hidden.
+  useEffect(() => {
+    if (appMode !== "admin") return;
+    if (activeSettingsSubTab === "links" || activeSettingsSubTab === "modules" || activeSettingsSubTab === "projectinfo" || activeSettingsSubTab === "admins") {
+      setActiveSettingsSubTab("themes");
+    }
+  }, [appMode, activeSettingsSubTab]);
   // Settings > UAT Report filters — client-side text filters over the flattened
-  // {user, projectName, blockStatus} rows built from serverProjects below.
+  // {user, projectName, tabFeedback, entityFeedback} rows built from serverProjects below.
   const [projectInfoFilterUser, setProjectInfoFilterUser] = useState("");
   const [projectInfoFilterProject, setProjectInfoFilterProject] = useState("");
   const [newTesterName, setNewTesterName] = useState("");
@@ -557,13 +877,25 @@ export default function App() {
   // in the form) for a parent that's also checked in newModuleTabs. Absent key = unrestricted
   // (every sub-tab of that parent visible), matching visibleSubTabs' own default semantics.
   const [newModuleSubTabs, setNewModuleSubTabs] = useState<Record<string, string[]>>({});
+  // Which of newModuleTabs actually require UAT sign-off in the Feedback tab (see UatModule's
+  // requiredSections above) — defaults to "all of them", same starting point as newModuleTabs.
+  const [newModuleRequiredSections, setNewModuleRequiredSections] = useState<string[]>(["electrical"]);
+  // Free-text BricsCAD entity checklist being edited (see UatModule's bricscadEntities above) +
+  // the draft text for the "add one" input beside it.
+  const [newModuleEntities, setNewModuleEntities] = useState<string[]>([]);
+  const [newEntityDraft, setNewEntityDraft] = useState("");
+  // A required section that's no longer a visible tab can't stay required — drops it the moment
+  // its checkbox is unchecked, whether that came from the form itself or handleStartEditModule/
+  // handleCancelModuleForm loading a different module's data in.
+  useEffect(() => {
+    setNewModuleRequiredSections(prev => prev.filter(t => newModuleTabs.includes(t)));
+  }, [newModuleTabs]);
   // Non-null while the "Add New Module" form is instead editing an existing module — keeps that
   // module's original id (tester links reference it as a foreign key) while letting name/
   // description/visibleTabs change. Null means the form is in "create new" mode.
   const [editingModuleId, setEditingModuleId] = useState<string | null>(null);
   // Which workspace tabs a UAT module can expose to a tester — mirrors WORKSPACE_TABS minus
-  // "settings" (always admin-only, never assignable to a tester link) and "feedback" (always
-  // visible to every tester regardless of module — see the FEEDBACK tab pill below).
+  // "settings" (always admin-only, never assignable to a tester link).
   const UAT_MODULE_TAB_OPTIONS: { id: string; label: string }[] = workspaceTabsConfig;
 
   // Sub-tabs a module can further restrict WITHIN a top-level tab it already exposes — keyed by
@@ -648,18 +980,16 @@ export default function App() {
   const USER_ROLE_OPTIONS = ["Admin", "Designer", "Engineer", "QC", "Viewer"] as const;
   const [newTesterRole, setNewTesterRole] = useState<string>("Designer");
   const [activeInputSubTab, setActiveInputSubTab] = useState<"general" | "specs" | "nectables" | "library">("general");
-  const [activeLibrarySection, setActiveLibrarySection] = useState<"notes" | "mleaders" | "defaults">("notes");
+  const [activeLibrarySection, setActiveLibrarySection] = useState<"notes" | "mleaders" | "defaults" | "generalnotes" | "mleaderlabels" | "company">("notes");
   const [selectedMleaderLibrarySheet, setSelectedMleaderLibrarySheet] = useState("");
   const [selectedMleaderLibraryBlock, setSelectedMleaderLibraryBlock] = useState("");
   const [mleaderLibrarySearch, setMleaderLibrarySearch] = useState("");
-  const [activeGeneralSection, setActiveGeneralSection] = useState<"inputs" | "notes" | "template" | "mleaders">("inputs");
-  const [selectedNotesLibrarySheet, setSelectedNotesLibrarySheet] = useState("");
+  const [activeGeneralSection, setActiveGeneralSection] = useState<"inputs" | "notes" | "template" | "mleaders" | "generalnotes">("inputs");
+  // Which version (NEC/CEC) the notes editors show; null = follow the project's code standard.
+  const [notesEditCec, setNotesEditCec] = useState<boolean | null>(null);
   const [notesLibrarySearch, setNotesLibrarySearch] = useState("");
   const [activeSheetSlide, setActiveSheetSlide] = useState<"inputs" | "tables" | "layout">("inputs");
   const [activeTablesCategory, setActiveTablesCategory] = useState<string>("details");
-  const [activeTemplateCategory, setActiveTemplateCategory] = useState<
-    "logo" | "system" | "projectinfo" | "revhistory" | "companyinfo" | "sheetinfo"
-  >("logo");
   const [showMapper, setShowMapper] = useState(false);
   const [exportPdfMenu, setExportPdfMenu] = useState<{ x: number; y: number } | null>(null);
   const [selectedPdfSheets, setSelectedPdfSheets] = useState<string[] | null>(null); // null = not yet touched, defaults to "all"
@@ -693,7 +1023,6 @@ export default function App() {
   // Default template text blocks are edited via right-click > Edit, not direct typing
   const [editingBlockKey, setEditingBlockKey] = useState<string | null>(null);
   const [g01Popup, setG01Popup] = useState<{ x: number; y: number; kind: "title" | "generic" | "catalog" | "codes" | "location" | "scope" | "leader"; catalogRowIdx?: number } | null>(null);
-  const [templateBlockPopup, setTemplateBlockPopup] = useState<{ x: number; y: number; key: string } | null>(null);
   const [activeG02Column, setActiveG02Column] = useState(0);
   const [g02SectionPopup, setG02SectionPopup] = useState<{ x: number; y: number; colIdx: number; secIdx: number } | null>(null);
   const [blockContextMenu, setBlockContextMenu] = useState<{ key: string; x: number; y: number } | null>(null);
@@ -714,11 +1043,23 @@ export default function App() {
         if (!parsed.projectScope || parsed.projectScope.length === 0) {
           parsed.projectScope = DEFAULT_PROJECT_SCOPE;
         }
+        // Backfill the "SCOPE OF WORK... ART. 625..." Notes Library starter point as entry #1 —
+        // {CODE_YEAR} is resolved live (see resolveNotesLibrary below) from whichever NEC/CEC
+        // year the project actually has selected, so it can never go stale the way a literal
+        // "2023 NEC" would the moment a project switches code editions.
+        if (!(parsed.notesLibrary || []).includes(MANDATORY_FIRST_LIBRARY_NOTE)) {
+          parsed.notesLibrary = [MANDATORY_FIRST_LIBRARY_NOTE, ...(parsed.notesLibrary || [])];
+        }
         return parsed;
       }
     } catch {}
     return BLANK_PROJECT_INFO;
   });
+  // Notes Library, with {CODE_YEAR}-style placeholders resolved against this project's actual
+  // selected code edition — pass this (not projectInfo.notesLibrary directly) to every "+ Add
+  // Predefined" quick-pick, so what lands on a sheet reads the real year, not a literal
+  // placeholder. The Library management UI itself still edits the raw, unresolved entries.
+  const resolvedNotesLibrary = resolveNotesLibrary(projectInfo.notesLibrary, projectInfo);
 
   // Multi-project support (header's New Project / Projects buttons) — see SavedProject above.
   const [savedProjects, setSavedProjects] = useState<SavedProject[]>(() => {
@@ -732,6 +1073,9 @@ export default function App() {
     try { return localStorage.getItem("bricscad_active_project_id"); } catch { return null; }
   });
   const [showProjectsMenu, setShowProjectsMenu] = useState(false);
+  // PROJECTS tab (Admin Mode only) — explicit "Save Project" feedback + archived-section collapse.
+  const [projectSaveStatus, setProjectSaveStatus] = useState<"idle" | "saved">("idle");
+  const [showArchivedProjects, setShowArchivedProjects] = useState(false);
   const projectsMenuRef = useRef<HTMLDivElement>(null);
   const [renamingProjectId, setRenamingProjectId] = useState<"current" | string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -741,6 +1085,15 @@ export default function App() {
   // "New Project" silently do nothing.
   const [showNewProjectModal, setShowNewProjectModal] = useState(false);
   const [newProjectNameDraft, setNewProjectNameDraft] = useState("");
+
+  // "Import from .lsp" — reconstructs a project from a previously generated .lsp file (paste or
+  // upload). Two-step in one modal: paste/upload -> Parse -> review recovered fields/warnings ->
+  // Create Project. `importResult` doubles as the "has Parse run yet" flag for which step shows.
+  const [showImportLispModal, setShowImportLispModal] = useState(false);
+  const [importLspText, setImportLspText] = useState("");
+  const [importResult, setImportResult] = useState<ParsedLispImport | null>(null);
+  const [importProjectNameDraft, setImportProjectNameDraft] = useState("");
+  const [importParseError, setImportParseError] = useState<string | null>(null);
 
   // Header "Tools" sidebar — New Project / Projects / Project Status / Settings are used far less
   // often than the theme toggle / Export PDF / Update Lisp, so they're tucked behind a single
@@ -759,11 +1112,41 @@ export default function App() {
   const [testerProjects, setTesterProjects] = useState<TesterProjectSummary[]>([]);
   const [activeTesterProjectId, setActiveTesterProjectId] = useState<string>("");
   const [testerModuleId, setTesterModuleId] = useState<string>("");
+  // A tester whose stored Role is exactly "Admin" bypasses their assigned module's tab
+  // restriction entirely (see isRoleAdmin below) — the one real effect Role has, alongside the
+  // Users table's ADMIN UAT module option.
+  const [testerRole, setTesterRole] = useState<string>("");
+  // Tester's own Settings (theme + which of their allowed tabs to show) — a personal display
+  // preference, purely client-side, keyed to this one tester's slug so it doesn't leak across
+  // different testers sharing a browser. Never touches testerVisibleTabs/moduleId — a tab hidden
+  // here is still one the tester is ALLOWED to see (the developer's module grant is unaffected);
+  // this just declutters their own tab bar. See isTabShown below for how the two combine.
+  const [showTesterSettingsModal, setShowTesterSettingsModal] = useState(false);
+  const [testerHiddenTabs, setTesterHiddenTabsState] = useState<string[]>(() => {
+    if (!testerSlug) return [];
+    try {
+      const saved = localStorage.getItem(`bricscad_tester_hidden_tabs_${testerSlug}`);
+      return saved ? JSON.parse(saved) : [];
+    } catch { return []; }
+  });
+  const setTesterHiddenTabs = (ids: string[]) => {
+    setTesterHiddenTabsState(ids);
+    if (testerSlug) {
+      try { localStorage.setItem(`bricscad_tester_hidden_tabs_${testerSlug}`, JSON.stringify(ids)); } catch {}
+    }
+  };
   // Admin-only "preview as" state — set when the admin opens a specific user's project from
   // Settings > Users (handleLoadServerProject below), so the admin's own tab bar mirrors that
   // user's assigned module (visibleTabs/visibleSubTabs) instead of showing every tab. Cleared by
   // handleNewProject/handleLoadProject, which return the admin to their own unrestricted project.
   const [adminViewingModuleId, setAdminViewingModuleId] = useState<string | null>(null);
+  const [adminViewingRole, setAdminViewingRole] = useState<string | null>(null);
+  // A user whose stored Role is exactly "Admin" bypasses their assigned module's restriction
+  // entirely, same as a plain unrestricted admin session — the one real effect the Role field has
+  // (see USER_ROLE_OPTIONS/Users table). Module still governs the restricted case for every other
+  // role. Declared here (rather than down by testerVisibleTabs) so the tab-jump effect right below
+  // and testerVisibleTabs/etc. further down both read the same value.
+  const isRoleAdmin = (testerSlug ? testerRole : adminViewingRole) === "Admin";
 
   useEffect(() => {
     if (!testerSlug) return;
@@ -795,6 +1178,7 @@ export default function App() {
         setTesterProjects(projects.map((p: any) => ({ id: p.id, name: p.name, updatedAt: p.updatedAt })));
         setActiveTesterProjectId(activeId);
         setTesterModuleId(record.moduleId || "");
+        setTesterRole(record.role || "");
         setLayouts(active?.layouts && active.layouts.length > 0 ? active.layouts : DEFAULT_LAYOUTS_CONFIG);
         setProjectInfo(active?.projectInfo && Object.keys(active.projectInfo).length > 0 ? active.projectInfo : BLANK_PROJECT_INFO);
       } catch (err) {
@@ -858,7 +1242,7 @@ export default function App() {
   // "electrical" synchronous default (set in activeWorkspaceTab's initializer, before any of this
   // could possibly be known yet) onto whichever tab that module actually leads with.
   useEffect(() => {
-    if (!testerSlug && !adminViewingModuleId) return;
+    if ((!testerSlug && !adminViewingModuleId) || isRoleAdmin) return;
     // Falls back to the catalog's first module when testerModuleId doesn't resolve (empty,
     // legacy, or deleted module) — same degrade as testerVisibleTabs above, so this effect and
     // what's actually rendered never disagree about which module is "in effect". An admin
@@ -884,6 +1268,24 @@ export default function App() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ activeProjectId: newId, project: { id: newId, name: trimmed, layouts: DEFAULT_LAYOUTS_CONFIG, projectInfo: newInfo } })
     }).catch(err => console.error("Failed to create tester project:", err));
+  };
+
+  // Tester-mode counterpart to handleImportedProject — same parsed-.lsp seeding, saved through
+  // the tester's own server-first project API instead of localStorage.
+  const handleTesterImportedProject = (name: string, imported: ParsedLispImport) => {
+    const trimmed = name.trim() || "Untitled Project";
+    const newId = `p-${Date.now()}`;
+    const mergedInfo: ProjectInfo = { ...BLANK_PROJECT_INFO, ...imported.projectInfo, projectName: trimmed };
+    const mergedLayouts = imported.layouts.length > 0 ? imported.layouts : DEFAULT_LAYOUTS_CONFIG;
+    setActiveTesterProjectId(newId);
+    setLayouts(mergedLayouts);
+    setProjectInfo(mergedInfo);
+    setTesterProjects(prev => [...prev, { id: newId, name: trimmed, updatedAt: new Date().toISOString() }]);
+    fetch(`/api/projects/${testerSlug}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ activeProjectId: newId, project: { id: newId, name: trimmed, layouts: mergedLayouts, projectInfo: mergedInfo } })
+    }).catch(err => console.error("Failed to create imported tester project:", err));
   };
 
   // Switching fetches the full record fresh rather than relying on testerProjects (which only
@@ -938,36 +1340,57 @@ export default function App() {
     moduleId: string;
     projects: {
       id: string; name: string; updatedAt: string;
-      blockStatus: { sheet: string; block: string; uatStatus: "pass" | "fail" | null }[];
+      tabFeedback: TabFeedback;
+      entityFeedback: EntityFeedback;
     }[];
     createdAt: string;
     updatedAt: string;
   }
   const [serverProjects, setServerProjects] = useState<ServerProjectSummary[]>([]);
+  const [serverProjectsLoading, setServerProjectsLoading] = useState(false);
   const loadServerProjects = () => {
+    setServerProjectsLoading(true);
     return fetch("/api/projects")
       .then(r => (r.ok ? r.json() : { projects: [] }))
       .then(data => setServerProjects(data.projects || []))
-      .catch(err => console.error("Failed to load server projects:", err));
+      .catch(err => console.error("Failed to load server projects:", err))
+      .finally(() => setServerProjectsLoading(false));
   };
+  // slug "admin" is not a real tester link — it's the bookkeeping record the Admin Mode
+  // auto-save effect (below) writes so the root admin's own UAT sign-off shows up as a row in
+  // Settings > UAT Report alongside real testers. Root Admin Mode (appMode === "admin") is
+  // ALWAYS unrestricted regardless of any Module — nothing reads this record's moduleId/role to
+  // gate access — so showing it in Users (access management) falsely implies assigning it a
+  // Module controls the admin's own tab access. Filtered out here; still included in
+  // projectInfoRows below (UAT Report) where its presence is intentional.
+  const managedUsers = serverProjects.filter(p => p.slug !== "admin");
   useEffect(() => {
     if (testerSlug) return; // admin-only list — never fetched in tester mode
     loadServerProjects();
+    // The full Admin Accounts roster is only ever shown in Manage Admins, which itself is hidden
+    // for an /a/<slug> visit (see !adminSlug gate on that button) — skip fetching it there too,
+    // so a logged-in admin's session never even holds every other admin's name in memory.
+    if (!adminSlug) loadAdminAccounts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [testerSlug]);
 
-  // Settings > UAT Report — one row per (tester, project), one column per distinct entity
-  // (sheet block/element) any project has actually registered — BricsCAD sign-off only
-  // (block.uatStatus, set via the Check/X buttons in Sheet Manager > Inputs (Blocks); web-app
-  // issues are reported directly, not tracked here). A plain derived const (not memoized,
-  // matching this component's existing style) so the table and the Export CSV button below read
-  // the exact same set instead of recomputing it twice.
+  // Settings > UAT Report — one row per (tester, project), one column per developer-curated
+  // checklist item (Web Section / BricsCAD Entity) that project's assigned UAT module actually
+  // asks for — see Settings > Modules' "Required For Verification" and "BricsCAD Entities To
+  // Verify" (uatModules.json's requiredSections/bricscadEntities). Sign-off comes from that
+  // project's own tabFeedback/entityFeedback (Feedback tab), not raw Sheet Manager block data —
+  // a fixed, developer-picked checklist rather than one column per every block that happens to
+  // exist on a sheet. A plain derived const (not memoized, matching this component's existing
+  // style) so the table and the Export CSV button below read the exact same set instead of
+  // recomputing it twice.
   const projectInfoRows = serverProjects.flatMap(p =>
     p.projects.map(proj => ({
       key: `${p.slug}:${proj.id}`,
       user: p.ownerName || p.slug,
       projectName: proj.name || "Untitled Project",
-      blockStatus: proj.blockStatus || [],
+      moduleId: p.moduleId,
+      tabFeedback: proj.tabFeedback || {},
+      entityFeedback: proj.entityFeedback || {},
       updatedAt: proj.updatedAt,
     }))
   );
@@ -975,21 +1398,33 @@ export default function App() {
     r.user.toLowerCase().includes(projectInfoFilterUser.trim().toLowerCase()) &&
     r.projectName.toLowerCase().includes(projectInfoFilterProject.trim().toLowerCase())
   );
-  // Column set is dynamic (whatever entities actually exist) but derived from EVERY project, not
-  // just the filtered ones — so narrowing the User/Project filters doesn't also shuffle which
-  // columns are shown. Ordered by first appearance (project array order) rather than sorted
-  // alphabetically, so columns roughly follow sheet order (E-03 before E-03.1) the way they do in
-  // Sheet Manager itself.
-  const projectInfoEntityColumns = (() => {
-    const seen = new Set<string>();
-    const cols: { sheet: string; block: string; key: string }[] = [];
-    projectInfoRows.forEach(r => r.blockStatus.forEach(b => {
-      const key = `${b.sheet}::${b.block}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      cols.push({ sheet: b.sheet, block: b.block, key });
-    }));
-    return cols;
+  // Column set is dynamic (whatever modules are actually assigned to a user) but derived from
+  // EVERY project, not just the filtered ones — so narrowing the User/Project filters doesn't
+  // also shuffle which columns are shown. Web Section columns come first (each module's own tab
+  // order), then BricsCAD Entity columns, deduped across every module referenced by a project.
+  interface ProjectInfoChecklistColumn { key: string; kind: "tab" | "entity"; id: string; label: string; }
+  const projectInfoChecklistColumns: ProjectInfoChecklistColumn[] = (() => {
+    const usedModuleIds = new Set(projectInfoRows.map(r => r.moduleId));
+    const modules = uatModules.filter(m => usedModuleIds.has(m.id));
+    const tabCols: ProjectInfoChecklistColumn[] = [];
+    const seenTabs = new Set<string>();
+    modules.forEach(m => {
+      (m.requiredSections || m.visibleTabs).forEach(tabId => {
+        if (tabId === "feedback" || seenTabs.has(tabId)) return;
+        seenTabs.add(tabId);
+        tabCols.push({ key: `tab:${tabId}`, kind: "tab", id: tabId, label: workspaceTabsConfig.find(t => t.id === tabId)?.label || tabId });
+      });
+    });
+    const entityCols: ProjectInfoChecklistColumn[] = [];
+    const seenEntities = new Set<string>();
+    modules.forEach(m => {
+      (m.bricscadEntities || []).forEach(entity => {
+        if (seenEntities.has(entity)) return;
+        seenEntities.add(entity);
+        entityCols.push({ key: `entity:${entity}`, kind: "entity", id: entity, label: entity });
+      });
+    });
+    return [...tabCols, ...entityCols];
   })();
 
   // Loads one of a tester's projects into the admin's own live editor for review — every tab
@@ -1010,6 +1445,7 @@ export default function App() {
       // Restricts the admin's own tab bar to this user's assigned module while reviewing their
       // project — same visibleTabs/visibleSubTabs that user's own link shows them.
       setAdminViewingModuleId(moduleId || record.moduleId || null);
+      setAdminViewingRole(record.role || null);
       setLayouts(targetLayouts);
       setProjectInfo(targetInfo);
       try {
@@ -1031,6 +1467,10 @@ export default function App() {
   // within that window runs the action. Any other click just re-arms a different key.
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const confirmDeleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Transient "name to save this logo as" text for the Client/Company Logo Library controls in
+  // Template Details — not persisted, just holds the input until the Save button is clicked.
+  const [newClientLogoName, setNewClientLogoName] = useState("");
+  const [newCompanyLogoName, setNewCompanyLogoName] = useState("");
   const requestDeleteConfirm = (key: string, action: () => void) => {
     if (confirmDeleteTimerRef.current) clearTimeout(confirmDeleteTimerRef.current);
     if (confirmDeleteKey === key) {
@@ -1050,6 +1490,23 @@ export default function App() {
     } catch (err) {
       console.error("Failed to delete server project:", err);
       window.alert("Couldn't delete this user — check your connection and try again.");
+    }
+  };
+
+  // Deletes ONE project pill from a user's list (e.g. a leftover duplicate from clicking "New
+  // Project" more than once with the same name) without touching the rest of that user's
+  // record — same DELETE /api/projects/:slug/:projectId endpoint the tester's own project
+  // switcher already uses (handleTesterDeleteProject), just admin-side and for any slug.
+  // Refetches instead of patching serverProjects locally so the row's shape (feedback/
+  // blockStatus columns) never drifts from what the server actually computed.
+  const handleDeleteUserProject = async (slug: string, projectId: string) => {
+    try {
+      const res = await fetch(`/api/projects/${slug}/${projectId}`, { method: "DELETE" });
+      if (!res.ok) { window.alert("Couldn't delete this project."); return; }
+      await loadServerProjects();
+    } catch (err) {
+      console.error("Failed to delete user project:", err);
+      window.alert("Couldn't delete this project — check your connection and try again.");
     }
   };
 
@@ -1216,6 +1673,9 @@ export default function App() {
     setNewModuleDescription(m.description || "");
     setNewModuleTabs(m.visibleTabs);
     setNewModuleSubTabs(m.visibleSubTabs || {});
+    setNewModuleRequiredSections(m.requiredSections || m.visibleTabs);
+    setNewModuleEntities(m.bricscadEntities || []);
+    setNewEntityDraft("");
   };
 
   const handleCancelModuleForm = () => {
@@ -1224,6 +1684,20 @@ export default function App() {
     setNewModuleDescription("");
     setNewModuleTabs(["electrical"]);
     setNewModuleSubTabs({});
+    setNewModuleRequiredSections(["electrical"]);
+    setNewModuleEntities([]);
+    setNewEntityDraft("");
+  };
+
+  const addModuleEntity = () => {
+    const name = newEntityDraft.trim();
+    if (!name || newModuleEntities.includes(name)) return;
+    setNewModuleEntities(prev => [...prev, name]);
+    setNewEntityDraft("");
+  };
+
+  const removeModuleEntity = (name: string) => {
+    setNewModuleEntities(prev => prev.filter(e => e !== name));
   };
 
   const toggleModuleSubTab = (parentId: string, subId: string, checked: boolean) => {
@@ -1267,17 +1741,22 @@ export default function App() {
       }
     }
     const visibleSubTabs = buildVisibleSubTabs();
+    // "Requires all of them" (the common case) serializes as no entry at all — same convention as
+    // visibleSubTabs above — so a module nobody ever narrowed down still reads back as "every
+    // visible tab required" via the (m.requiredSections || m.visibleTabs) fallback elsewhere.
+    const requiredSections = newModuleRequiredSections.length < newModuleTabs.length ? newModuleRequiredSections : undefined;
+    const bricscadEntities = newModuleEntities.length > 0 ? newModuleEntities : undefined;
 
     let updated: UatModule[];
     let selectId: string | null = null;
     if (editingModuleId) {
       updated = uatModules.map(m => m.id === editingModuleId
-        ? { ...m, name, description: newModuleDescription.trim(), visibleTabs: newModuleTabs, visibleSubTabs }
+        ? { ...m, name, description: newModuleDescription.trim(), visibleTabs: newModuleTabs, visibleSubTabs, requiredSections, bricscadEntities }
         : m);
     } else {
       const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || `module-${Date.now()}`;
       if (uatModules.some(m => m.id === id)) { window.alert("A module with that name already exists."); return; }
-      updated = [...uatModules, { id, name, description: newModuleDescription.trim(), visibleTabs: newModuleTabs, visibleSubTabs }];
+      updated = [...uatModules, { id, name, description: newModuleDescription.trim(), visibleTabs: newModuleTabs, visibleSubTabs, requiredSections, bricscadEntities }];
       selectId = id;
     }
 
@@ -1295,6 +1774,9 @@ export default function App() {
       setNewModuleDescription("");
       setNewModuleTabs(["electrical"]);
       setNewModuleSubTabs({});
+      setNewModuleRequiredSections(["electrical"]);
+      setNewModuleEntities([]);
+      setNewEntityDraft("");
     } catch (err) {
       console.error("Failed to save UAT module:", err);
     }
@@ -1403,8 +1885,6 @@ export default function App() {
   activeInputSubTabRef.current = activeInputSubTab;
   const activeElectricalCalcTabRef = useRef(activeElectricalCalcTab);
   activeElectricalCalcTabRef.current = activeElectricalCalcTab;
-  const activeTemplateCategoryRef = useRef(activeTemplateCategory);
-  activeTemplateCategoryRef.current = activeTemplateCategory;
   // Last value copied from a grid cell via Ctrl+C — a synchronous fallback for Ctrl+V when
   // navigator.clipboard.readText() isn't available/permitted (e.g. the tab lost focus, or the
   // browser hasn't granted clipboard-read yet), so paste still works using this session's own
@@ -1478,7 +1958,8 @@ export default function App() {
       const isArrow = e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight";
       if (!isArrow || isTypingTarget(document.activeElement)) return;
 
-      const workspaceOrder = ["sequence", "blocks", "general", "electrical", "lisp"] as const;
+      // Screen order: each group's sub-tabs (USER INPUTS > Layouts, Map View, ...), then the rest.
+      const workspaceOrder = [...WORKSPACE_TAB_GROUPS.flatMap(g => g.tabs), "blocks", "lisp"] as typeof WORKSPACE_TABS[number][];
 
       if (ctrlOrCmd && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !testerSlug) {
         e.preventDefault();
@@ -1490,7 +1971,7 @@ export default function App() {
         const dir = e.key === "ArrowRight" ? 1 : -1;
         if (activeWorkspaceTabRef.current === "blocks") {
           e.preventDefault();
-          const sheetOrder = ["__TEMPLATE__", ...layoutsRef.current.map(l => l.name)];
+          const sheetOrder = layoutsRef.current.map(l => l.name);
           setActiveTab(cycleValue(sheetOrder, activeTabRef.current, dir));
         } else if (activeWorkspaceTabRef.current === "general") {
           e.preventDefault();
@@ -1506,10 +1987,6 @@ export default function App() {
         e.preventDefault();
         const calcOrder = ["inputs", "ocpd", "wiresize", "conduit", "loadschedule", "voltagedrop"] as const;
         setActiveElectricalCalcTab(cycleValue([...calcOrder], activeElectricalCalcTabRef.current, dir));
-      } else if (activeWorkspaceTabRef.current === "blocks" && activeTabRef.current === "__TEMPLATE__") {
-        e.preventDefault();
-        const categoryOrder = ["logo", "system", "projectinfo", "revhistory", "companyinfo", "sheetinfo"] as const;
-        setActiveTemplateCategory(cycleValue([...categoryOrder], activeTemplateCategoryRef.current, dir));
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -1521,7 +1998,20 @@ export default function App() {
     pushUndoSnapshot(layouts, projectInfo);
     setProjectInfo(updated);
     try { localStorage.setItem("bricscad_project_info", JSON.stringify(updated)); } catch {};
-    saveLispWithProject(layouts, updated);
+    // Max Ambient Temp (General Inputs) feeds every Wire Size tag, and switching sync mode back to
+    // auto should catch up on anything edited while it was manual.
+    let nextLayouts = layouts;
+    const tempChanged = updated.maxAmbientTemp !== projectInfo.maxAmbientTemp;
+    const becameAuto = updated.calcSyncMode !== "manual" && projectInfo.calcSyncMode === "manual";
+    if (updated.calcSyncMode !== "manual" && (tempChanged || becameAuto)) {
+      const { layouts: synced, changed } = syncCalcsFromEquipment(layouts, updated.maxAmbientTemp);
+      if (changed) {
+        nextLayouts = applyAutoSheetTitles(reorderLayouts(adjustLayoutNames(synced)));
+        setLayouts(nextLayouts);
+        try { localStorage.setItem("bricscad_layouts_config", JSON.stringify(nextLayouts)); } catch {}
+      }
+    }
+    saveLispWithProject(nextLayouts, updated);
     // Keep src/config/notes.json in sync with the Notes Library every time it changes here,
     // so the file always reflects what's shown in the web UI (fire-and-forget; local state/
     // localStorage remain the source of truth if this request fails).
@@ -1635,6 +2125,45 @@ export default function App() {
     updateLayouts(updatedLayouts);
   };
 
+  // Site Coordinates auto-fill: once Address + City/Zip are entered, geocode them (server's US
+  // Census geocoder) after typing pauses. Only while the field is empty or still auto-filled
+  // (siteCoordinatesAuto) — a hand-typed value is never overwritten. The async result is applied
+  // through refs to the LATEST state, so edits made while the lookup ran aren't reverted.
+  const [geocodeStatus, setGeocodeStatus] = useState<"idle" | "looking" | "notfound">("idle");
+  const projectInfoRef = useRef(projectInfo);
+  projectInfoRef.current = projectInfo;
+  const updateProjectInfoSyncedRef = useRef(updateProjectInfoSynced);
+  updateProjectInfoSyncedRef.current = updateProjectInfoSynced;
+  const geocodeAddress = [projectInfo.address, projectInfo.city, [projectInfo.state, projectInfo.zip].filter(Boolean).join(" ")]
+    .map(s => (s || "").trim()).filter(Boolean).join(", ");
+  const coordsAutoFill = projectInfo.siteCoordinatesAuto === true || !(projectInfo.siteCoordinates || "").trim();
+  const lookupSiteCoordinates = async (address: string, force = false) => {
+    setGeocodeStatus("looking");
+    try {
+      const data = await geocodeLatLng(address);
+      const latest = projectInfoRef.current;
+      const latestAddress = [latest.address, latest.city, [latest.state, latest.zip].filter(Boolean).join(" ")]
+        .map(s => (s || "").trim()).filter(Boolean).join(", ");
+      if (latestAddress !== address) { setGeocodeStatus("idle"); return; }
+      if (!data) { setGeocodeStatus("notfound"); return; }
+      setGeocodeStatus("idle");
+      const stillAuto = latest.siteCoordinatesAuto === true || !(latest.siteCoordinates || "").trim();
+      if (!force && !stillAuto) return;
+      const d = aerialViewConfig.geocodeAutofill.decimals;
+      const coords = `${data.lat.toFixed(d)}, ${data.lng.toFixed(d)}`;
+      if (coords === latest.siteCoordinates && latest.siteCoordinatesAuto === true) return;
+      updateProjectInfoSyncedRef.current({ ...latest, siteCoordinates: coords, siteCoordinatesAuto: true });
+    } catch {
+      setGeocodeStatus("notfound");
+    }
+  };
+  useEffect(() => {
+    if (!coordsAutoFill || !projectInfo.address?.trim() || !(projectInfo.city?.trim() || projectInfo.zip?.trim())) return;
+    const t = setTimeout(() => lookupSiteCoordinates(geocodeAddress), aerialViewConfig.geocodeAutofill.debounceMs);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [geocodeAddress, coordsAutoFill]);
+
   // Jumps straight to Input Tab > General Inputs > Site Conditions > Maximum Temperature — used
   // by Wire Sizer's read-only Ambient Temp field when it's still empty, instead of just telling
   // the user where to go and leaving them to find it themselves.
@@ -1675,6 +2204,79 @@ export default function App() {
     }));
     updateLayouts(updated, false);
   };
+
+  // Shared UI for the Client Logo / Company Logo cards' library controls in Template Details — a
+  // dropdown to load a previously saved logo, a name+Save control to add the currently active
+  // image, and the saved list itself with delete buttons. Client Logo and Company Logo are
+  // otherwise identical in shape (one active Data URI + aspect ratio on ProjectInfo), so this is
+  // the one place that logic lives instead of duplicating it per card.
+  const renderLogoLibraryControls = (
+    activeImage: string | undefined,
+    activeAspectRatio: number | undefined,
+    library: LogoLibraryEntry[] | undefined,
+    newName: string,
+    setNewName: (v: string) => void,
+    onApply: (entry: LogoLibraryEntry) => void,
+    onSave: (entry: LogoLibraryEntry) => void,
+    onDelete: (id: string) => void,
+    keyPrefix: string
+  ) => (
+    <>
+      {(library?.length ?? 0) > 0 && (
+        <select
+          value=""
+          onChange={(e) => {
+            const entry = library?.find(x => x.id === e.target.value);
+            if (entry) onApply(entry);
+          }}
+          className="w-full bg-surface-2 border border-border focus:border-accent px-2 py-1.5 rounded-lg text-ink focus:outline-none text-[11px] font-mono"
+        >
+          <option value="">Use a saved logo…</option>
+          {library!.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+        </select>
+      )}
+      {activeImage && (
+        <div className="flex items-center gap-1.5">
+          <input
+            type="text"
+            placeholder="Name to save as…"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            className="flex-1 bg-surface-2 border border-border focus:border-accent px-2 py-1 rounded-lg text-ink focus:outline-none text-[11px] font-mono"
+          />
+          <button
+            type="button"
+            disabled={!newName.trim()}
+            onClick={() => {
+              onSave({ id: `logo-${Date.now()}`, name: newName.trim(), image: activeImage, aspectRatio: activeAspectRatio });
+              setNewName("");
+            }}
+            className="px-2 py-1 bg-ok-tint hover:bg-ok/15 border border-ok/60 text-ok rounded-lg text-[10px] font-mono font-bold disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+          >
+            Save to Library
+          </button>
+        </div>
+      )}
+      {(library?.length ?? 0) > 0 && (
+        <div className="space-y-1">
+          {library!.map(entry => (
+            <div key={entry.id} className="flex items-center gap-1.5 p-1 rounded-lg border border-border bg-surface-2/60">
+              <img src={entry.image} alt={entry.name} className="w-6 h-6 object-contain bg-white rounded shrink-0" />
+              <span className="flex-1 truncate text-[10px] text-ink-muted">{entry.name}</span>
+              <button
+                type="button"
+                onClick={() => requestDeleteConfirm(`${keyPrefix}:${entry.id}`, () => onDelete(entry.id))}
+                title={confirmDeleteKey === `${keyPrefix}:${entry.id}` ? "Click again to confirm" : "Delete from library"}
+                className={`rounded shrink-0 p-1 transition-all ${confirmDeleteKey === `${keyPrefix}:${entry.id}` ? "text-danger bg-danger-tint" : "text-ink-muted hover:text-danger"}`}
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  );
 
   // Full Revision History table (add/edit/remove rows) — shared between the Template Manager's
   // Revision History category and General Inputs so both surfaces show/edit the exact same rows
@@ -1787,11 +2389,12 @@ export default function App() {
   const saveLispWithProject = async (updatedLayouts: LayoutConfig[], info: ProjectInfo) => {
     setSaveStatus("saving");
     try {
-      const code = generateAutoLispCode(updatedLayouts, info);
+      const code = generateAutoLispCode(updatedLayouts, info, appMode === "developer");
+      const images = collectProjectImages(updatedLayouts, info);
       const response = await fetch("/api/save-lisp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code })
+        body: JSON.stringify({ code, images })
       });
       if (response.ok) {
         setSaveStatus("saved");
@@ -1843,6 +2446,7 @@ export default function App() {
     persistProjectsList(snapshotActiveProject(savedProjects));
     setActiveProject(`proj-${Date.now()}`);
     setAdminViewingModuleId(null);
+    setAdminViewingRole(null);
     const newProjectInfo: ProjectInfo = { ...BLANK_PROJECT_INFO, projectName: name.trim() || "Untitled Project" };
     setLayouts(DEFAULT_LAYOUTS_CONFIG);
     setProjectInfo(newProjectInfo);
@@ -1854,12 +2458,34 @@ export default function App() {
     setShowProjectsMenu(false);
   };
 
+  // Creates a project from a parsed .lsp import (see src/utils/lispParser.ts) — same save path as
+  // handleNewProject, just seeded from `imported` instead of a blank slate. Any ProjectInfo field
+  // the parser didn't recover falls back to BLANK_PROJECT_INFO rather than leaking `undefined`
+  // into a controlled input.
+  const handleImportedProject = (name: string, imported: ParsedLispImport) => {
+    persistProjectsList(snapshotActiveProject(savedProjects));
+    setActiveProject(`proj-${Date.now()}`);
+    setAdminViewingModuleId(null);
+    setAdminViewingRole(null);
+    const mergedInfo: ProjectInfo = { ...BLANK_PROJECT_INFO, ...imported.projectInfo, projectName: name.trim() || "Untitled Project" };
+    const mergedLayouts = imported.layouts.length > 0 ? imported.layouts : DEFAULT_LAYOUTS_CONFIG;
+    setLayouts(mergedLayouts);
+    setProjectInfo(mergedInfo);
+    try {
+      localStorage.setItem("bricscad_layouts_config", JSON.stringify(mergedLayouts));
+      localStorage.setItem("bricscad_project_info", JSON.stringify(mergedInfo));
+    } catch {}
+    saveLispWithProject(mergedLayouts, mergedInfo);
+    setShowProjectsMenu(false);
+  };
+
   // Switches to a different saved project — the one currently open is saved first so nothing is
   // lost, then the picked project's own layouts/projectInfo become the live state.
   const handleLoadProject = (project: SavedProject) => {
     persistProjectsList(snapshotActiveProject(savedProjects));
     setActiveProject(project.id);
     setAdminViewingModuleId(null);
+    setAdminViewingRole(null);
     setLayouts(project.layouts);
     setProjectInfo(project.projectInfo);
     try {
@@ -1875,26 +2501,110 @@ export default function App() {
     try { localStorage.setItem("bricscad_app_mode", mode); } catch {}
   };
 
-  // Switching INTO Developer Mode snaps the active project to whichever saved project is named
-  // "TEST", if one exists. Deliberately does NOT create one when none exists — it used to
-  // (handleNewProject("TEST")), which meant deleting the TEST project never stuck: the very next
-  // time Developer Mode was entered, it silently got rebuilt. Now a missing TEST project just
-  // blocks the switch with an explanation instead of fighting the deletion.
+  // Developer Mode doesn't need a dedicated project — it's just a sandboxed dev/testing
+  // interface, and whichever project happens to be active stays active, including its own
+  // project-prefixed command names (see cmdPrefix in generateAutoLispCode). Dropping back to
+  // Developer Mode also logs out whichever admin was active, so returning to that admin's own
+  // link later always re-prompts for a password rather than silently reusing the old session.
   const enterDeveloperMode = () => {
-    if (projectInfo.projectName?.trim().toUpperCase() !== "TEST") {
-      const existingTest = savedProjects.find(p => p.name.trim().toUpperCase() === "TEST");
-      if (existingTest) {
-        handleLoadProject(existingTest);
-      } else {
-        window.alert('No project named "TEST" exists. Switch to Admin Mode and create one (New Project → name it TEST) first.');
-        return;
-      }
-    }
     setAppMode("developer");
+    setLoggedInAdminPersisted(null);
+  };
+
+  // Creates a new Admin Account and returns its shareable login link (yoursite.com/a/<slug>) —
+  // same name -> slug minting as generateTesterLink above, just against /api/admins.
+  const generateAdminLink = async (name: string, password: string, moduleId: string): Promise<string | null> => {
+    const base = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    if (!base) return null;
+    const suffix = Math.random().toString(36).slice(2, 8);
+    const slug = `${base}-${suffix}`;
+    try {
+      const res = await fetch("/api/admins", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name.trim(), password, slug, moduleId })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { setManageAdminsError(data.error || "Couldn't add this admin."); return null; }
+      await loadAdminAccounts();
+      return `${await resolveShareOrigin()}/a/${slug}`;
+    } catch {
+      setManageAdminsError("Couldn't reach the server.");
+      return null;
+    }
+  };
+
+  // Admin Accounts CRUD (Manage Admins modal, Developer Mode only) — mirrors the Users
+  // (generateTesterLink/handleUpdateTester) add/edit pattern but against /api/admins.
+  const handleAddAdmin = async () => {
+    if (!newAdminName.trim()) { setManageAdminsError("Name is required."); return; }
+    if (newAdminPassword.length < 4) { setManageAdminsError("Password must be at least 4 characters."); return; }
+    setManageAdminsError(null);
+    const link = await generateAdminLink(newAdminName, newAdminPassword, newAdminModuleId);
+    if (!link) return;
+    await copyTextToClipboard(link);
+    window.alert(`Link for ${newAdminName.trim()} (copied to clipboard):\n${link}`);
+    setNewAdminName("");
+    setNewAdminPassword("");
+    setNewAdminModuleId("");
+  };
+
+  const handleCopyAdminLink = async (a: AdminAccount) => {
+    const link = `${await resolveShareOrigin()}/a/${a.slug}`;
+    await copyTextToClipboard(link);
+    window.alert(`Link for ${a.name} (copied to clipboard):\n${link}`);
+  };
+
+  const handleStartEditAdmin = (a: AdminAccount) => {
+    setEditingAdminId(a.id);
+    setEditAdminName(a.name);
+    setEditAdminPassword("");
+    setEditAdminModuleId(a.moduleId || "");
+    setManageAdminsError(null);
+  };
+
+  const handleSaveEditAdmin = async () => {
+    if (!editingAdminId) return;
+    if (!editAdminName.trim()) { setManageAdminsError("Name is required."); return; }
+    setManageAdminsError(null);
+    try {
+      const body: { name: string; password?: string; moduleId: string } = { name: editAdminName.trim(), moduleId: editAdminModuleId };
+      if (editAdminPassword) body.password = editAdminPassword;
+      const res = await fetch(`/api/admins/${editingAdminId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { setManageAdminsError(data.error || "Couldn't save changes."); return; }
+      setEditingAdminId(null);
+      setEditAdminPassword("");
+      loadAdminAccounts();
+    } catch {
+      setManageAdminsError("Couldn't reach the server.");
+    }
+  };
+
+  const handleDeleteAdmin = async (id: string) => {
+    await fetch(`/api/admins/${id}`, { method: "DELETE" }).catch(() => {});
+    if (loggedInAdmin?.id === id) setLoggedInAdminPersisted(null);
+    loadAdminAccounts();
   };
 
   const handleDeleteProject = (id: string) => {
     persistProjectsList(savedProjects.filter(p => p.id !== id));
+  };
+
+  const handleArchiveProject = (id: string, archived: boolean) => {
+    persistProjectsList(savedProjects.map(p => (p.id === id ? { ...p, archived } : p)));
+  };
+
+  // Explicit manual save — folds the live project into savedProjects right now, instead of
+  // waiting for the next New/Load/Import to snapshot it (see snapshotActiveProject above).
+  const handleSaveProject = () => {
+    persistProjectsList(snapshotActiveProject(savedProjects));
+    setProjectSaveStatus("saved");
+    setTimeout(() => setProjectSaveStatus("idle"), 2000);
   };
 
   // Renaming updates BOTH the list entry's display name AND its projectInfo.projectName —
@@ -1917,7 +2627,7 @@ export default function App() {
   };
 
   // Generate codes on the fly
-  const generatedLisp = generateAutoLispCode(layouts, projectInfo);
+  const generatedLisp = generateAutoLispCode(layouts, projectInfo, appMode === "developer");
 
   const activeCode = generatedLisp;
   const activeFileName = "generate_sheets.lsp";
@@ -1964,9 +2674,43 @@ export default function App() {
     return list;
   };
 
+  // Keeps the project's sheet ORDER correct regardless of where in the array a new sheet actually
+  // got appended (Sheet Manager's "Add Sheet", PanelLoadSchedule/VoltageDropSchedule's own quick-add
+  // controls, and the Load Schedule/Voltage Drop overflow auto-flow all just push to the end) — two
+  // rules: (1) SS/Spec Sheet entries always sort last, after every other sheet, and (2) E-03.x
+  // continuation sheets stay grouped immediately after E-03 (or E-03.1 if there's no plain E-03),
+  // in ascending numeric order, instead of possibly landing after an SS sheet or anywhere else a
+  // naive append could strand them. Runs every time through updateLayouts below, so it's a no-op
+  // whenever the order is already correct — cheap enough (a handful of sheets) not to matter.
+  const reorderLayouts = (list: LayoutConfig[]): LayoutConfig[] => {
+    const isSS = (name: string) => name === "SS" || /^SS(-?\d+)?$/.test(name) || name.startsWith("SS-TEMP-");
+    const ss = list.filter(l => isSS(l.name));
+    const nonSS = list.filter(l => !isSS(l.name));
+
+    const isE03x = (name: string) => /^E-03\.\d+$/.test(name);
+    const e03xSheets = nonSS.filter(l => isE03x(l.name)).sort((a, b) => {
+      const na = parseInt(a.name.split(".")[1], 10);
+      const nb = parseInt(b.name.split(".")[1], 10);
+      return na - nb;
+    });
+    let ordered = nonSS;
+    if (e03xSheets.length > 0) {
+      const withoutE03x = nonSS.filter(l => !isE03x(l.name));
+      const e03Idx = withoutE03x.findIndex(l => l.name === "E-03");
+      const insertAt = e03Idx >= 0 ? e03Idx + 1 : withoutE03x.length;
+      ordered = [...withoutE03x.slice(0, insertAt), ...e03xSheets, ...withoutE03x.slice(insertAt)];
+    }
+
+    return [...ordered, ...ss];
+  };
+
+  // Every layout edit, from any tab, re-derives Wire Size / Load Schedule / Voltage Drop from
+  // Equipment Details across ALL sheets (see calcSync.ts) — unless the project is in manual sync
+  // mode, where only the Refresh Now button (refreshCalcsFromEquipment) does it.
   const updateLayouts = (updated: LayoutConfig[], shouldSaveToDisk = true) => {
     pushUndoSnapshot(layouts, projectInfo);
-    const adjusted = applyAutoSheetTitles(adjustLayoutNames(updated));
+    const synced = projectInfo.calcSyncMode === "manual" ? updated : syncCalcsFromEquipment(updated, projectInfo.maxAmbientTemp).layouts;
+    const adjusted = applyAutoSheetTitles(reorderLayouts(adjustLayoutNames(synced)));
     setLayouts(adjusted);
     try { localStorage.setItem("bricscad_layouts_config", JSON.stringify(adjusted)); } catch {}
     if (shouldSaveToDisk) {
@@ -1974,11 +2718,20 @@ export default function App() {
     }
   };
 
-  const saveLispToDisk = async (updatedLayouts: LayoutConfig[]) => {
+  // Electrical sub-nav's Refresh Now — forces the equipment sync even in manual sync mode.
+  const refreshCalcsFromEquipment = () => {
+    const { layouts: synced, changed } = syncCalcsFromEquipment(layouts, projectInfo.maxAmbientTemp);
+    if (changed) updateLayouts(synced);
+  };
+
+  const saveLispToDisk = async (rawLayouts: LayoutConfig[]) => {
     setSaveStatus("saving");
+    // Components pass the array they handed to updateLayouts, i.e. before the equipment sync —
+    // apply it here too so the saved .lsp matches what every tab now shows (no-op when synced).
+    const updatedLayouts = projectInfo.calcSyncMode === "manual" ? rawLayouts : syncCalcsFromEquipment(rawLayouts, projectInfo.maxAmbientTemp).layouts;
     try {
-      const code = generateAutoLispCode(updatedLayouts, projectInfo);
-      const images = collectProjectImages(updatedLayouts);
+      const code = generateAutoLispCode(updatedLayouts, projectInfo, appMode === "developer");
+      const images = collectProjectImages(updatedLayouts, projectInfo);
       const response = await fetch("/api/save-lisp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2002,15 +2755,34 @@ export default function App() {
   // happens to be visited. This runs the same per-sheet sync across EVERY sheet on any E-03
   // Equipment Details change, so exported LISP/PDF output never depends on which tabs were opened.
   const e03NodesKey = JSON.stringify(layouts.find(l => l.name === "E-03")?.sldEquipment?.nodes || []);
+  // Tracks the previous run's linkable (panel/subPanel) node IDs so a node deleted mid-session can
+  // be told apart from one that was already gone before this effect ever ran — only a node that
+  // JUST disappeared prunes its Load Schedule panel below. A panel already orphaned from an older
+  // session is left alone here (its tab is already gone from the editor with no way to relink or
+  // delete it from the UI, but silently deleting old saved panel data the moment the project
+  // loads would be a surprise) — reported 2026-08-13: a stale linkedEquipmentNodeId left a
+  // "MAIN DISTRIBUTION PANEL" schedule permanently at 0 circuits/0 load, still rendering into the
+  // BricsCAD sheet as an all-zero table with no way to fix it from the app.
+  const prevLinkableNodeIdsRef = useRef<Set<string> | null>(null);
   useEffect(() => {
     const e03Nodes = layouts.find(l => l.name === "E-03")?.sldEquipment?.nodes || [];
     const linkablePanelNodes = e03Nodes.filter(n => n.kind === "panel" || n.kind === "subPanel");
+    const linkableIds = new Set(linkablePanelNodes.map(n => n.id));
+    const removedIds = prevLinkableNodeIdsRef.current
+      ? [...prevLinkableNodeIdsRef.current].filter(id => !linkableIds.has(id))
+      : [];
+    prevLinkableNodeIdsRef.current = linkableIds;
+
     const allPanels = getAllLoadSchedulePanels(layouts);
     let anyChanged = false;
     const updated = layouts.map(l => {
       const panels = getLoadSchedulePanels(l);
       if (panels.length === 0) return l;
-      const { panels: syncedPanels, changed } = syncLoadSchedulePanels(panels, linkablePanelNodes, e03Nodes, allPanels);
+      const prunedPanels = removedIds.length > 0
+        ? panels.filter(p => !removedIds.includes(p.linkedEquipmentNodeId || ""))
+        : panels;
+      const { panels: syncedPanels, changed: syncChanged } = syncLoadSchedulePanels(prunedPanels, linkablePanelNodes, e03Nodes, allPanels);
+      const changed = syncChanged || prunedPanels.length !== panels.length;
       if (!changed) return l;
       anyChanged = true;
       return { ...l, loadSchedulePanels: syncedPanels, loadSchedulePanel: undefined };
@@ -2021,6 +2793,44 @@ export default function App() {
     saveLispToDisk(updated);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [e03NodesKey]);
+
+  // Strip the retired auto-seeded E-03 starter notes (retiredNotes.json) from any saved sheet —
+  // covers every load path (localStorage, saved/server/tester projects) since they all land in
+  // `layouts`. A text that's also in the Notes Library is kept, so it can still be picked on purpose.
+  useEffect(() => {
+    const libraryTexts = new Set((projectInfo.notesLibrary || []).map(t => t.trim()));
+    const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const retired = retiredNotesConfig.notes
+      .filter(t => !libraryTexts.has(t.trim()))
+      .map(t => new RegExp(`^${escape(t).replace(escape("{CODE_YEAR}"), ".+?")}$`));
+    if (retired.length === 0) return;
+    const clean = (text?: string) => {
+      if (!text) return text;
+      const items = parseNotesItems(text);
+      const kept = items.filter(i => !retired.some(r => r.test(i.text.trim())));
+      return kept.length === items.length ? text : formatNotesContent(kept);
+    };
+    let anyChanged = false;
+    const updated = layouts.map(l => {
+      let changed = false;
+      const blocks = (l.blocks || []).map(b => {
+        if (!b.name.toUpperCase().includes("NOTE")) return b;
+        const textContent = clean(b.textContent);
+        const textContentCec = clean(b.textContentCec);
+        if (textContent === b.textContent && textContentCec === b.textContentCec) return b;
+        changed = true;
+        return { ...b, textContent, textContentCec };
+      });
+      if (!changed) return l;
+      anyChanged = true;
+      return { ...l, blocks };
+    });
+    if (!anyChanged) return;
+    setLayouts(updated);
+    try { localStorage.setItem("bricscad_layouts_config", JSON.stringify(updated)); } catch {}
+    saveLispToDisk(updated);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layouts, projectInfo.notesLibrary]);
 
   const handleCopyCode = () => {
     navigator.clipboard.writeText(activeCode);
@@ -2043,7 +2853,7 @@ export default function App() {
   // a PDF) — needs to be run on whichever machine actually has BricsCAD installed, alongside the
   // .lsp from handleDownloadLisp above (same project slug, so the filenames line up).
   const handleDownloadPythonController = () => {
-    const code = generatePythonController(projectInfo);
+    const code = generatePythonController(projectInfo, appMode === "developer");
     const blob = new Blob([code], { type: "text/x-python" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -2053,19 +2863,50 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
+  // One-click alternative to the DWG Script download above — since this dev server runs on the
+  // same machine BricsCAD is installed on (a local single-user tool, not hosted), it can drive
+  // BricsCAD itself via /api/open-in-bricscad instead of making the user download a script and
+  // run it in a terminal. Just loads generate_sheets.lsp and runs this project's command; doesn't
+  // save a .dwg or publish a PDF (use DWG Script for that). Saves to disk first so whatever's
+  // loaded is never stale.
+  const handleOpenInBricscad = async () => {
+    setOpenInBricscadStatus("opening");
+    setOpenInBricscadError(null);
+    try {
+      await saveLispToDisk(layouts);
+      const mainCommand = projectMainCommand(projectInfo.projectName, appMode === "developer");
+      const response = await fetch("/api/open-in-bricscad", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mainCommand })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) {
+        setOpenInBricscadStatus("opened");
+        setTimeout(() => setOpenInBricscadStatus("idle"), 2500);
+      } else {
+        setOpenInBricscadStatus("error");
+        setOpenInBricscadError(data.error || "Failed to open in BricsCAD");
+      }
+    } catch (err: any) {
+      setOpenInBricscadStatus("error");
+      setOpenInBricscadError(err?.message || "Failed to open in BricsCAD");
+    }
+  };
+
   // Settings > UAT Report's "Export CSV" — same Blob/download pattern as handleDownloadLisp
   // above, just text/csv instead of text/plain. Exports whatever's CURRENTLY FILTERED (by
   // User/Project), not every row — an admin who's already narrowed the table to one user almost
   // certainly wants that subset, not the whole table. One CSV row per project, one column per
-  // entity (Pass/Fail/blank-if-not-reviewed), matching the table exactly.
+  // checklist item (Pass/Fail/blank-if-not-reviewed), matching the table exactly.
   const csvEscape = (v: string) => `"${v.replace(/"/g, '""')}"`;
-  const handleExportEntityReportCsv = (rows: typeof filteredProjectInfoRows, columns: typeof projectInfoEntityColumns) => {
-    const header = ["User", "Project Name", ...columns.map(c => `${c.sheet} — ${c.block}`), "Last Updated"];
+  const handleExportEntityReportCsv = (rows: typeof filteredProjectInfoRows, columns: typeof projectInfoChecklistColumns) => {
+    const header = ["User", "Project Name", ...columns.map(c => c.label), "Last Updated"];
     const lines: string[][] = [header];
     rows.forEach(r => {
       const cells = columns.map(c => {
-        const entry = r.blockStatus.find(b => b.sheet === c.sheet && b.block === c.block);
-        return entry?.uatStatus === "pass" ? "Pass" : entry?.uatStatus === "fail" ? "Fail" : "";
+        const status = c.kind === "tab" ? r.tabFeedback[c.id]?.status : r.entityFeedback[c.id]?.status;
+        return status === "pass" ? "Pass" : status === "fail" ? "Fail" : "";
       });
       lines.push([r.user, r.projectName, ...cells, r.updatedAt]);
     });
@@ -2225,22 +3066,27 @@ export default function App() {
     }
   };
 
+  // A logged-in Admin Account (/a/<slug> login) carries its own moduleId restriction, independent
+  // of adminViewingModuleId (which is about the root admin PREVIEWING a specific tester's project
+  // instead). "" (Full Access, the default) means unrestricted, same convention as the server.
+  const loggedInAdminModuleId = (adminSlug && loggedInAdmin?.slug === adminSlug && loggedInAdmin.moduleId) ? loggedInAdmin.moduleId : null;
   // Which workspace tabs are visible, resolved from the assigned module — a real tester's own
-  // module (testerModuleId), OR an admin currently previewing a specific user's project from
-  // Settings > Users (adminViewingModuleId, set by handleLoadServerProject) sees that same
-  // restricted set. Falls back to the catalog's own first module (not a hardcoded tab list) if the
-  // module catalog hasn't loaded yet or the moduleId isn't found in it, so this degrades to
-  // whatever the first real module currently is instead of a frozen list that drifts out of sync
-  // as uatModules.json changes (see getDefaultModuleId in server.ts for the same fix on the save
-  // side). null (plain admin, no user's project open) means unrestricted — every tab shows.
-  const restrictedModuleId = testerSlug ? testerModuleId : adminViewingModuleId;
-  const testerVisibleTabs = (testerSlug || adminViewingModuleId)
+  // module (testerModuleId), an admin currently previewing a specific user's project from
+  // Settings > Users (adminViewingModuleId, set by handleLoadServerProject), or a logged-in Admin
+  // Account's own module (loggedInAdminModuleId) — all three see that module's restricted set.
+  // Falls back to the catalog's own first module (not a hardcoded tab list) if the module catalog
+  // hasn't loaded yet or the moduleId isn't found in it, so this degrades to whatever the first
+  // real module currently is instead of a frozen list that drifts out of sync as uatModules.json
+  // changes (see getDefaultModuleId in server.ts for the same fix on the save side). null (plain
+  // admin, no user's project open, OR isRoleAdmin) means unrestricted — every tab shows.
+  const restrictedModuleId = testerSlug ? testerModuleId : (adminViewingModuleId || loggedInAdminModuleId);
+  const testerVisibleTabs = (testerSlug || adminViewingModuleId || loggedInAdminModuleId) && !isRoleAdmin
     ? (uatModules.find(m => m.id === restrictedModuleId)?.visibleTabs || uatModules[0]?.visibleTabs || [])
     : null;
   // Sub-tab restrictions within an already-visible parent tab (see UAT_MODULE_SUB_TAB_OPTIONS) —
   // isSubTabVisible returns true unconditionally once the admin isn't previewing anyone's project,
   // so none of the sub-nav bars below need a separate "am I a tester" branch.
-  const testerVisibleSubTabs = (testerSlug || adminViewingModuleId)
+  const testerVisibleSubTabs = (testerSlug || adminViewingModuleId || loggedInAdminModuleId) && !isRoleAdmin
     ? (uatModules.find(m => m.id === restrictedModuleId)?.visibleSubTabs || uatModules[0]?.visibleSubTabs || {})
     : null;
   const isSubTabVisible = (parentId: string, subId: string) => {
@@ -2248,13 +3094,29 @@ export default function App() {
     const restricted = testerVisibleSubTabs[parentId];
     return !restricted || restricted.includes(subId);
   };
-
+  // A top-level tab button shows only if the module allows it AND the tester hasn't personally
+  // hidden it (testerHiddenTabs, Tester Settings) — the two gates are independent; hiding one here
+  // never grants/denies module access, it only declutters this one tester's own tab bar.
+  const isTabShown = (id: string) => (!testerVisibleTabs || testerVisibleTabs.includes(id)) && !testerHiddenTabs.includes(id);
+  const toggleTesterHiddenTab = (id: string, hidden: boolean) => {
+    const allowedIds = testerVisibleTabs || workspaceTabsConfig.map(t => t.id);
+    const currentlyShown = allowedIds.filter(t => !testerHiddenTabs.includes(t));
+    // Refuses to hide the last remaining visible tab — a tester with zero clickable tabs would
+    // have no way back into the app (and no way to reopen this Settings panel either).
+    if (hidden && currentlyShown.length <= 1 && currentlyShown.includes(id)) return;
+    const next = hidden ? [...testerHiddenTabs, id] : testerHiddenTabs.filter(t => t !== id);
+    setTesterHiddenTabs(next);
+    if (hidden && activeWorkspaceTab === id) {
+      const fallback = allowedIds.find(t => t !== id && !next.includes(t));
+      if (fallback) setActiveWorkspaceTab(fallback as typeof WORKSPACE_TABS[number]);
+    }
+  };
   // Same correction as the activeWorkspaceTab effect above, one level down — whichever sub-tab
   // happens to be active within each parent tab (freshly defaulted, or restored from
   // localStorage) might not be one the restricted module allows. Jumps each of the four sub-tab
   // state groups onto their own first-allowed option once the module/catalog are known.
   useEffect(() => {
-    if (!testerSlug && !adminViewingModuleId) return;
+    if ((!testerSlug && !adminViewingModuleId && !loggedInAdminModuleId) || isRoleAdmin) return;
     const mod = uatModules.find(m => m.id === restrictedModuleId) || uatModules[0];
     if (!mod) return;
     const firstAllowed = (parentId: string, options: { id: string }[]) => {
@@ -2271,10 +3133,68 @@ export default function App() {
     const nextBlocks = firstAllowed("blocks", UAT_MODULE_SUB_TAB_OPTIONS.blocks);
     if (nextBlocks && !isSubTabVisible("blocks", activeSheetSlide)) setActiveSheetSlide(nextBlocks as typeof activeSheetSlide);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [testerSlug, testerModuleId, uatModules]);
+  }, [testerSlug, testerModuleId, loggedInAdminModuleId, uatModules]);
+
+  // An /a/<slug> visit that hasn't logged in yet gets ONLY this login screen — never the main
+  // app shell below, regardless of what appMode/loggedInAdmin happen to be in this browser's
+  // localStorage from some other session (see isAdminLinkAuthed above).
+  if (adminSlug && !isAdminLinkAuthed) {
+    return (
+      <div className="h-screen bg-page text-ink font-sans flex items-center justify-center p-4">
+        <form
+          onSubmit={e => { e.preventDefault(); handleAdminLinkLogin(); }}
+          className="bg-surface-2 border border-border/80 rounded-2xl w-full max-w-sm shadow-2xl overflow-hidden font-mono text-xs"
+        >
+          <div className="flex items-center justify-center gap-2 p-5 border-b border-border bg-surface-2/60 text-accent font-bold">
+            <Lock className="w-5 h-5" />
+            <span className="text-sm">Admin Login</span>
+          </div>
+
+          <div className="p-5 space-y-3">
+            {adminLinkNotFound ? (
+              <p className="text-danger leading-snug">This admin link isn&apos;t valid — check the URL or ask for a new one.</p>
+            ) : (
+              <>
+                <p className="text-ink-muted">
+                  Log in as <span className="text-ink font-bold">{adminLinkAccountName || "…"}</span>
+                </p>
+                <div>
+                  <label className="block text-[10px] text-ink-muted uppercase mb-1">Password</label>
+                  <input
+                    type="password"
+                    autoFocus
+                    value={adminLinkPassword}
+                    onChange={e => setAdminLinkPassword(e.target.value)}
+                    className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-2 rounded text-ink"
+                  />
+                </div>
+                {adminLinkError && <p className="text-danger">{adminLinkError}</p>}
+              </>
+            )}
+          </div>
+
+          {!adminLinkNotFound && (
+            <div className="p-4 border-t border-border bg-surface-2 flex justify-end">
+              <Button variant="ok" type="submit" disabled={adminLinkSubmitting || !adminLinkAccountName} className="inline-flex items-center gap-1.5 shadow-md">
+                <Lock className="w-4 h-4" />
+                {adminLinkSubmitting ? "Checking..." : "Log In"}
+              </Button>
+            </div>
+          )}
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div className="h-screen bg-page text-ink font-sans flex flex-col selection:bg-accent/30 selection:text-white overflow-hidden">
+      {/* Defaults Library option lists for free-text fields (input list="lib-<key>") — rendered
+          once here so General Inputs and Sheet Manager share them. Hidden values are left out. */}
+      {LIBRARY_DATALIST_KEYS.map(key => (
+        <datalist key={key} id={`lib-${key}`}>
+          {(projectInfo.defaultsLibrary?.[key] || []).filter(v => v && !(projectInfo.defaultsLibraryHidden?.[key] || []).includes(v)).map(v => <option key={v} value={v} />)}
+        </datalist>
+      ))}
 
       {/* Sleek Top Header */}
       <header className="relative z-40 flex flex-col md:flex-row items-start md:items-center justify-between border-b border-border p-3.5 md:px-6 bg-surface shrink-0 shadow-xs">
@@ -2285,11 +3205,13 @@ export default function App() {
           <div
             onClick={!testerSlug ? () => setShowToolsSidebar(true) : undefined}
             title={!testerSlug ? "Project tools — New Project, Projects, Project Status, Settings" : undefined}
-            className={`w-9 h-9 rounded-lg flex items-center justify-center font-bold text-lg shadow-md select-none bg-accent text-white transition-all ${
+            className={`w-9 h-9 rounded-lg flex items-center justify-center font-bold text-lg shadow-md select-none overflow-hidden transition-all ${
+              headerMascotSrc ? "bg-white" : "bg-accent text-white"
+            } ${
               !testerSlug ? "cursor-pointer hover:brightness-110 active:scale-95" : ""
             }`}
           >
-            B
+            {headerMascotSrc ? <img src={headerMascotSrc} alt="" draggable={false} className="w-full h-full object-contain" /> : "B"}
           </div>
           <div className="min-w-0">
             <h1 className="text-base md:text-lg font-display font-semibold tracking-tight text-ink flex items-center gap-2">
@@ -2297,9 +3219,9 @@ export default function App() {
             </h1>
             <p
               className="text-[11px] font-mono font-semibold text-accent truncate max-w-[260px]"
-              title={projectInfo.projectName?.trim() || "Untitled Project"}
+              title={appMode === "developer" ? "Developer Mode" : (projectInfo.projectName?.trim() || "Untitled Project")}
             >
-              {projectInfo.projectName?.trim() || "Untitled Project"}
+              {appMode === "developer" ? "Developer Mode" : (projectInfo.projectName?.trim() || "Untitled Project")}
             </p>
           </div>
         </div>
@@ -2335,6 +3257,49 @@ export default function App() {
             </button>
           </div>
 
+          {/* Open in BricsCAD button — lives in the persistent header (not the LISP Code tab)
+              so it's reachable from any tab without switching away from what you're editing. */}
+          {openInBricscadStatus !== "idle" && (
+            <span className={`px-2 py-0.5 text-[9px] rounded font-mono ${
+              openInBricscadStatus === "opening" ? "bg-gold/10 text-gold border border-gold/20" :
+              openInBricscadStatus === "opened" ? "bg-ok/10 text-ok border border-ok/20" :
+              "bg-danger/10 text-danger border-danger/20"
+            }`}>
+              {openInBricscadStatus === "opening" ? "Opening..." :
+               openInBricscadStatus === "opened" ? "Opened!" :
+               "Failed"}
+            </span>
+          )}
+          <Button
+            variant="ok"
+            onClick={handleOpenInBricscad}
+            disabled={openInBricscadStatus === "opening"}
+            className="inline-flex items-center gap-1.5"
+            title={openInBricscadStatus === "error" && openInBricscadError ? openInBricscadError : "Saves to disk, then loads generate_sheets.lsp directly into a running (or freshly launched) local BricsCAD and runs this project's command — requires BricsCAD and Python (pywin32) installed on this machine"}
+          >
+            <Rocket className="w-3.5 h-3.5" />
+            <span>Open in BricsCAD</span>
+          </Button>
+
+          {/* Save Project — Admin Mode only, folds the live project into the Projects list right
+              now (see handleSaveProject) instead of waiting for the next New/Load/Import to do it. */}
+          {appMode === "admin" && !testerSlug && (
+            <>
+              {projectSaveStatus === "saved" && (
+                <span className="px-2 py-0.5 text-[9px] rounded font-mono bg-ok/10 text-ok border border-ok/20">Saved!</span>
+              )}
+              <Button
+                variant="primary"
+                onClick={handleSaveProject}
+                className="inline-flex items-center gap-1.5"
+                title="Saves this project's current data into your Projects list right now"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Save Project</span>
+              </Button>
+            </>
+          )}
+
           {testerSlug && (
             <div className="relative" ref={testerProjectsMenuRef}>
               <button
@@ -2360,6 +3325,14 @@ export default function App() {
                     className="w-full flex items-center gap-1.5 px-2 py-1.5 rounded text-accent hover:bg-accent-tint font-bold"
                   >
                     <Plus className="w-3 h-3" /> New Project
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setImportLspText(""); setImportResult(null); setImportParseError(null); setImportProjectNameDraft(""); setShowImportLispModal(true); setShowTesterProjectsMenu(false); }}
+                    title="Reconstruct a project from a previously generated .lsp file"
+                    className="w-full flex items-center gap-1.5 px-2 py-1.5 rounded text-accent hover:bg-accent-tint font-bold"
+                  >
+                    <Upload className="w-3 h-3" /> Import from .lsp
                   </button>
                   <div className="border-t border-border/60 my-1.5" />
                   {testerProjects.map(p => (
@@ -2390,6 +3363,20 @@ export default function App() {
                 </div>
               )}
             </div>
+          )}
+
+          {/* Tester Settings — testers have no Tools sidebar/Settings tab at all (that's
+              Developer/Admin-only), so this is their one entry point: theme + which of their own
+              allowed tabs to show (isTabShown/toggleTesterHiddenTab above). */}
+          {testerSlug && (
+            <button
+              type="button"
+              onClick={() => setShowTesterSettingsModal(true)}
+              title="Settings — theme, show/hide tabs"
+              className="flex items-center gap-1.5 px-3 py-2 bg-surface-2 border-1.5 border-[var(--tab-accent)] hover:bg-[var(--tab-accent)]/10 rounded-lg text-xs font-mono font-bold text-ink transition-all cursor-pointer"
+            >
+              <Settings className="w-3.5 h-3.5 text-[var(--tab-accent)]" />
+            </button>
           )}
 
           {/* Status indicator */}
@@ -2523,36 +3510,57 @@ export default function App() {
             </div>
 
             <div className="flex flex-col gap-2 p-3">
-              {/* MODE — Developer Mode sandboxes work to a single project named TEST (no New
-                  Project/Projects switching, Project Name locked); Admin Mode is the full app and
-                  additionally syncs the active project to the server so it appears in Settings >
-                  UAT Report alongside real testers. */}
-              <div className="flex items-center gap-1 rounded-lg p-1 bg-surface-2 border-1.5 border-[var(--tab-accent)] mb-1">
-                <button
-                  type="button"
-                  onClick={enterDeveloperMode}
-                  title="Sandbox to the TEST project only — no New Project/Projects, Project Name locked"
-                  className={`flex-1 px-2.5 py-1.5 rounded-md text-[11px] font-mono font-bold transition-all cursor-pointer ${
-                    appMode === "developer"
-                      ? "bg-[var(--tab-accent)] text-white shadow-md"
-                      : "text-[var(--tab-accent)] dark:text-white hover:bg-[var(--tab-accent)]/10"
-                  }`}
-                >
-                  Developer
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAppMode("admin")}
-                  title="Full app — create/switch projects, UAT sign-off syncs to Settings > UAT Report"
-                  className={`flex-1 px-2.5 py-1.5 rounded-md text-[11px] font-mono font-bold transition-all cursor-pointer ${
-                    appMode === "admin"
-                      ? "bg-[var(--tab-accent)] text-white shadow-md"
-                      : "text-[var(--tab-accent)] dark:text-white hover:bg-[var(--tab-accent)]/10"
-                  }`}
-                >
-                  Admin
-                </button>
-              </div>
+              {/* MODE — only shown on the root "/" instance (never on an /a/<slug> admin link,
+                  which has its own login screen and no reason to see "Developer" at all).
+                  Developer Mode is a sandboxed dev/testing interface (no New Project/Projects
+                  switching, no dedicated "TEST" project required) for whichever project is
+                  currently active; Admin Mode is the full app and additionally syncs the active
+                  project to the server so it appears in Settings > UAT Report alongside real
+                  testers. Admin is no longer reachable by clicking a button here — only by
+                  opening one of the links Manage Admins generates (see adminSlug/isAdminLinkAuthed
+                  above) — so "Admin" below is a plain status indicator, not a toggle. */}
+              {!adminSlug && (
+                <div className="flex items-center gap-1 rounded-lg p-1 bg-surface-2 border-1.5 border-[var(--tab-accent)] mb-1">
+                  <button
+                    type="button"
+                    onClick={enterDeveloperMode}
+                    title="Sandbox dev/testing interface — no New Project/Projects switching, no dedicated TEST project required"
+                    className={`flex-1 px-2.5 py-1.5 rounded-md text-[11px] font-mono font-bold transition-all cursor-pointer ${
+                      appMode === "developer"
+                        ? "bg-[var(--tab-accent)] text-white shadow-md"
+                        : "text-[var(--tab-accent)] dark:text-white hover:bg-[var(--tab-accent)]/10"
+                    }`}
+                  >
+                    Developer
+                  </button>
+                  <div
+                    title="Admin Mode is only reachable via an Admin Account's own link — create or copy one below"
+                    className={`flex-1 px-2.5 py-1.5 rounded-md text-[11px] font-mono font-bold text-center ${
+                      appMode === "admin"
+                        ? "bg-[var(--tab-accent)] text-white shadow-md"
+                        : "text-[var(--tab-accent)] dark:text-white opacity-60"
+                    }`}
+                  >
+                    Admin
+                  </div>
+                </div>
+              )}
+
+              {appMode === "admin" && loggedInAdmin && (
+                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 mb-1 rounded-lg bg-surface-2 border border-border text-[10px] font-mono">
+                  <span className="text-ink-muted truncate">
+                    Logged in as <span className="text-ink font-bold">{loggedInAdmin.name}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={enterDeveloperMode}
+                    className="text-ink-muted hover:text-danger font-bold shrink-0"
+                    title="Log out"
+                  >
+                    Log out
+                  </button>
+                </div>
+              )}
 
               {appMode !== "developer" && (
                 <>
@@ -2565,6 +3573,18 @@ export default function App() {
               >
                 <FilePlus className="w-3.5 h-3.5 text-[var(--tab-accent)]" />
                 <span>New Project</span>
+              </button>
+
+              {/* IMPORT FROM .LSP — reconstructs a project's fields from a previously generated
+                  .lsp file, for when the original saved project data was lost/overwritten. */}
+              <button
+                type="button"
+                onClick={() => { setImportLspText(""); setImportResult(null); setImportParseError(null); setImportProjectNameDraft(""); setShowImportLispModal(true); setShowToolsSidebar(false); }}
+                title="Reconstruct a project from a previously generated .lsp file"
+                className="flex items-center gap-1.5 px-3 py-2 bg-surface-2 border-1.5 border-[var(--tab-accent)] hover:bg-[var(--tab-accent)]/10 text-ink rounded-lg text-xs font-mono font-bold transition-all shadow-xs cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5 text-[var(--tab-accent)]" />
+                <span>Import from .lsp</span>
               </button>
 
               {/* PROJECTS — switch between every saved project */}
@@ -2616,10 +3636,10 @@ export default function App() {
                       </div>
                     )}
                     <p className="text-[10px] text-[var(--tab-accent)] uppercase px-2 py-1 font-bold mt-1.5">Saved Projects</p>
-                    {savedProjects.filter(p => p.id !== activeProjectId).length === 0 ? (
+                    {savedProjects.filter(p => p.id !== activeProjectId && !p.archived).length === 0 ? (
                       <p className="px-2 py-2 text-ink-muted italic leading-snug">No other saved projects yet. Click &quot;New Project&quot; to start one.</p>
                     ) : (
-                      savedProjects.filter(p => p.id !== activeProjectId).map(p => (
+                      savedProjects.filter(p => p.id !== activeProjectId && !p.archived).map(p => (
                         <div key={p.id} className="flex items-center justify-between gap-1 px-2 py-1.5 hover:bg-surface-2 rounded group">
                           {renamingProjectId === p.id ? (
                             <input
@@ -2701,15 +3721,26 @@ export default function App() {
                   de-emphasized, since there's no other nav path to them once the Tools sidebar
                   (which held the only route to Settings) is also hidden. */}
               <div className="tab-pill-container shrink-0">
-                {(!testerVisibleTabs || testerVisibleTabs.includes("sequence")) && (
-                  <button
-                    onClick={() => setActiveWorkspaceTab("sequence")}
-                    className={`tab-pill-btn ${activeWorkspaceTab === "sequence" ? "tab-active-layouts" : "tab-inactive"}`}
-                  >
-                    LAYOUTS
-                  </button>
-                )}
-                {(!testerVisibleTabs || testerVisibleTabs.includes("blocks")) && (
+                {/* Grouped tabs (workspaceTabGroups.json, e.g. USER INPUTS) — one top button per
+                    group, landing on the group's last-used visible sub-tab. */}
+                {WORKSPACE_TAB_GROUPS.map(group => {
+                  const shown = group.tabs.filter(isTabShown);
+                  if (shown.length === 0) return null;
+                  const active = group.tabs.includes(activeWorkspaceTab);
+                  return (
+                    <button
+                      key={group.id}
+                      onClick={() => {
+                        const last = lastGroupTab[group.id];
+                        setActiveWorkspaceTab((last && shown.includes(last) ? last : shown[0]) as typeof WORKSPACE_TABS[number]);
+                      }}
+                      className={`tab-pill-btn ${active ? "tab-active-layouts" : "tab-inactive"}`}
+                    >
+                      {group.label.toUpperCase()}
+                    </button>
+                  );
+                })}
+                {isTabShown("blocks") && (
                   <button
                     onClick={() => setActiveWorkspaceTab("blocks")}
                     className={`tab-pill-btn ${activeWorkspaceTab === "blocks" ? "tab-active-sheet-manager" : "tab-inactive"}`}
@@ -2717,23 +3748,7 @@ export default function App() {
                     SHEET MANAGER
                   </button>
                 )}
-                {(!testerVisibleTabs || testerVisibleTabs.includes("general")) && (
-                  <button
-                    onClick={() => setActiveWorkspaceTab("general")}
-                    className={`tab-pill-btn ${activeWorkspaceTab === "general" ? "tab-active-general-inputs" : "tab-inactive"}`}
-                  >
-                    GENERAL INPUTS
-                  </button>
-                )}
-                {(!testerVisibleTabs || testerVisibleTabs.includes("electrical")) && (
-                  <button
-                    onClick={() => setActiveWorkspaceTab("electrical")}
-                    className={`tab-pill-btn ${activeWorkspaceTab === "electrical" ? "tab-active-electrical-inputs" : "tab-inactive"}`}
-                  >
-                    ELECTRICAL INPUTS
-                  </button>
-                )}
-                {(!testerVisibleTabs || testerVisibleTabs.includes("lisp")) && (
+                {isTabShown("lisp") && (
                   <button
                     onClick={() => setActiveWorkspaceTab("lisp")}
                     className={`tab-pill-btn ${activeWorkspaceTab === "lisp" ? "tab-active-lisp-code" : "tab-inactive"}`}
@@ -2741,15 +3756,37 @@ export default function App() {
                     LISP CODE
                   </button>
                 )}
-                {/* FEEDBACK — always visible regardless of UAT module (not gated by
-                    testerVisibleTabs like the tabs above) or project name. */}
-                <button
-                  onClick={() => setActiveWorkspaceTab("feedback")}
-                  className={`tab-pill-btn ${activeWorkspaceTab === "feedback" ? "tab-active-feedback" : "tab-inactive"}`}
-                >
-                  FEEDBACK
-                </button>
+                {/* PROJECTS — Admin Mode only, same gating as New Project/Import/Projects in the
+                    Tools sidebar (testers have their own separate project switcher). */}
+                {appMode !== "developer" && !testerSlug && (
+                  <button
+                    onClick={() => setActiveWorkspaceTab("projects")}
+                    className={`tab-pill-btn ${activeWorkspaceTab === "projects" ? "tab-active-projects" : "tab-inactive"}`}
+                  >
+                    PROJECTS
+                  </button>
+                )}
               </div>
+
+              {/* Sub-tab bar for the active group (e.g. USER INPUTS > Layouts / Map View / ...) */}
+              {(() => {
+                const group = WORKSPACE_TAB_GROUPS.find(g => g.tabs.includes(activeWorkspaceTab));
+                if (!group) return null;
+                return (
+                  <div className="flex items-center gap-2 px-3 py-2 bg-surface-2/60 border-b border-border shrink-0 overflow-x-auto">
+                    {group.tabs.filter(isTabShown).map(id => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setActiveWorkspaceTab(id as typeof WORKSPACE_TABS[number])}
+                        className={`subtab-btn ${activeWorkspaceTab === id ? "subtab-active-electrical" : ""}`}
+                      >
+                        <span>{(workspaceTabsConfig.find(t => t.id === id)?.label || id).toUpperCase()}</span>
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
 
               {/* Conditional Panel Rendering */}
               {activeWorkspaceTab === "sequence" ? (
@@ -2994,18 +4031,6 @@ export default function App() {
                 <div className="flex flex-col flex-1 min-h-0 bg-surface-2">
                   {/* Horizontal Tab Bar */}
                   <div className="flex border-b border-border bg-surface-2/40 px-4 pt-2 gap-1.5 overflow-x-auto scrollbar-none shrink-0">
-                    <button
-                      key="__TEMPLATE__"
-                      onClick={() => setActiveTab("__TEMPLATE__")}
-                      className={`px-3 py-1.5 text-[11px] font-mono rounded-t-lg border-t border-x transition-all shrink-0 flex items-center gap-1.5 ${
-                        activeTab === "__TEMPLATE__"
-                          ? "bg-surface border-border text-ok font-semibold"
-                          : "bg-transparent border-transparent hover:bg-surface-2 text-ink-muted hover:text-ink"
-                      }`}
-                    >
-                      <FileCode2 className="w-3 h-3" />
-                      Template
-                    </button>
                     {layouts.map(layout => {
                       const isSelected = activeTab === layout.name;
                       return (
@@ -3031,280 +4056,7 @@ export default function App() {
                   </div>
 
                   {/* Blocks Content — split: preview + table */}
-                  {activeTab === "__TEMPLATE__" ? (
-                    <div className="flex gap-4 flex-1 min-h-0 p-5">
-                      {/* Vertical category nav */}
-                      {(() => {
-                        const storedOrder = projectInfo.templateBlockOrder || [];
-                        const orderedKeys = [
-                          ...storedOrder.filter(k => TEMPLATE_BLOCK_CATEGORIES.some(([key]) => key === k)),
-                          ...TEMPLATE_BLOCK_CATEGORIES.map(([key]) => key).filter(k => !storedOrder.includes(k)),
-                        ];
-                        const orderedCategories = orderedKeys.map(key => TEMPLATE_BLOCK_CATEGORIES.find(([k]) => k === key)!);
-
-                        const moveCategory = (key: string, direction: -1 | 1) => {
-                          const idx = orderedKeys.indexOf(key);
-                          const targetIdx = idx + direction;
-                          if (targetIdx < 0 || targetIdx >= orderedKeys.length) return;
-                          const next = [...orderedKeys];
-                          [next[idx], next[targetIdx]] = [next[targetIdx], next[idx]];
-                          updateProjectInfo({ ...projectInfo, templateBlockOrder: next });
-                        };
-                        const updateCoord = (key: string, axis: "x" | "y", value: number) => {
-                          const coords = { ...(projectInfo.templateBlockCoords || {}) };
-                          coords[key] = { x: 0, y: 0, ...coords[key], [axis]: value };
-                          updateProjectInfo({ ...projectInfo, templateBlockCoords: coords });
-                        };
-
-                        return (
-                          <>
-                            <div className="w-48 shrink-0 flex flex-col gap-1.5">
-                              {orderedCategories.map(([key, label]) => (
-                                <button
-                                  key={key}
-                                  type="button"
-                                  onClick={() => setActiveTemplateCategory(key as typeof activeTemplateCategory)}
-                                  onContextMenu={(e) => { e.preventDefault(); setTemplateBlockPopup({ x: clampPopupX(e.clientX), y: clampPopupY(e.clientY), key }); }}
-                                  title="Right-click to reorder / set coordinates"
-                                  className={`subtab-btn ${
-                                    activeTemplateCategory === key
-                                      ? "subtab-active-electrical"
-                                      : ""
-                                  }`}
-                                >
-                                  <span>{label}</span>
-                                </button>
-                              ))}
-                            </div>
-
-                            {templateBlockPopup && (() => {
-                              const entry = TEMPLATE_BLOCK_CATEGORIES.find(([k]) => k === templateBlockPopup.key);
-                              if (!entry) return null;
-                              const [key, label] = entry;
-                              const coord = projectInfo.templateBlockCoords?.[key] || { x: 0, y: 0 };
-                              const idx = orderedKeys.indexOf(key);
-                              return (
-                                <>
-                                  <div className="fixed inset-0 z-40" onClick={() => setTemplateBlockPopup(null)} />
-                                  <div
-                                    className="fixed z-50 bg-surface-2 border border-border rounded-lg shadow-2xl p-3 flex flex-col gap-2.5 w-56 font-mono"
-                                    style={{ top: templateBlockPopup.y, left: templateBlockPopup.x }}
-                                  >
-                                    <div className="flex items-center justify-between border-b border-border pb-1.5">
-                                      <span className="text-[10px] font-mono font-bold text-ok uppercase">{label}</span>
-                                      <button type="button" onClick={() => setTemplateBlockPopup(null)} className="text-ink-muted hover:text-ink">
-                                        <X className="w-3.5 h-3.5" />
-                                      </button>
-                                    </div>
-                                    <div className="flex items-center gap-2">
-                                      <button
-                                        type="button"
-                                        disabled={idx === 0}
-                                        onClick={() => moveCategory(key, -1)}
-                                        className="flex-1 flex items-center justify-center gap-1 py-1 bg-surface-2 hover:bg-surface-2 disabled:opacity-30 disabled:cursor-not-allowed text-ink rounded text-[10px] font-mono font-bold"
-                                      >
-                                        <ArrowUp className="w-3 h-3" /> Up
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={idx === orderedKeys.length - 1}
-                                        onClick={() => moveCategory(key, 1)}
-                                        className="flex-1 flex items-center justify-center gap-1 py-1 bg-surface-2 hover:bg-surface-2 disabled:opacity-30 disabled:cursor-not-allowed text-ink rounded text-[10px] font-mono font-bold"
-                                      >
-                                        <ArrowDown className="w-3 h-3" /> Down
-                                      </button>
-                                    </div>
-                                    <div className="grid grid-cols-2 gap-2">
-                                      <div>
-                                        <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">X Coord</label>
-                                        <input
-                                          type="number"
-                                          step="0.0001"
-                                          value={coord.x}
-                                          onChange={(e) => updateCoord(key, "x", e.target.value === "" ? 0 : Number(e.target.value))}
-                                          className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono"
-                                        />
-                                      </div>
-                                      <div>
-                                        <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Y Coord</label>
-                                        <input
-                                          type="number"
-                                          step="0.0001"
-                                          value={coord.y}
-                                          onChange={(e) => updateCoord(key, "y", e.target.value === "" ? 0 : Number(e.target.value))}
-                                          className="w-full bg-surface-2 border border-border/80 px-2 py-1 rounded text-ink focus:outline-none focus:border-accent text-xs font-mono"
-                                        />
-                                      </div>
-                                    </div>
-                                  </div>
-                                </>
-                              );
-                            })()}
-                          </>
-                        );
-                      })()}
-
-                      {/* Category content */}
-                      <div className="flex-1 min-w-0 overflow-y-auto">
-                        {activeTemplateCategory === "logo" ? (
-                          <Card className="max-w-xl space-y-3 font-mono">
-                            <SectionTitle>Client Logo</SectionTitle>
-                            {projectInfo.clientLogoImage ? (
-                              <div className="relative">
-                                <img src={projectInfo.clientLogoImage} alt="Client Logo" className="w-full max-h-48 object-contain rounded-lg border border-border bg-white p-2" />
-                                <button
-                                  type="button"
-                                  onClick={() => updateProjectInfo({ ...projectInfo, clientLogoImage: undefined })}
-                                  className="absolute top-2 right-2 px-2 py-1 bg-surface-2/90 border border-border rounded text-[10px] text-danger hover:text-danger"
-                                >
-                                  Remove
-                                </button>
-                              </div>
-                            ) : (
-                              <label className="flex flex-col items-center justify-center gap-2 border border-dashed border-border rounded-lg py-8 cursor-pointer hover:border-accent/50 text-ink-muted hover:text-ink transition-all">
-                                <ImagePlus className="w-6 h-6" />
-                                <span className="text-xs">Click to upload the client logo</span>
-                                <input
-                                  type="file"
-                                  accept="image/*"
-                                  className="hidden"
-                                  onChange={(e) => {
-                                    const file = e.target.files?.[0];
-                                    if (!file) return;
-                                    const reader = new FileReader();
-                                    reader.onload = () => {
-                                      if (typeof reader.result === "string") updateProjectInfo({ ...projectInfo, clientLogoImage: reader.result });
-                                    };
-                                    reader.readAsDataURL(file);
-                                    e.target.value = "";
-                                  }}
-                                />
-                              </label>
-                            )}
-                          </Card>
-                        ) : activeTemplateCategory === "system" ? (
-                          <Card className="max-w-xl space-y-3 font-mono">
-                            <SectionTitle>System Information</SectionTitle>
-                            {([
-                              ["EV Charger", projectInfo.evcsMfgModel],
-                              ["No. of EVCS", projectInfo.numEvcs],
-                              ["Wind Speed", projectInfo.windSpeed],
-                              ["Snow Load", projectInfo.snowLoad],
-                              ["AHJ", projectInfo.permittingAuthority],
-                              ["Utility", projectInfo.utility],
-                              ["Min. Temp (°C)", projectInfo.minAmbientTemp],
-                              ["Max. Temp (°C)", projectInfo.maxAmbientTemp],
-                              ["Exposure Cat.", projectInfo.windExposureCat],
-                            ] as const).map(([label, value]) => (
-                              <div key={label} className="flex items-center justify-between bg-surface-2 px-2.5 py-1.5 rounded border border-border text-xs font-mono">
-                                <span className="text-ink-muted uppercase">{label}</span>
-                                <span className="text-ink font-bold">{value || "—"}</span>
-                              </div>
-                            ))}
-                          </Card>
-                        ) : activeTemplateCategory === "projectinfo" ? (
-                          <Card className="max-w-xl space-y-3 font-mono">
-                            <SectionTitle>Project Info</SectionTitle>
-                            {([
-                              ["Project #", projectInfo.projectNum],
-                              ["Project Name", projectInfo.projectName],
-                              ["Address", projectInfo.address],
-                              ["City", projectInfo.city],
-                              ["State", projectInfo.state],
-                              ["Zip", projectInfo.zip],
-                              ["Coordinates", projectInfo.siteCoordinates],
-                              ["APN", projectInfo.apn],
-                            ] as const).map(([label, value]) => (
-                              <div key={label} className="flex items-center justify-between bg-surface-2 px-2.5 py-1.5 rounded border border-border text-xs font-mono">
-                                <span className="text-ink-muted uppercase">{label}</span>
-                                <span className="text-ink font-bold">{value || "—"}</span>
-                              </div>
-                            ))}
-                          </Card>
-                        ) : activeTemplateCategory === "revhistory" ? (
-                          <Card className="max-w-2xl space-y-3 font-mono">
-                            <SectionTitle>Revision History</SectionTitle>
-                            {renderRevisionHistoryEditor()}
-                          </Card>
-                        ) : activeTemplateCategory === "companyinfo" ? (
-                          <Card className="max-w-xl space-y-3 font-mono">
-                            <SectionTitle>Company Information</SectionTitle>
-                            {projectInfo.companyLogoImage ? (
-                              <div className="relative">
-                                <img src={projectInfo.companyLogoImage} alt="Company Logo" className="w-full max-h-32 object-contain rounded-lg border border-border bg-white p-2" />
-                                <button
-                                  type="button"
-                                  onClick={() => updateProjectInfo({ ...projectInfo, companyLogoImage: undefined })}
-                                  className="absolute top-2 right-2 px-2 py-1 bg-surface-2/90 border border-border rounded text-[10px] text-danger hover:text-danger"
-                                >
-                                  Remove
-                                </button>
-                              </div>
-                            ) : (
-                              <label className="flex flex-col items-center justify-center gap-2 border border-dashed border-border rounded-lg py-6 cursor-pointer hover:border-accent/50 text-ink-muted hover:text-ink transition-all">
-                                <ImagePlus className="w-6 h-6" />
-                                <span className="text-xs">Click to upload this firm's logo (shown above the company details)</span>
-                                <input
-                                  type="file"
-                                  accept="image/*"
-                                  className="hidden"
-                                  onChange={(e) => {
-                                    const file = e.target.files?.[0];
-                                    if (!file) return;
-                                    const reader = new FileReader();
-                                    reader.onload = () => {
-                                      if (typeof reader.result === "string") updateProjectInfo({ ...projectInfo, companyLogoImage: reader.result });
-                                    };
-                                    reader.readAsDataURL(file);
-                                    e.target.value = "";
-                                  }}
-                                />
-                              </label>
-                            )}
-                            <textarea
-                              rows={6}
-                              value={projectInfo.companyInfoText || ""}
-                              onChange={(e) => updateProjectInfo({ ...projectInfo, companyInfoText: e.target.value.toUpperCase() })}
-                              className="w-full bg-surface-2/60 border border-border focus:border-accent px-3 py-2 rounded-lg text-ink focus:outline-none text-xs font-mono resize-y"
-                            />
-                          </Card>
-                        ) : (
-                          <Card className="max-w-xl space-y-3 font-mono">
-                            <SectionTitle>Sheet Information</SectionTitle>
-                            <div className="flex items-center justify-between bg-surface-2 px-2.5 py-1.5 rounded border border-border text-xs font-mono">
-                              <span className="text-ink-muted uppercase">Date</span>
-                              <span className="text-ok font-bold">{new Date().toLocaleDateString()}</span>
-                            </div>
-                            {([
-                              ["Designer Name", projectInfo.designerName],
-                              ["Reviewer / QC Name", projectInfo.reviewerName],
-                              ["Revision Type", projectInfo.revType],
-                            ] as const).map(([label, value]) => (
-                              <div key={label} className="flex items-center justify-between bg-surface-2 px-2.5 py-1.5 rounded border border-border text-xs font-mono">
-                                <span className="text-ink-muted uppercase">{label}</span>
-                                <span className="text-ink font-bold">{value || "—"}</span>
-                              </div>
-                            ))}
-                          </Card>
-                        )}
-                      </div>
-
-                      {(() => {
-                        const storedOrder = projectInfo.templateBlockOrder || [];
-                        const orderedKeys = [
-                          ...storedOrder.filter(k => TEMPLATE_BLOCK_CATEGORIES.some(([key]) => key === k)),
-                          ...TEMPLATE_BLOCK_CATEGORIES.map(([key]) => key).filter(k => !storedOrder.includes(k)),
-                        ];
-                        return (
-                          <TemplateBlockPreview
-                            projectInfo={projectInfo}
-                            layout={layouts.find(l => l.name === "G-01")}
-                            orderedKeys={orderedKeys}
-                          />
-                        );
-                      })()}
-                    </div>
-                  ) : (() => {
+                  {(() => {
                     const selectedLayoutIndex = layouts.findIndex(l => l.name === activeTab);
                     if (selectedLayoutIndex === -1) {
                       return (
@@ -3729,7 +4481,7 @@ export default function App() {
                                     const sourceLayout = layouts.find(l => l.name === layout.name)!;
                                     const clonedBlocks = (sourceLayout.blocks || []).map(b => ({
                                       ...b,
-                                      textContent: b.name.toUpperCase().includes("TEMPLATE BLOCK") ? b.textContent : undefined
+                                      textContent: undefined
                                     }));
                                     const newLayout: LayoutConfig = {
                                       name: newName,
@@ -3839,8 +4591,8 @@ export default function App() {
                                       <NotesEditor
                                         compact
                                         textContent={noteBlock.textContent || ""}
-                                        disabled={noteBlock.locked === true}
-                                        library={projectInfo.notesLibrary}
+                                        disabled={noteBlock.locked === true || !notesEditable}
+                                        library={resolvedNotesLibrary}
                                         onUpdateContent={(newContent) => {
                                           const updatedBlocks = [...blocks];
                                           updatedBlocks[noteIdx] = { ...noteBlock, textContent: newContent };
@@ -3876,7 +4628,7 @@ export default function App() {
 
                                   type LocationField = "siteCoordinates" | "address" | "city" | "state" | "zip" | "county" | "permittingAuthority" | "utility";
                                   const locationRows = (info: ProjectInfo): [string, string][] => [
-                                    ["SITE COORDINATES", info.siteCoordinates || ""],
+                                    ["SITE COORDINATES", formatSiteCoordinates(info.siteCoordinates)],
                                     ["ADDRESS", info.address || ""],
                                     ["CITY", info.city || ""],
                                     ["STATE", info.state || ""],
@@ -3904,9 +4656,11 @@ export default function App() {
                                     updateProjectInfoSynced({ ...projectInfo, [field]: value });
                                   };
 
+                                  const projectCec = projectInfo.codeStandard === "CEC";
+                                  const editCec = notesEditCec ?? projectCec;
                                   const updateGenericText = (value: string) => {
                                     const updatedBlocks = [...blocks];
-                                    updatedBlocks[bIdx] = { ...b, textContent: value };
+                                    updatedBlocks[bIdx] = editCec ? { ...b, textContentCec: value } : { ...b, textContent: value };
                                     const updatedLayouts = [...layouts];
                                     updatedLayouts[selectedLayoutIndex] = { ...layout, blocks: updatedBlocks };
                                     updateLayouts(updatedLayouts);
@@ -3923,6 +4677,16 @@ export default function App() {
                                     const updatedLayouts = [...layouts];
                                     updatedLayouts[selectedLayoutIndex] = { ...layout, blocks: updatedBlocks };
                                     updateLayouts(updatedLayouts);
+                                  };
+                                  // Same Fade as the Map View tab — only fadeable targets (Location Map) get it.
+                                  const isFadeableMap = isMapBlock && !!aerialViewConfig.targets.find(t => t.blockName === nameUpper)?.fadeable;
+                                  const blockFade = isFadeableMap ? (b.imageFade ?? aerialViewConfig.defaultFade) : 0;
+                                  const updateBlockFade = (fade: number) => {
+                                    const updatedBlocks = [...blocks];
+                                    updatedBlocks[bIdx] = { ...b, imageFade: fade };
+                                    const updatedLayouts = [...layouts];
+                                    updatedLayouts[selectedLayoutIndex] = { ...layout, blocks: updatedBlocks };
+                                    updateLayouts(updatedLayouts, false); // saved once on release, not every drag tick
                                   };
                                   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
                                     const file = e.target.files?.[0];
@@ -4056,7 +4820,7 @@ export default function App() {
                                             <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">Reference Image</label>
                                             {b.imageData ? (
                                               <div className="relative">
-                                                <img src={b.imageData} alt={b.name} className="w-full max-h-64 object-contain rounded-lg border border-border bg-surface-2" />
+                                                <img src={b.imageData} alt={b.name} style={{ opacity: 1 - blockFade / 100 }} className="w-full max-h-64 object-contain rounded-lg border border-border bg-white" />
                                                 <button
                                                   type="button"
                                                   onClick={() => updateBlockImage(undefined)}
@@ -4070,6 +4834,23 @@ export default function App() {
                                                 <ImagePlus className="w-6 h-6" />
                                                 <span className="text-xs">Click to upload an image</span>
                                                 <input type="file" accept="image/*" className="hidden" onChange={handleImageUpload} />
+                                              </label>
+                                            )}
+                                            {isFadeableMap && b.imageData && (
+                                              <label className="flex flex-col gap-1 text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">
+                                                <span className="flex justify-between">Fade <span className="text-ink">{blockFade}</span></span>
+                                                <input
+                                                  type="range"
+                                                  min={0}
+                                                  max={100}
+                                                  step={5}
+                                                  value={blockFade}
+                                                  onChange={(e) => updateBlockFade(Number(e.target.value))}
+                                                  onPointerUp={() => saveLispToDisk(layouts)}
+                                                  onKeyUp={() => saveLispToDisk(layouts)}
+                                                  title="BricsCAD raster image Fade (0 = full color, 100 = white)"
+                                                  className="accent-accent"
+                                                />
                                               </label>
                                             )}
                                           </div>
@@ -4109,6 +4890,10 @@ export default function App() {
                                           )}
                                         </div>
                                       ) : (
+                                        <>
+                                        <div className="mb-1.5">
+                                          <NecCecTags cec={editCec} onChange={setNotesEditCec} projectCec={projectCec} hasNec={!!(b.textContent || "").trim()} hasCec={!!(b.textContentCec || "").trim()} />
+                                        </div>
                                         <div
                                           onContextMenu={(e) => { e.preventDefault(); if (b.locked === true) return; setG01Popup({ x: clampPopupX(e.clientX), y: clampPopupY(e.clientY), kind: "generic" }); }}
                                           title={b.locked === true ? "Locked" : "Right-click to edit"}
@@ -4116,10 +4901,13 @@ export default function App() {
                                             b.locked === true ? "opacity-60 cursor-not-allowed" : "cursor-default"
                                           }`}
                                         >
-                                          {(b.textContent !== undefined ? b.textContent : b.name.replace(/\s*\((Table|MText)\)/i, "")) || (
-                                            <span className="text-ink-muted italic">Empty — right-click to edit</span>
-                                          )}
+                                          {editCec
+                                            ? (b.textContentCec || <span className="text-ink-muted italic">Empty CEC version — the NEC text prints. Right-click to edit</span>)
+                                            : ((b.textContent !== undefined ? b.textContent : b.name.replace(/\s*\((Table|MText)\)/i, "")) || (
+                                              <span className="text-ink-muted italic">Empty — right-click to edit</span>
+                                            ))}
                                         </div>
+                                        </>
                                       )}
 
                                       {g01Popup && g01Popup.kind === "title" && isTitleBlock && (
@@ -4295,7 +5083,7 @@ export default function App() {
                                             <div className="grid grid-cols-2 gap-2">
                                               <div>
                                                 <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Site Coordinates</label>
-                                                <input type="text" autoFocus value={projectInfo.siteCoordinates || ""} onChange={(e) => updateLocationField("siteCoordinates", e.target.value.toUpperCase())} className={titleInputCls} />
+                                                <input type="text" autoFocus value={projectInfo.siteCoordinates || ""} onChange={(e) => updateLocationField("siteCoordinates", formatSiteCoordinates(e.target.value.toUpperCase()))} className={titleInputCls} />
                                               </div>
                                               <div>
                                                 <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Address</label>
@@ -4315,15 +5103,15 @@ export default function App() {
                                               </div>
                                               <div>
                                                 <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">County</label>
-                                                <input type="text" value={projectInfo.county || ""} onChange={(e) => updateLocationField("county", e.target.value.toUpperCase())} className={titleInputCls} />
+                                                <input type="text" list="lib-county" value={projectInfo.county || ""} onChange={(e) => updateLocationField("county", e.target.value.toUpperCase())} className={titleInputCls} />
                                               </div>
                                               <div>
                                                 <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Permitting Authority</label>
-                                                <input type="text" value={projectInfo.permittingAuthority || ""} onChange={(e) => updateLocationField("permittingAuthority", e.target.value.toUpperCase())} className={titleInputCls} />
+                                                <input type="text" list="lib-permittingAuthority" value={projectInfo.permittingAuthority || ""} onChange={(e) => updateLocationField("permittingAuthority", e.target.value.toUpperCase())} className={titleInputCls} />
                                               </div>
                                               <div>
                                                 <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Utility</label>
-                                                <input type="text" value={projectInfo.utility || ""} onChange={(e) => updateLocationField("utility", e.target.value.toUpperCase())} className={titleInputCls} />
+                                                <input type="text" list="lib-utility" value={projectInfo.utility || ""} onChange={(e) => updateLocationField("utility", e.target.value.toUpperCase())} className={titleInputCls} />
                                               </div>
                                             </div>
                                           </div>
@@ -4361,6 +5149,13 @@ export default function App() {
                                                   <option value="FLOOR MOUNTED">FLOOR MOUNTED</option>
                                                 </select>
                                               </div>
+                                              <div>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Electrical Service</label>
+                                                <select value={projectInfo.electricalService || ""} onChange={(e) => updateProjectScopeField("electricalService", e.target.value)} className={titleInputCls + " font-bold"}>
+                                                  <option value="">Select…</option>
+                                                  {projectScopeConfig.electricalServiceOptions.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+                                                </select>
+                                              </div>
                                               {(projectInfo.evcsMounting || "").toUpperCase() === "PEDESTAL MOUNTED" && (
                                                 <div>
                                                   <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Pedestal Qty.</label>
@@ -4370,6 +5165,10 @@ export default function App() {
                                               <div>
                                                 <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Bollard Qty</label>
                                                 <input type="number" min={0} value={projectInfo.bollardQty || ""} onChange={(e) => updateProjectScopeField("bollardQty", e.target.value)} className={titleInputCls} />
+                                              </div>
+                                              <div>
+                                                <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Wheelstop Qty</label>
+                                                <input type="number" min={0} value={projectInfo.wheelstopQty || ""} onChange={(e) => updateProjectScopeField("wheelstopQty", e.target.value)} className={titleInputCls} />
                                               </div>
                                               <div>
                                                 <label className="block text-[9px] uppercase font-mono font-semibold text-ink-muted mb-1">Signage Qty</label>
@@ -4459,11 +5258,12 @@ export default function App() {
                                                 <X className="w-3.5 h-3.5" />
                                               </button>
                                             </div>
+                                            <NecCecTags cec={editCec} onChange={setNotesEditCec} projectCec={projectCec} hasNec={!!(b.textContent || "").trim()} hasCec={!!(b.textContentCec || "").trim()} />
                                             <textarea
                                               autoFocus
                                               rows={4}
                                               disabled={b.locked === true}
-                                              value={b.textContent !== undefined ? b.textContent : b.name.replace(/\s*\((Table|MText)\)/i, "")}
+                                              value={editCec ? (b.textContentCec || "") : (b.textContent !== undefined ? b.textContent : b.name.replace(/\s*\((Table|MText)\)/i, ""))}
                                               onChange={(e) => updateGenericText(e.target.value)}
                                               className="w-full bg-surface-2 border border-border focus:border-accent focus:outline-none px-2.5 py-2 rounded text-ink text-xs font-mono resize-y"
                                             />
@@ -4656,7 +5456,6 @@ export default function App() {
                         {([
                           ["template", "TEMPLATE DETAILS"],
                           ["inputs", "GENERAL INPUTS"],
-                          ["mleaders", "M-LEADERS"],
                           ["notes", "NOTES"],
                         ] as const).map(([key, label]) => (
                           <button
@@ -4676,103 +5475,14 @@ export default function App() {
 
                       <div className="flex-1 min-h-0 overflow-y-auto">
                       {activeGeneralSection === "notes" ? (
-                        /* GENERAL & SHEET NOTES */
-                        <div className="flex-1 p-5 flex flex-col gap-4 overflow-y-auto font-mono">
-                          <div className="flex items-center justify-between border-b border-border pb-2.5">
-                            <div>
-                              <h3 className="text-xs font-mono font-bold text-ok uppercase tracking-wider flex items-center gap-2">
-                                <span>General & Sheet Notes (G-01, E-01, E-03)</span>
-                              </h3>
-                            </div>
-                            <span className="text-[10px] text-ok bg-ok/10 border border-ok/20 px-2.5 py-1 rounded font-mono shrink-0">
-                              ✓ Live Synced to LISP Output
-                            </span>
-                          </div>
-
-                          {(() => {
-                            const targetNoteLayout = layouts.find(l => l.name === "G-01") || layouts.find(l => l.name === "E-01") || layouts.find(l => l.name === "E-03") || layouts[0];
-                            const targetBlocks = targetNoteLayout?.blocks || [];
-                            const noteBlock = targetBlocks.find(b => b.name.toUpperCase().includes("NOTE")) || {
-                              name: "NOTES (MText)",
-                              textContent: ""
-                            };
-
-                            return (
-                              <NotesEditor
-                                textContent={noteBlock.textContent || ""}
-                                library={projectInfo.notesLibrary}
-                                onUpdateContent={(newContent) => {
-                                  const updatedLayouts = layouts.map(l => {
-                                    const blocks = l.blocks || [];
-                                    const noteIdx = blocks.findIndex(b => b.name.toUpperCase().includes("NOTE"));
-                                    if (noteIdx !== -1) {
-                                      const updatedBlocks = [...blocks];
-                                      updatedBlocks[noteIdx] = { ...updatedBlocks[noteIdx], textContent: newContent };
-                                      return { ...l, blocks: updatedBlocks };
-                                    }
-                                    return l;
-                                  });
-                                  updateLayouts(updatedLayouts);
-                                }}
-                              />
-                            );
-                          })()}
-                        </div>
-                      ) : activeGeneralSection === "mleaders" ? (
-                        /* M-LEADERS — every MLeader + MText label (Location Map / Vicinity Map "Leader Label") across all sheets, editable centrally instead of right-clicking each block */
-                        <div className="flex-1 p-5 flex flex-col gap-4 overflow-y-auto font-mono">
-                          <div className="border-b border-border pb-2.5">
-                            <h3 className="text-xs font-mono font-bold text-ok uppercase tracking-wider flex items-center gap-2">
-                              <span>MLeader Labels (Location Map / Vicinity Map)</span>
-                            </h3>
-                          </div>
-                          {(() => {
-                            const mleaderTargets = layouts.flatMap((l, layoutIdx) =>
-                              (l.blocks || []).flatMap((b, blockIdx) => {
-                                const n = b.name.toUpperCase();
-                                if (!n.includes("LOCATION MAP") && !n.includes("VICINITY MAP")) return [];
-                                return [{ layoutIdx, layoutName: l.name, blockIdx, blockName: displayBlockName(b.name) }];
-                              })
-                            );
-                            if (mleaderTargets.length === 0) {
-                              return (
-                                <div className="flex flex-col items-center justify-center text-ink-muted py-12 text-center bg-surface-2/20 border border-border rounded-lg">
-                                  <p className="italic text-xs font-mono text-ink-muted">No Location Map / Vicinity Map block found on any sheet.</p>
-                                </div>
-                              );
-                            }
-                            return (
-                              <div className="flex flex-col gap-2.5">
-                                {mleaderTargets.map(({ layoutIdx, layoutName, blockIdx, blockName }) => {
-                                  const targetLayout = layouts[layoutIdx];
-                                  const block = (targetLayout.blocks || [])[blockIdx];
-                                  const value = block.leaderText !== undefined ? block.leaderText : DEFAULT_LEADER_TEXT;
-                                  return (
-                                    <div key={`${layoutName}-${blockIdx}`} className="bg-surface-2/60 border border-border rounded-xl p-3 space-y-1.5">
-                                      <div className="flex items-center gap-2 text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">
-                                        <span className="text-accent">{layoutName}</span>
-                                        <span className="text-ink-muted">—</span>
-                                        <span>{blockName}</span>
-                                      </div>
-                                      <input
-                                        type="text"
-                                        value={value}
-                                        onChange={(e) => {
-                                          const updatedBlocks = [...(targetLayout.blocks || [])];
-                                          updatedBlocks[blockIdx] = { ...block, leaderText: e.target.value.toUpperCase() };
-                                          const updatedLayouts = [...layouts];
-                                          updatedLayouts[layoutIdx] = { ...targetLayout, blocks: updatedBlocks };
-                                          updateLayouts(updatedLayouts);
-                                        }}
-                                        className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-1.5 rounded-lg text-ink focus:outline-none text-xs font-mono"
-                                      />
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            );
-                          })()}
-                        </div>
+                        /* NOTES — per sheet: pick predefined (Notes Library) or manual notes, with preview */
+                        <SheetNotesTab
+                          layouts={layouts}
+                          updateLayouts={updateLayouts}
+                          projectInfo={projectInfo}
+                          library={resolvedNotesLibrary}
+                          disabled={!notesEditable}
+                        />
                       ) : activeGeneralSection === "template" ? (
                         /* TEMPLATE DETAILS — moved here from Template Manager so code standard/edition can be set without leaving Input Tab */
                         <div className="flex-1 p-5 overflow-y-auto flex flex-wrap gap-5 items-start">
@@ -4802,13 +5512,36 @@ export default function App() {
                                     if (!file) return;
                                     const reader = new FileReader();
                                     reader.onload = () => {
-                                      if (typeof reader.result === "string") updateProjectInfo({ ...projectInfo, clientLogoImage: reader.result });
+                                      if (typeof reader.result !== "string") return;
+                                      const dataUri = reader.result;
+                                      // Captured so the AutoLISP output (BricsCAD's -IMAGEATTACH only takes a
+                                      // width, not a bounding box) can fit the logo inside its fixed-size box
+                                      // the same way this preview and the PDF export already do — see
+                                      // clientLogoAspectRatio in lispGenerator.ts.
+                                      const img = new Image();
+                                      img.onload = () => {
+                                        const aspect = img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : undefined;
+                                        updateProjectInfo({ ...projectInfo, clientLogoImage: dataUri, clientLogoAspectRatio: aspect });
+                                      };
+                                      img.onerror = () => updateProjectInfo({ ...projectInfo, clientLogoImage: dataUri, clientLogoAspectRatio: undefined });
+                                      img.src = dataUri;
                                     };
                                     reader.readAsDataURL(file);
                                     e.target.value = "";
                                   }}
                                 />
                               </label>
+                            )}
+                            {renderLogoLibraryControls(
+                              projectInfo.clientLogoImage,
+                              projectInfo.clientLogoAspectRatio,
+                              projectInfo.clientLogoLibrary,
+                              newClientLogoName,
+                              setNewClientLogoName,
+                              (entry) => updateProjectInfo({ ...projectInfo, clientLogoImage: entry.image, clientLogoAspectRatio: entry.aspectRatio }),
+                              (entry) => updateProjectInfo({ ...projectInfo, clientLogoLibrary: [...(projectInfo.clientLogoLibrary || []), entry] }),
+                              (id) => updateProjectInfo({ ...projectInfo, clientLogoLibrary: (projectInfo.clientLogoLibrary || []).filter(e => e.id !== id) }),
+                              "client-logo-lib"
                             )}
                           </Card>
                           <Card className="max-w-xl space-y-4 font-mono">
@@ -4863,9 +5596,35 @@ export default function App() {
                         <div className="flex-1 p-5 font-mono overflow-y-auto">
                           <div className="max-w-7xl grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-x-8 gap-y-0.5 items-start">
                             {(() => {
-                              const row = (label: string, input: React.ReactNode, wide = false) => (
-                                <div key={label} className={`flex flex-col gap-1.5 py-2.5 ${wide ? "sm:col-span-2 xl:col-span-3" : ""}`}>
-                                  <label className="text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">{label}</label>
+                              // Each row's ✕ clears its field through the field's own onChange (same as
+                              // the user deleting the text), so every side effect — G-01 block text,
+                              // auto flags, Site Coordinates re-lookup — runs exactly as for a manual edit.
+                              // Rows whose control isn't a single field pass their own onClear.
+                              const clearRowField = (rowEl: HTMLElement | null) => {
+                                const el = rowEl?.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+                                  "input:not([type=file]):not([type=range]):not([type=checkbox]), textarea, select"
+                                );
+                                if (!el) return;
+                                if (el instanceof HTMLSelectElement) {
+                                  Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value")?.set?.call(el, "");
+                                  el.dispatchEvent(new Event("change", { bubbles: true }));
+                                } else {
+                                  setReactControlledValue(el, "");
+                                }
+                              };
+                              const row = (label: string, input: React.ReactNode, wide = false, onClear?: () => void) => (
+                                <div key={label} className={`group flex flex-col gap-1.5 py-2.5 ${wide ? "sm:col-span-2 xl:col-span-3" : ""}`}>
+                                  <div className="flex items-center justify-between gap-2">
+                                    <label className="text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">{label}</label>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => (onClear ? onClear() : clearRowField((e.currentTarget as HTMLElement).closest(".group") as HTMLElement | null))}
+                                      title={`Clear ${label}`}
+                                      className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 text-ink-muted hover:text-danger transition-opacity"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  </div>
                                   {input}
                                 </div>
                               );
@@ -4907,22 +5666,11 @@ export default function App() {
                                       required
                                       value={projectInfo.projectName || ""}
                                       onChange={(e) => updateProjectInfoSynced({ ...projectInfo, projectName: e.target.value.toUpperCase() })}
-                                      disabled={!testerSlug && appMode === "developer"}
-                                      title={!testerSlug && appMode === "developer" ? "Locked to TEST in Developer Mode — switch to Admin Mode to rename" : undefined}
-                                      className={`${inputCls} ${!testerSlug && appMode === "developer" ? "opacity-60 cursor-not-allowed" : ""}`}
+                                      className={inputCls}
                                     />
                                   )}
-                                  {row("Address",
-                                    <input type="text" required value={projectInfo.address || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, address: e.target.value.toUpperCase() })} className={inputCls} />
-                                  )}
-                                  {row("City",
-                                    <input type="text" required value={projectInfo.city || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, city: e.target.value.toUpperCase() })} className={inputCls} />
-                                  )}
-                                  {row("State",
-                                    <input type="text" required value={projectInfo.state || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, state: e.target.value.toUpperCase() })} className={inputCls} />
-                                  )}
-                                  {row("Zip",
-                                    <input type="text" required value={projectInfo.zip || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, zip: e.target.value })} className={inputCls} />
+                                  {row("EV Charger Name",
+                                    <input type="text" list="lib-evChargerName" value={projectInfo.evChargerName || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, evChargerName: e.target.value.toUpperCase() })} className={inputCls} title="Printed in the title block's System Information and on the EV charger callouts." />
                                   )}
                                   {row("APN", (() => {
                                     const apnList = (projectInfo.apn || "").split(",").map(s => s.trim()).filter(Boolean);
@@ -4962,7 +5710,78 @@ export default function App() {
                                         </button>
                                       </div>
                                     );
-                                  })(), true)}
+                                  })(), true, () => updateProjectInfo({ ...projectInfo, apn: "" }))}
+
+                                  {sectionHeader("Location Information (G-01)")}
+                                  {row("Site Coordinates",
+                                    <div className="flex items-center gap-1.5">
+                                      <input
+                                        type="text"
+                                        value={projectInfo.siteCoordinates || ""}
+                                        placeholder={geocodeStatus === "looking" ? "Looking up address…" : ""}
+                                        onChange={(e) => {
+                                          const v = formatSiteCoordinates(e.target.value.toUpperCase());
+                                          // Typed by hand = manual (never auto-overwritten); cleared = back to auto.
+                                          updateProjectInfoSynced({ ...projectInfo, siteCoordinates: v, siteCoordinatesAuto: v.trim() === "" });
+                                        }}
+                                        className={inputCls}
+                                        title={projectInfo.siteCoordinatesAuto === true
+                                          ? "Auto-filled from the address (US Census geocoder). Type to override."
+                                          : "Decimal lat, lng (e.g. 37.3151, -121.9711). Fills automatically from the address when empty."}
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => geocodeAddress && lookupSiteCoordinates(geocodeAddress, true)}
+                                        disabled={!geocodeAddress || geocodeStatus === "looking"}
+                                        title={geocodeStatus === "notfound" ? "Address not found by the US Census geocoder — enter lat, lng by hand" : "Fill from the address"}
+                                        className={`shrink-0 p-1.5 rounded border transition-all disabled:opacity-40 ${geocodeStatus === "notfound" ? "border-danger text-danger" : "border-border text-ink-muted hover:text-accent hover:border-accent"}`}
+                                      >
+                                        <MapPin className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  )}
+                                  {row("Address",
+                                    <input
+                                      type="text"
+                                      required
+                                      value={projectInfo.address || ""}
+                                      onChange={(e) => updateProjectInfoSynced({ ...projectInfo, address: e.target.value.toUpperCase() })}
+                                      onPaste={(e) => {
+                                        // A pasted full address splits into Address / City / State / Zip;
+                                        // anything that doesn't parse as one pastes normally.
+                                        const parsed = parseUsAddress(e.clipboardData.getData("text"));
+                                        if (!parsed) return;
+                                        e.preventDefault();
+                                        updateProjectInfoSynced({
+                                          ...projectInfo,
+                                          address: parsed.street,
+                                          city: parsed.city || projectInfo.city,
+                                          state: parsed.state,
+                                          zip: parsed.zip || projectInfo.zip,
+                                        });
+                                      }}
+                                      title="Paste a full address (street, city, state zip) to fill City, State and Zip too."
+                                      className={inputCls}
+                                    />
+                                  )}
+                                  {row("City",
+                                    <input type="text" required value={projectInfo.city || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, city: e.target.value.toUpperCase() })} className={inputCls} />
+                                  )}
+                                  {row("State",
+                                    <input type="text" required value={projectInfo.state || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, state: e.target.value.toUpperCase() })} className={inputCls} />
+                                  )}
+                                  {row("Zip",
+                                    <input type="text" required value={projectInfo.zip || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, zip: e.target.value })} className={inputCls} />
+                                  )}
+                                  {row("County",
+                                    <input type="text" list="lib-county" value={projectInfo.county || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, county: e.target.value.toUpperCase() })} className={inputCls} />
+                                  )}
+                                  {row("Permitting Authority",
+                                    <input type="text" list="lib-permittingAuthority" value={projectInfo.permittingAuthority || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, permittingAuthority: e.target.value.toUpperCase() })} className={inputCls} title="AHJ — Authority Having Jurisdiction" />
+                                  )}
+                                  {row("Utility",
+                                    <input type="text" list="lib-utility" value={projectInfo.utility || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, utility: e.target.value.toUpperCase() })} className={inputCls} />
+                                  )}
 
                                   {sectionHeader("Sheet Information")}
                                   {row("Designer Name",
@@ -5048,11 +5867,20 @@ export default function App() {
                                       <option value="FLOOR MOUNTED">FLOOR MOUNTED</option>
                                     </select>
                                   )}
+                                  {row("Electrical Service",
+                                    <select value={projectInfo.electricalService || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, electricalService: e.target.value })} className={inputCls + " font-bold"}>
+                                      <option value="">Select…</option>
+                                      {projectScopeConfig.electricalServiceOptions.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+                                    </select>
+                                  )}
                                   {(projectInfo.evcsMounting || "").toUpperCase() === "PEDESTAL MOUNTED" && row("Pedestal Qty.",
                                     <input type="number" min={0} value={projectInfo.pedestalQty || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, pedestalQty: e.target.value })} className={inputCls} />
                                   )}
                                   {row("Bollard Qty",
                                     <input type="number" min={0} value={projectInfo.bollardQty || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, bollardQty: e.target.value })} className={inputCls} />
+                                  )}
+                                  {row("Wheelstop Qty",
+                                    <input type="number" min={0} value={projectInfo.wheelstopQty || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, wheelstopQty: e.target.value })} className={inputCls} />
                                   )}
                                   {row("Signage Qty",
                                     <input type="number" min={0} value={projectInfo.signageQty || ""} onChange={(e) => updateProjectInfoSynced({ ...projectInfo, signageQty: e.target.value })} className={inputCls} />
@@ -5143,6 +5971,9 @@ export default function App() {
                           ["notes", "NOTES LIBRARY"],
                           ["mleaders", "M-LEADERS LIBRARY"],
                           ["defaults", "DEFAULTS LIBRARY"],
+                          ["generalnotes", "GENERAL NOTES"],
+                          ["mleaderlabels", "M-LEADERS"],
+                          ["company", "COMPANY DETAILS"],
                         ] as const).map(([key, label]) => (
                           <button
                             key={key}
@@ -5161,22 +5992,13 @@ export default function App() {
 
                       <div className="flex-1 min-h-0 overflow-y-auto">
                       {activeLibrarySection === "notes" ? (
-                        /* NOTES LIBRARY — reusable predefined note points, managed here and toggled per sheet without leaving Input Tab */
+                        /* NOTES LIBRARY — storage only for predefined note points; they're placed on sheets from General Inputs > NOTES */
                         <div className="flex-1 p-5 overflow-y-auto">
                           {(() => {
-                            const eligibleLayouts = layouts.filter(l => (l.blocks || []).some(b => b.name.toUpperCase().includes("NOTE")));
-                            const effectiveSheet = selectedNotesLibrarySheet;
-                            const activeLayoutIdx = layouts.findIndex(l => l.name === effectiveSheet);
-                            const activeLayout = activeLayoutIdx !== -1 ? layouts[activeLayoutIdx] : undefined;
-                            const noteBlockIdx = activeLayout ? (activeLayout.blocks || []).findIndex(b => b.name.toUpperCase().includes("NOTE")) : -1;
-                            const noteBlock = activeLayout && noteBlockIdx !== -1 ? activeLayout.blocks![noteBlockIdx] : undefined;
-                            const sheetItems = parseNotesItems(noteBlock?.textContent || "");
                             const libraryList = projectInfo.notesLibrary || [];
                             const filteredLibrary = libraryList
                               .map((text, idx) => ({ text, idx }))
                               .filter(({ text }) => !notesLibrarySearch.trim() || text.toLowerCase().includes(notesLibrarySearch.toLowerCase().trim()));
-                            const activeCountOnSheet = libraryList.filter(t => sheetItems.some(i => i.enabled && i.text.trim() === t.trim())).length;
-
                             const updateLibrary = (nextList: string[]) => {
                               updateProjectInfo({ ...projectInfo, notesLibrary: nextList });
                             };
@@ -5191,51 +6013,10 @@ export default function App() {
                             const handleAddLibraryPoint = () => {
                               updateLibrary([...libraryList, ""]);
                             };
-                            const toggleLibraryPointOnSheet = (text: string) => {
-                              if (!activeLayout || !noteBlock || noteBlockIdx === -1) return;
-                              const items = parseNotesItems(noteBlock.textContent || "");
-                              const matchIdx = items.findIndex(i => i.text.trim() === text.trim());
-                              const updatedItems = matchIdx !== -1
-                                ? items.map((it, i) => (i === matchIdx ? { ...it, enabled: !it.enabled } : it))
-                                : [...items, { id: `note_${Date.now()}`, text, enabled: true }];
-                              const updatedBlocks = [...(activeLayout.blocks || [])];
-                              updatedBlocks[noteBlockIdx] = { ...noteBlock, textContent: formatNotesContent(updatedItems) };
-                              const updatedLayouts = [...layouts];
-                              updatedLayouts[activeLayoutIdx] = { ...activeLayout, blocks: updatedBlocks };
-                              updateLayouts(updatedLayouts);
-                            };
-
-                            if (eligibleLayouts.length === 0) {
-                              return (
-                                <div className="flex flex-col items-center justify-center text-ink-muted py-12 text-center bg-surface-2/20 border border-border rounded-lg">
-                                  <p className="italic text-xs font-mono text-ink-muted">No sheet with a Notes block found.</p>
-                                </div>
-                              );
-                            }
 
                             return (
                               <div className="bg-surface-2/60 border border-border rounded-xl p-4 space-y-3 font-mono">
-                                {/* Sheet selector */}
-                                <div className={`flex items-center justify-between gap-3 ${effectiveSheet ? "border-b border-border pb-2.5" : ""}`}>
-                                  <div className="flex items-center gap-2">
-                                    <label className="text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">Sheet</label>
-                                    <select
-                                      value={effectiveSheet}
-                                      onChange={(e) => setSelectedNotesLibrarySheet(e.target.value)}
-                                      className="bg-surface-2 border border-border focus:border-accent px-2.5 py-1 rounded-lg text-ink focus:outline-none text-xs font-mono font-bold"
-                                    >
-                                      <option value="">Select a sheet...</option>
-                                      {eligibleLayouts.map(l => <option key={l.name} value={l.name}>{l.name}</option>)}
-                                    </select>
-                                  </div>
-                                  {effectiveSheet && (
-                                    <span className="text-[10px] text-ok bg-ok/10 border border-ok/20 px-2 py-0.5 rounded font-mono shrink-0">
-                                      {activeCountOnSheet} of {libraryList.length} active here
-                                    </span>
-                                  )}
-                                </div>
-
-                                {effectiveSheet && (
+                                {(
                                   <>
                                     {/* Search bar */}
                                     <div className="relative flex items-center">
@@ -5260,17 +6041,9 @@ export default function App() {
                                     {/* Library rows */}
                                     <div className="space-y-1">
                                       {filteredLibrary.map(({ text, idx }) => {
-                                        const isActiveOnSheet = sheetItems.some(i => i.enabled && i.text.trim() === text.trim());
                                         return (
                                           <div key={idx} className="flex items-start gap-1.5 p-1.5 rounded-xl border border-border bg-surface-2/60 hover:border-border transition-all">
-                                            <button
-                                              type="button"
-                                              onClick={() => toggleLibraryPointOnSheet(text)}
-                                              title={isActiveOnSheet ? `Remove from ${effectiveSheet}'s Notes` : `Add to ${effectiveSheet}'s Notes`}
-                                              className={`pt-1 shrink-0 transition-all ${isActiveOnSheet ? "text-ok hover:text-ok" : "text-ink-muted hover:text-ink-muted"}`}
-                                            >
-                                              {isActiveOnSheet ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
-                                            </button>
+                                            <span className="text-[10px] font-bold text-ink-muted w-6 text-right pt-1.5 shrink-0">{idx + 1}.</span>
                                             <textarea
                                               rows={1}
                                               value={text}
@@ -5308,6 +6081,215 @@ export default function App() {
                               </div>
                             );
                           })()}
+                        </div>
+                      ) : activeLibrarySection === "generalnotes" ? (
+                        <G02NotesEditor
+                          layouts={layouts}
+                          updateLayouts={updateLayouts}
+                          projectInfo={projectInfo}
+                          updateProjectInfo={updateProjectInfo}
+                          readOnly={!notesEditable}
+                        />
+                      ) : activeLibrarySection === "mleaderlabels" ? (
+                        /* M-LEADERS — every MLeader + MText label (Location Map / Vicinity Map "Leader Label") across all sheets, editable centrally instead of right-clicking each block */
+                        <div className="flex-1 p-5 flex flex-col gap-4 overflow-y-auto font-mono">
+                          <div className="border-b border-border pb-2.5">
+                            <h3 className="text-xs font-mono font-bold text-ok uppercase tracking-wider flex items-center gap-2">
+                              <span>MLeader Labels (Location Map / Vicinity Map)</span>
+                            </h3>
+                          </div>
+                          {(() => {
+                            const mleaderTargets = layouts.flatMap((l, layoutIdx) =>
+                              (l.blocks || []).flatMap((b, blockIdx) => {
+                                const n = b.name.toUpperCase();
+                                if (!n.includes("LOCATION MAP") && !n.includes("VICINITY MAP")) return [];
+                                return [{ layoutIdx, layoutName: l.name, blockIdx, blockName: displayBlockName(b.name) }];
+                              })
+                            );
+                            if (mleaderTargets.length === 0) {
+                              return (
+                                <div className="flex flex-col items-center justify-center text-ink-muted py-12 text-center bg-surface-2/20 border border-border rounded-lg">
+                                  <p className="italic text-xs font-mono text-ink-muted">No Location Map / Vicinity Map block found on any sheet.</p>
+                                </div>
+                              );
+                            }
+                            return (
+                              <div className="flex flex-col gap-2.5">
+                                {mleaderTargets.map(({ layoutIdx, layoutName, blockIdx, blockName }) => {
+                                  const targetLayout = layouts[layoutIdx];
+                                  const block = (targetLayout.blocks || [])[blockIdx];
+                                  const value = block.leaderText !== undefined ? block.leaderText : DEFAULT_LEADER_TEXT;
+                                  return (
+                                    <div key={`${layoutName}-${blockIdx}`} className="bg-surface-2/60 border border-border rounded-xl p-3 space-y-1.5">
+                                      <div className="flex items-center gap-2 text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider">
+                                        <span className="text-accent">{layoutName}</span>
+                                        <span className="text-ink-muted">—</span>
+                                        <span>{blockName}</span>
+                                      </div>
+                                      <input
+                                        type="text"
+                                        value={value}
+                                        onChange={(e) => {
+                                          const updatedBlocks = [...(targetLayout.blocks || [])];
+                                          updatedBlocks[blockIdx] = { ...block, leaderText: e.target.value.toUpperCase() };
+                                          const updatedLayouts = [...layouts];
+                                          updatedLayouts[layoutIdx] = { ...targetLayout, blocks: updatedBlocks };
+                                          updateLayouts(updatedLayouts);
+                                        }}
+                                        className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-1.5 rounded-lg text-ink focus:outline-none text-xs font-mono"
+                                      />
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })()}
+                        </div>
+                      ) : activeLibrarySection === "company" ? (
+                        /* COMPANY DETAILS — this firm's logo, company information and title block note (moved from Template Details) */
+                        <div className="flex-1 p-5 overflow-y-auto flex flex-wrap gap-5 items-start">
+                          <Card className="w-full max-w-xs space-y-3 font-mono">
+                            <SectionTitle>Company Logo</SectionTitle>
+                            {projectInfo.companyLogoImage ? (
+                              <div className="relative">
+                                <img src={projectInfo.companyLogoImage} alt="Company Logo" className="w-full max-h-40 object-contain rounded-lg border border-border bg-white p-2" />
+                                <button
+                                  type="button"
+                                  onClick={() => updateProjectInfo({ ...projectInfo, companyLogoImage: undefined, companyLogoAspectRatio: undefined })}
+                                  className="absolute top-1.5 right-1.5 px-2 py-1 bg-surface-2/90 border border-border rounded text-[10px] text-danger hover:text-danger"
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            ) : (
+                              <label className="flex flex-col items-center justify-center gap-1.5 border border-dashed border-border rounded-lg py-7 cursor-pointer hover:border-accent/50 text-ink-muted hover:text-ink transition-all">
+                                <ImagePlus className="w-5 h-5" />
+                                <span className="text-[10px]">Click to upload this firm's logo</span>
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    if (!file) return;
+                                    const reader = new FileReader();
+                                    reader.onload = () => {
+                                      if (typeof reader.result !== "string") return;
+                                      const dataUri = reader.result;
+                                      // Captured so the AutoLISP output (BricsCAD's -IMAGEATTACH only takes a
+                                      // width, not a bounding box) can fit the logo inside its fixed-size box
+                                      // the same way this preview and the PDF export already do — see
+                                      // companyLogoAspectRatio in lispGenerator.ts.
+                                      const img = new Image();
+                                      img.onload = () => {
+                                        const aspect = img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : undefined;
+                                        updateProjectInfo({ ...projectInfo, companyLogoImage: dataUri, companyLogoAspectRatio: aspect });
+                                      };
+                                      img.onerror = () => updateProjectInfo({ ...projectInfo, companyLogoImage: dataUri, companyLogoAspectRatio: undefined });
+                                      img.src = dataUri;
+                                    };
+                                    reader.readAsDataURL(file);
+                                    e.target.value = "";
+                                  }}
+                                />
+                              </label>
+                            )}
+                            {renderLogoLibraryControls(
+                              projectInfo.companyLogoImage,
+                              projectInfo.companyLogoAspectRatio,
+                              projectInfo.companyLogoLibrary,
+                              newCompanyLogoName,
+                              setNewCompanyLogoName,
+                              (entry) => updateProjectInfo({ ...projectInfo, companyLogoImage: entry.image, companyLogoAspectRatio: entry.aspectRatio }),
+                              (entry) => updateProjectInfo({ ...projectInfo, companyLogoLibrary: [...(projectInfo.companyLogoLibrary || []), entry] }),
+                              (id) => updateProjectInfo({ ...projectInfo, companyLogoLibrary: (projectInfo.companyLogoLibrary || []).filter(e => e.id !== id) }),
+                              "company-logo-lib"
+                            )}
+                            <div>
+                              <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5 tracking-wider">
+                                Company Information
+                              </label>
+                              {(projectInfo.defaultsLibrary?.companyInfoText?.length ?? 0) > 0 && (
+                                <select
+                                  value=""
+                                  onChange={(e) => { if (e.target.value) updateProjectInfo({ ...projectInfo, companyInfoText: e.target.value }); }}
+                                  className="w-full bg-surface-2 border border-border focus:border-accent px-2 py-1.5 rounded-lg text-ink focus:outline-none text-[11px] font-mono mb-1.5"
+                                >
+                                  <option value="">Load a saved company info block…</option>
+                                  {(projectInfo.defaultsLibrary?.companyInfoText || []).filter(Boolean).map(v => (
+                                    <option key={v} value={v}>{v.length > 50 ? `${v.slice(0, 50)}…` : v}</option>
+                                  ))}
+                                </select>
+                              )}
+                              <textarea
+                                rows={4}
+                                value={projectInfo.companyInfoText || ""}
+                                onChange={(e) => updateProjectInfo({ ...projectInfo, companyInfoText: e.target.value })}
+                                className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-2 rounded-lg text-ink focus:outline-none text-xs font-mono resize-y"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const text = (projectInfo.companyInfoText || "").trim();
+                                  if (!text) return;
+                                  const existing = projectInfo.defaultsLibrary?.companyInfoText || [];
+                                  if (existing.includes(text)) return;
+                                  updateProjectInfo({ ...projectInfo, defaultsLibrary: { ...(projectInfo.defaultsLibrary || {}), companyInfoText: [...existing, text] } });
+                                }}
+                                className="mt-1.5 flex items-center gap-1.5 bg-ok-tint hover:bg-ok/15 border border-ok/60 text-ok rounded-xl font-mono font-bold transition-all px-2.5 py-1 text-[11px]"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Save as Preset</span>
+                              </button>
+                            </div>
+                          </Card>
+                          {/* Saved Company Information presets (defaultsLibrary.companyInfoText) — edit/delete. */}
+                          <Card className="w-full max-w-md space-y-3 font-mono">
+                            <SectionTitle>Saved Company Information</SectionTitle>
+                            {(() => {
+                              const presets = projectInfo.defaultsLibrary?.companyInfoText || [];
+                              const setPresets = (next: string[]) => updateProjectInfo({ ...projectInfo, defaultsLibrary: { ...(projectInfo.defaultsLibrary || {}), companyInfoText: next } });
+                              return (
+                                <div className="space-y-1">
+                                  {presets.map((text, idx) => {
+                                    const key = `company-info-preset:${idx}`;
+                                    return (
+                                      <div key={idx} className="flex items-start gap-1.5 p-1.5 rounded-xl border border-border bg-surface-2/60">
+                                        <textarea
+                                          rows={2}
+                                          value={text}
+                                          onChange={(e) => setPresets(presets.map((t, i) => (i === idx ? e.target.value : t)))}
+                                          className="flex-1 bg-surface-2 border border-border focus:border-accent font-mono focus:outline-none transition-all text-[11px] p-1.5 rounded-lg resize-y"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() => requestDeleteConfirm(key, () => setPresets(presets.filter((_, i) => i !== idx)))}
+                                          title={confirmDeleteKey === key ? "Click again to confirm" : "Delete preset"}
+                                          className={`rounded-lg transition-all shrink-0 p-1 ${confirmDeleteKey === key ? "text-danger bg-danger-tint" : "text-ink-muted hover:text-danger hover:bg-surface-2"}`}
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    );
+                                  })}
+                                  {presets.length === 0 && (
+                                    <div className="text-center text-ink-muted italic border border-dashed border-border rounded-xl p-3 text-[11px]">
+                                      No saved presets.
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </Card>
+                          <Card className="w-full max-w-xs space-y-3 font-mono">
+                            <SectionTitle>Note</SectionTitle>
+                            <textarea
+                              rows={4}
+                              value={projectInfo.titleBlockNoteText || ""}
+                              onChange={(e) => updateProjectInfo({ ...projectInfo, titleBlockNoteText: e.target.value })}
+                              className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-2 rounded-lg text-ink focus:outline-none text-xs font-mono resize-y"
+                            />
+                          </Card>
                         </div>
                       ) : activeLibrarySection === "mleaders" ? (
                         /* M-LEADERS LIBRARY — reusable predefined MLeader label texts, applied to a chosen Location Map / Vicinity Map block */
@@ -5482,7 +6464,7 @@ export default function App() {
                            from src/config/defaultsLibraryCategories.json — add a category there, no code
                            change needed here. One block per category, all shown together — no switcher. */
                         <div className="flex-1 p-5 overflow-y-auto grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start">
-                          {defaultsLibraryCategoriesConfig.categories.map((category) => {
+                          {defaultsLibraryCategoriesConfig.categories.filter(c => !(c as { section?: string }).section).map((category) => {
                             const library = projectInfo.defaultsLibrary || {};
                             // Falls back to the config's seed list at render time (not just via the
                             // one-time backfill effect) so values show up immediately even before that
@@ -5576,13 +6558,8 @@ export default function App() {
                       <LookupTables />
                     </div>
                   ) : (
-                    <div className="flex-1 p-5 overflow-y-auto flex flex-col">
-                      <SpecSheetsManager
-                        specSheets={projectInfo.specSheets}
-                        onUpdateSpecSheets={(sheets) => updateProjectInfo({ ...projectInfo, specSheets: sheets })}
-                        availableSheets={layouts.map((l) => l.name)}
-                      />
-                    </div>
+                    /* SPEC SHEETS — intentionally blank for now (SpecSheetsManager kept, projectInfo.specSheets untouched) */
+                    <div className="flex-1 p-5 overflow-y-auto flex flex-col" />
                   )}
                 </div>
               ) : activeWorkspaceTab === "electrical" ? (() => {
@@ -5595,6 +6572,11 @@ export default function App() {
                   // not per-sheet like the calc tabs below.
                   const equipmentLayout = layouts.find(l => l.name === "E-03");
                   const equipmentIdx = layouts.findIndex(l => l.name === "E-03");
+                  // Blocks leaving the Inputs sub-tab (both the sub-nav bar and Prev/Next below)
+                  // until every equipment node's mandatory Voltage-type/Poles field is filled —
+                  // the same fields EquipmentTagList marks `required` (see equipmentDetailsIncomplete).
+                  const equipmentIncomplete = activeElectricalCalcTab === "inputs"
+                    && equipmentDetailsIncomplete(equipmentLayout?.sldEquipment?.nodes || []);
 
                   // ELECTRICAL CALCULATIONS — sheets these tools operate on (E-03 + any E-03.x continuation)
                   const calcSheetOptions = layouts.filter(l => /^E-03(\.\d+)?$/.test(l.name));
@@ -5671,9 +6653,14 @@ export default function App() {
                       {nextCalcTab && (
                         <button
                           type="button"
-                          onClick={() => setActiveElectricalCalcTab(nextCalcTab[0])}
-                          title={`Continue to ${nextCalcTab[1]}`}
-                          className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-mono font-bold border border-accent bg-accent text-white hover:bg-accent-bright hover:border-accent-bright active:scale-95 transition-all shadow-lg shadow-accent/40"
+                          disabled={equipmentIncomplete}
+                          onClick={() => { if (!equipmentIncomplete) setActiveElectricalCalcTab(nextCalcTab[0]); }}
+                          title={equipmentIncomplete ? "Fill in the required Equipment Details fields (highlighted below) before continuing" : `Continue to ${nextCalcTab[1]}`}
+                          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-mono font-bold border transition-all shadow-lg ${
+                            equipmentIncomplete
+                              ? "border-border bg-surface-2 text-ink-muted cursor-not-allowed"
+                              : "border-accent bg-accent text-white hover:bg-accent-bright hover:border-accent-bright active:scale-95 shadow-accent/40"
+                          }`}
                         >
                           <span>{nextCalcTab[1]}</span>
                           <ArrowRight className="w-3.5 h-3.5" />
@@ -5681,32 +6668,6 @@ export default function App() {
                       )}
                     </div>
                   );
-
-                  const renderCalcSheetPicker = (value: string, onChange: (v: string) => void, options: LayoutConfig[] = calcSheetOptions) =>
-                    options.length > 0 && (
-                      <div className="px-4 pt-4 pb-3 border-b border-border/60 shrink-0">
-                        <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted mb-1.5 tracking-wider">Sheet</label>
-                        <div className="flex flex-wrap gap-1.5">
-                          {options.map(l => (
-                            <button
-                              key={l.name}
-                              type="button"
-                              onClick={() => {
-                                onChange(l.name);
-                                setActiveTab(l.name);
-                              }}
-                              className={`px-3.5 py-1.5 rounded-lg text-xs font-mono font-bold border transition-all ${
-                                value === l.name
-                                  ? "bg-gold-tint/40 text-gold border-gold/40 shadow-md "
-                                  : "bg-surface-2/50 border-border text-ink-muted hover:text-ink hover:bg-surface-2"
-                              }`}
-                            >
-                              {l.name}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    );
 
                   const emptySheetState = (message: string) => (
                     <div className="flex flex-col items-center justify-center text-ink-muted py-10 text-center bg-surface-2/20 border border-border rounded-lg">
@@ -5719,20 +6680,34 @@ export default function App() {
                 <div className="flex flex-col flex-1 min-h-0 bg-page overflow-hidden">
                   {/* HORIZONTAL SUB-NAV BAR: Electrical Calculations tabs */}
                   <div className="flex items-center gap-2 p-2 bg-surface-2/90 border-b border-border shrink-0 overflow-x-auto">
-                    {visibleCalcTabs.map(([key, label]) => (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setActiveElectricalCalcTab(key)}
-                        className={`subtab-btn ${
-                          activeElectricalCalcTab === key
-                            ? "subtab-active-electrical"
-                            : ""
-                        }`}
-                      >
-                        <span>{label}</span>
-                      </button>
-                    ))}
+                    {visibleCalcTabs.map(([key, label]) => {
+                      const blocked = equipmentIncomplete && key !== "inputs";
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          disabled={blocked}
+                          onClick={() => { if (!blocked) setActiveElectricalCalcTab(key); }}
+                          title={blocked ? "Fill in the required Equipment Details fields (highlighted below) before continuing" : undefined}
+                          className={`subtab-btn ${
+                            activeElectricalCalcTab === key
+                              ? "subtab-active-electrical"
+                              : ""
+                          } ${blocked ? "opacity-40 cursor-not-allowed" : ""}`}
+                        >
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={refreshCalcsFromEquipment}
+                      title={`Force Wire Size, Conduit Schedule/Table, Voltage Drop, and Load Schedule to re-derive from Equipment Details right now — sync mode itself lives in Tools > Settings > User Interface Settings (currently ${(projectInfo.calcSyncMode || "auto").toUpperCase()})`}
+                      className="flex items-center gap-1.5 px-2.5 py-1 border rounded-lg text-[10px] font-mono transition-all ml-auto shrink-0 bg-surface-2 border-border text-ink-muted hover:bg-accent-tint hover:border-accent/40 hover:text-accent"
+                    >
+                      <FolderSync className="w-3 h-3" />
+                      <span>Refresh Now</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => requestDeleteConfirm("reset-electrical-inputs", handleResetElectricalInputs)}
@@ -5740,7 +6715,7 @@ export default function App() {
                         ? "Click again to confirm — this can be undone with Ctrl+Z"
                         : "Clear Equipment Details and all derived OCPD, Wire Sizer, Conduit Schedule, Load Schedule, and Voltage Drop data"
                       }
-                      className={`flex items-center gap-1.5 px-2.5 py-1 border rounded-lg text-[10px] font-mono transition-all ml-auto shrink-0 ${
+                      className={`flex items-center gap-1.5 px-2.5 py-1 border rounded-lg text-[10px] font-mono transition-all shrink-0 ${
                         confirmDeleteKey === "reset-electrical-inputs"
                           ? "bg-danger text-white border-danger"
                           : "bg-surface-2 border-border text-ink-muted hover:bg-danger-tint hover:border-danger/40 hover:text-danger"
@@ -5760,6 +6735,12 @@ export default function App() {
                           <SectionTitle>
                             Equipment Details
                           </SectionTitle>
+                          {equipmentIncomplete && (
+                            <div className="flex items-center gap-2 px-3 py-2 bg-danger-tint text-danger border border-danger/20 rounded font-mono text-xs">
+                              <AlertTriangle className="w-4 h-4 shrink-0" />
+                              <span>Fill in every highlighted required field (Voltage, Poles) before continuing to OCPD, Wire Size, Load Schedule, or Voltage Drop.</span>
+                            </div>
+                          )}
                           {equipmentLayout && (
                             <EquipmentTagList
                               layout={equipmentLayout}
@@ -5893,7 +6874,6 @@ export default function App() {
                     </div>
                   ) : activeElectricalCalcTab === "loadschedule" ? (
                     <div className="flex-1 min-h-0 flex flex-col overflow-hidden relative">
-                      {renderCalcSheetPicker(loadScheduleSheetName, setActiveLoadScheduleCalcSheet, loadScheduleSheetOptions)}
                       <div className="flex-1 min-h-0 overflow-y-auto p-4">
                         {loadScheduleLayout ? (
                           <PanelLoadSchedule
@@ -5903,7 +6883,6 @@ export default function App() {
                             updateLayouts={updateLayouts}
                             saveLispToDisk={saveLispToDisk}
                             onNavigateToSheet={setActiveLoadScheduleCalcSheet}
-                            notesLibrary={projectInfo.notesLibrary}
                           />
                         ) : emptySheetState("No E-03.x sheet available.")}
                       </div>
@@ -5911,7 +6890,6 @@ export default function App() {
                     </div>
                   ) : activeElectricalCalcTab === "voltagedrop" ? (
                     <div className="flex-1 min-h-0 flex flex-col overflow-hidden relative">
-                      {renderCalcSheetPicker(voltageDropSheetName, setActiveVoltageDropCalcSheet)}
                       <div className="flex-1 min-h-0 overflow-y-auto p-4">
                         {voltageDropLayout ? (
                           <VoltageDropSchedule
@@ -5921,7 +6899,6 @@ export default function App() {
                             updateLayouts={updateLayouts}
                             saveLispToDisk={saveLispToDisk}
                             onNavigateToSheet={setActiveVoltageDropCalcSheet}
-                            notesLibrary={projectInfo.notesLibrary}
                           />
                         ) : emptySheetState("No E-03.x sheet available.")}
                       </div>
@@ -6022,6 +6999,12 @@ export default function App() {
                     <div className="flex gap-1.5 items-center text-[11px] font-mono font-semibold text-ink">
                       <FileCode2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                       <span>generate_sheets.lsp</span>
+                      <span
+                        className="px-2 py-0.5 text-[10px] bg-accent-tint text-accent border border-accent/20 rounded font-bold"
+                        title="The command this project's .lsp registers in BricsCAD — type this (not a bare MAIN) once the file is loaded"
+                      >
+                        {projectMainCommand(projectInfo.projectName, appMode === "developer")}
+                      </span>
                     </div>
 
                     <div className="flex gap-2 items-center">
@@ -6098,24 +7081,44 @@ export default function App() {
                       <ol className="list-decimal list-inside pl-1 space-y-1">
                         <li>Make sure the sheet sequence is correct in the panel.</li>
                         <li>Click <span className="text-ok font-semibold">Save to Disk</span> (writes to generate_sheets.lsp).</li>
-                        <li>In BricsCAD, type <code className="text-indigo-600 dark:text-indigo-400 font-mono">RL</code> to reload the file.</li>
-                        <li>Type <code className="text-indigo-600 dark:text-indigo-400 font-mono">MAIN</code> to execute the drawings layout preparation.</li>
+                        <li>In BricsCAD, type <code className="text-indigo-600 dark:text-indigo-400 font-mono">{projectReloadCommand(projectInfo.projectName, appMode === "developer")}</code> to reload the file.</li>
+                        <li>Type <code className="text-indigo-600 dark:text-indigo-400 font-mono">{projectMainCommand(projectInfo.projectName, appMode === "developer")}</code> to execute the drawings layout preparation.</li>
                       </ol>
                     </div>
                   </div>
                 </div>
                   )}
                 </div>
-              ) : activeWorkspaceTab === "feedback" ? (
-                <FeedbackTab
+              ) : activeWorkspaceTab === "aerial" ? (
+                <AerialViewTab
                   projectInfo={projectInfo}
-                  updateProjectInfo={updateProjectInfo}
-                  visibleTabs={testerVisibleTabs}
+                  layouts={layouts}
+                  updateLayouts={updateLayouts}
+                  sheets={["G-01"]}
+                  title="Map View"
+                />
+              ) : activeWorkspaceTab === "sld" ? (
+                /* SLD — E-03 equipment drawn with the sldSymbols.json blocks, exportable as DXF */
+                <SldGeneratorTab layouts={layouts} projectInfo={projectInfo} />
+              ) : activeWorkspaceTab === "siteplan" ? (
+                /* SITE PLAN — A-01's aerial site plan image + markups (aerialView.json SITE PLAN MAP target) */
+                <AerialViewTab
+                  key="siteplan"
+                  projectInfo={projectInfo}
+                  layouts={layouts}
+                  updateLayouts={updateLayouts}
+                  sheets={["A-01"]}
+                  title="Site Plan"
                 />
               ) : activeWorkspaceTab === "settings" ? (
                 <div className="flex flex-col flex-1 min-h-0 bg-surface-2 overflow-y-auto">
                   {/* SETTINGS SUB-NAVIGATION BAR — gold pill (nested/secondary tier, vs. maroon on the main tab bar) */}
                   <div className="flex items-center gap-2 p-3 bg-surface-2/90 border-b border-border shrink-0 overflow-x-auto">
+                    {/* Users / Modules / UAT Report / Manage Admins are Developer Mode only — UAT
+                        access management stays exclusive to the root "/" instance, never exposed
+                        to a regular logged-in Admin (see appMode/isRoleAdmin above). */}
+                    {appMode === "developer" && (
+                      <>
                     <button
                       type="button"
                       onClick={() => setActiveSettingsSubTab("links")}
@@ -6126,8 +7129,8 @@ export default function App() {
                     >
                       <Users className="w-3.5 h-3.5" />
                       Users
-                      {serverProjects.length > 0 && (
-                        <span className="text-[9px] bg-[var(--tab-accent)] text-white rounded-full px-1.5 min-w-[16px] text-center font-bold">{serverProjects.length}</span>
+                      {managedUsers.length > 0 && (
+                        <span className="text-[9px] bg-[var(--tab-accent)] text-white rounded-full px-1.5 min-w-[16px] text-center font-bold">{managedUsers.length}</span>
                       )}
                     </button>
                     <button
@@ -6155,6 +7158,22 @@ export default function App() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => { setManageAdminsError(null); setEditingAdminId(null); setActiveSettingsSubTab("admins"); }}
+                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all cursor-pointer active:scale-95 flex items-center gap-1.5 ${activeSettingsSubTab === "admins"
+                        ? "option-block-opened"
+                        : "bg-surface-2 text-ink-muted border border-border option-block-hovered"
+                      }`}
+                    >
+                      <Shield className="w-3.5 h-3.5" />
+                      Manage Admins
+                      {adminAccounts.length > 0 && (
+                        <span className="text-[9px] bg-[var(--tab-accent)] text-white rounded-full px-1.5 min-w-[16px] text-center font-bold">{adminAccounts.length}</span>
+                      )}
+                    </button>
+                    </>
+                    )}
+                    <button
+                      type="button"
                       onClick={() => setActiveSettingsSubTab("themes")}
                       className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all cursor-pointer active:scale-95 flex items-center gap-1.5 ${activeSettingsSubTab === "themes"
                         ? "option-block-opened"
@@ -6164,32 +7183,58 @@ export default function App() {
                       <Palette className="w-3.5 h-3.5" />
                       Theme Color Presets (8 Variants)
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSettingsSubTab("ui")}
+                      className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-all cursor-pointer active:scale-95 flex items-center gap-1.5 ${activeSettingsSubTab === "ui"
+                        ? "option-block-opened"
+                        : "bg-surface-2 text-ink-muted border border-border option-block-hovered"
+                      }`}
+                    >
+                      <Settings className="w-3.5 h-3.5" />
+                      User Interface Settings
+                    </button>
                   </div>
 
                   {activeSettingsSubTab === "links" ? (
                     /* SUB-SECTION: USERS — each user gets a generated link (yoursite.com/p/<slug>)
                        that opens straight into their own workspace, scoped to whichever UAT
                        module was picked at creation time (see src/config/uatModules.json and
-                       testerVisibleTabs above); Role is a separate, purely descriptive label
-                       (Designer/Engineer/QC/...) that doesn't itself affect access. One user's
+                       testerVisibleTabs above). Role (Admin/Designer/Engineer/QC/...) is mostly a
+                       descriptive label, EXCEPT Role="Admin" specifically — that bypasses the
+                       assigned Module's tab restriction entirely (see isRoleAdmin). One user's
                        link can hold multiple named projects. Server-side list here is separate
                        from the localStorage-only Saved Projects in the Tools sidebar — this one
-                       is shared across whoever opens this same deployment. */
+                       is shared across whoever opens this same deployment, and only reloads on
+                       mount or after an add/edit/delete here — click Refresh to pick up changes
+                       made elsewhere (e.g. a tester actively working in their own tab). */
                     <div className="p-6 space-y-6">
                       <div className="flex items-center justify-between">
                         <h3 className="text-sm font-mono font-bold text-ink uppercase flex items-center gap-2">
                           <Users className="w-4 h-4 text-purple-600 dark:text-purple-400" />
                           Users
                         </h3>
-                        {editingTesterSlug && (
+                        <div className="flex items-center gap-3">
                           <button
                             type="button"
-                            onClick={handleCancelTesterEdit}
-                            className="text-[10px] text-ink-muted hover:text-ink font-mono font-bold"
+                            onClick={loadServerProjects}
+                            disabled={serverProjectsLoading}
+                            className="flex items-center gap-1.5 text-[10px] text-ink-muted hover:text-ink font-mono font-bold disabled:opacity-50"
+                            title="Reload this table from the server"
                           >
-                            Cancel Edit
+                            <RefreshCcw className={`w-3 h-3 ${serverProjectsLoading ? "animate-spin" : ""}`} />
+                            Refresh
                           </button>
-                        )}
+                          {editingTesterSlug && (
+                            <button
+                              type="button"
+                              onClick={handleCancelTesterEdit}
+                              className="text-[10px] text-ink-muted hover:text-ink font-mono font-bold"
+                            >
+                              Cancel Edit
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {/* Add User Form — repurposed into an edit form (see editingTesterSlug) when
@@ -6229,6 +7274,7 @@ export default function App() {
                           <select
                             value={newTesterRole}
                             onChange={(e) => setNewTesterRole(e.target.value)}
+                            title="Admin bypasses the Module's tab restriction entirely and unlocks every tab — every other role is a descriptive label only, and stays restricted to whatever Module allows"
                             className="w-full bg-surface-2 border border-border px-3 py-2 rounded-lg text-ink font-mono text-xs focus:border-purple-500 focus:outline-none"
                           >
                             {USER_ROLE_OPTIONS.map(r => (
@@ -6272,14 +7318,14 @@ export default function App() {
                             </tr>
                           </thead>
                           <tbody>
-                            {serverProjects.length === 0 ? (
+                            {managedUsers.length === 0 ? (
                               <tr>
                                 <td colSpan={6} className="py-4 px-4 text-ink-muted italic text-center">
                                   No users yet — fill in a name above and click "Add User".
                                 </td>
                               </tr>
                             ) : (
-                              serverProjects.map(p => {
+                              managedUsers.map(p => {
                                 const mod = uatModules.find(m => m.id === p.moduleId);
                                 return (
                                   <tr key={p.slug} className="border-b border-border/60 hover:bg-surface-2/40 align-top">
@@ -6295,16 +7341,31 @@ export default function App() {
                                         {p.projects.length === 0 ? (
                                           <span className="text-ink-muted italic">none yet</span>
                                         ) : (
-                                          p.projects.map(proj => (
-                                            <button
-                                              key={proj.id}
-                                              onClick={() => handleLoadServerProject(p.slug, proj.id, p.moduleId)}
-                                              className="px-2 py-0.5 text-[10px] bg-surface-2 border border-border hover:border-accent hover:text-accent rounded"
-                                              title={`Open "${proj.name || "Untitled Project"}" here to review its Inputs and LISP Code tabs`}
-                                            >
-                                              {proj.name || "Untitled Project"}
-                                            </button>
-                                          ))
+                                          p.projects.map(proj => {
+                                            const deleteKey = `user-project:${p.slug}:${proj.id}`;
+                                            return (
+                                              <span key={proj.id} className="inline-flex items-center rounded border border-border bg-surface-2 overflow-hidden">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => handleLoadServerProject(p.slug, proj.id, p.moduleId)}
+                                                  className="px-2 py-0.5 text-[10px] hover:text-accent"
+                                                  title={`Open "${proj.name || "Untitled Project"}" here to review its Inputs and LISP Code tabs`}
+                                                >
+                                                  {proj.name || "Untitled Project"}
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => requestDeleteConfirm(deleteKey, () => handleDeleteUserProject(p.slug, proj.id))}
+                                                  title={confirmDeleteKey === deleteKey ? "Click again to confirm — this cannot be undone" : `Delete "${proj.name || "Untitled Project"}" (e.g. a leftover duplicate)`}
+                                                  className={`px-1 py-0.5 border-l border-border transition-all ${
+                                                    confirmDeleteKey === deleteKey ? "bg-danger text-white" : "text-ink-muted hover:text-danger hover:bg-danger/10"
+                                                  }`}
+                                                >
+                                                  <X className="w-2.5 h-2.5" />
+                                                </button>
+                                              </span>
+                                            );
+                                          })
                                         )}
                                       </div>
                                     </td>
@@ -6373,7 +7434,7 @@ export default function App() {
                       <div className="space-y-2">
                         <label className="block text-[10px] font-mono text-ink-muted uppercase">Existing Modules</label>
                         {uatModules.map(m => {
-                          const usedByCount = serverProjects.filter(p => p.moduleId === m.id).length;
+                          const usedByCount = managedUsers.filter(p => p.moduleId === m.id).length;
                           return (
                             <div key={m.id} className="flex items-start justify-between gap-3 p-2.5 rounded-lg border border-border bg-surface-2">
                               <div className="min-w-0 flex-1">
@@ -6400,6 +7461,20 @@ export default function App() {
                                     );
                                   })}
                                 </div>
+                                {(m.bricscadEntities?.length || (m.requiredSections && m.requiredSections.length < m.visibleTabs.length)) ? (
+                                  <div className="flex flex-wrap gap-1 mt-1.5 pt-1.5 border-t border-border/40">
+                                    {m.requiredSections && m.requiredSections.length < m.visibleTabs.length && (
+                                      <span className="px-1.5 py-0.5 text-[9px] bg-gold/10 text-gold border border-gold/20 rounded" title={m.requiredSections.map(t => UAT_MODULE_TAB_OPTIONS.find(o => o.id === t)?.label || t).join(", ")}>
+                                        {m.requiredSections.length}/{m.visibleTabs.length} required
+                                      </span>
+                                    )}
+                                    {m.bricscadEntities?.map(entity => (
+                                      <span key={entity} className="px-1.5 py-0.5 text-[9px] bg-ok/10 text-ok border border-ok/20 rounded">
+                                        {entity}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : null}
                               </div>
                               <div className="flex items-center gap-2 shrink-0">
                                 {confirmDeleteKey === `module:${m.id}` && (
@@ -6518,6 +7593,65 @@ export default function App() {
                             })}
                           </div>
                         </div>
+                        <div>
+                          <label className="block text-[10px] font-mono text-ink-muted uppercase mb-1.5" title="Which of the tabs checked above actually need UAT sign-off in the Feedback tab — a tab can be visible to browse without requiring formal verification. Defaults to all of them.">
+                            Required For Verification (Feedback Tab)
+                          </label>
+                          <div className="flex flex-wrap gap-3">
+                            {/* Feedback excluded — it reviewing its own sign-off status doesn't
+                                mean anything (see the same exclusion in FeedbackTab.tsx). */}
+                            {UAT_MODULE_TAB_OPTIONS.filter(opt => opt.id !== "feedback" && newModuleTabs.includes(opt.id)).map(opt => (
+                              <label key={opt.id} className="flex items-center gap-1.5 text-[11px] text-ink font-mono cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={newModuleRequiredSections.includes(opt.id)}
+                                  onChange={(e) => {
+                                    setNewModuleRequiredSections(prev => e.target.checked ? [...prev, opt.id] : prev.filter(t => t !== opt.id));
+                                  }}
+                                />
+                                {opt.label}
+                              </label>
+                            ))}
+                            {newModuleTabs.length === 0 && (
+                              <span className="text-[10px] text-ink-muted italic">Check at least one tab above first.</span>
+                            )}
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-mono text-ink-muted uppercase mb-1.5" title="Free-text checklist of BricsCAD drawing elements a tester verifies directly in the CAD file (e.g. Title Block, SLD Diagram, Panel Schedule Table) — shown as its own table in the Feedback tab, independent of what the app actually generates.">
+                            BricsCAD Entities To Verify
+                          </label>
+                          <div className="flex gap-2 mb-2">
+                            <input
+                              type="text"
+                              value={newEntityDraft}
+                              onChange={(e) => setNewEntityDraft(e.target.value)}
+                              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addModuleEntity(); } }}
+                              placeholder="e.g. Title Block"
+                              className="flex-1 bg-surface-2 border border-border px-3 py-1.5 rounded-lg text-ink font-mono text-xs focus:border-purple-500 focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={addModuleEntity}
+                              disabled={!newEntityDraft.trim()}
+                              className="px-3 py-1.5 bg-surface-2 hover:bg-surface-2 disabled:opacity-40 disabled:cursor-not-allowed text-ink rounded-lg border border-border/40 font-mono font-bold text-xs transition-all"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          {newModuleEntities.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {newModuleEntities.map(entity => (
+                                <span key={entity} className="flex items-center gap-1 px-2 py-1 text-[10px] bg-accent-tint text-accent border border-accent/20 rounded font-mono">
+                                  {entity}
+                                  <button type="button" onClick={() => removeModuleEntity(entity)} title={`Remove "${entity}"`} className="hover:text-danger">
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                         <button
                           type="button"
                           onClick={handleSaveModule}
@@ -6530,10 +7664,10 @@ export default function App() {
                     </div>
                   ) : activeSettingsSubTab === "projectinfo" ? (
                     /* SUB-SECTION: UAT REPORT — one row per (tester, project), one column per
-                       distinct entity (sheet block/element) any project has registered, showing
-                       that entity's BricsCAD sign-off (block.uatStatus, set via the Check/X
-                       buttons in Sheet Manager > Inputs (Blocks)). Web-app issues are reported
-                       directly, not tracked here — this is BricsCAD-output verification only. */
+                       checklist item the developer picked for that project's UAT module (Settings
+                       > Modules' Required Web Sections + BricsCAD Entities). Sign-off is that
+                       project's own Feedback tab data (tabFeedback/entityFeedback), not raw Sheet
+                       Manager block data — see projectInfoChecklistColumns above. */
                     <div className="p-6 space-y-6">
                       <div className="flex items-center justify-between">
                         <h3 className="text-sm font-mono font-bold text-ink uppercase flex items-center gap-2">
@@ -6542,7 +7676,7 @@ export default function App() {
                         </h3>
                         <button
                           type="button"
-                          onClick={() => handleExportEntityReportCsv(filteredProjectInfoRows, projectInfoEntityColumns)}
+                          onClick={() => handleExportEntityReportCsv(filteredProjectInfoRows, projectInfoChecklistColumns)}
                           disabled={filteredProjectInfoRows.length === 0}
                           title="Export the rows currently shown (after filters) as a CSV file"
                           className="px-4 py-2 bg-purple-600 hover:bg-purple-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg text-xs font-mono font-bold flex items-center gap-1.5 shadow-md shadow-purple-600/20"
@@ -6589,18 +7723,18 @@ export default function App() {
                         )}
                       </div>
 
-                      {/* Table — wide (one column per entity), so it scrolls horizontally inside
-                          its own container rather than the page. */}
+                      {/* Table — wide (one column per checklist item), so it scrolls horizontally
+                          inside its own container rather than the page. */}
                       <div className="border border-border rounded-xl overflow-x-auto bg-surface-2/40">
                         <table className="text-left font-mono text-xs" style={{ minWidth: "100%" }}>
                           <thead>
                             <tr className="bg-surface-2 border-b border-border text-[10px] text-ink-muted uppercase font-bold">
                               <th className="py-2.5 px-4 whitespace-nowrap sticky left-0 bg-surface-2 z-10">User</th>
                               <th className="py-2.5 px-4 whitespace-nowrap">Project Name</th>
-                              {projectInfoEntityColumns.map(c => (
-                                <th key={c.key} className="py-2 px-2.5 whitespace-nowrap text-center" title={`${c.sheet} — ${c.block}`}>
-                                  <div className="text-[9px] text-ink-muted normal-case">{c.sheet}</div>
-                                  <div>{c.block}</div>
+                              {projectInfoChecklistColumns.map(c => (
+                                <th key={c.key} className="py-2 px-2.5 whitespace-nowrap text-center" title={c.kind === "tab" ? "Web Section" : "BricsCAD Entity"}>
+                                  <div className="text-[9px] text-ink-muted normal-case">{c.kind === "tab" ? "Web Section" : "BricsCAD Entity"}</div>
+                                  <div>{c.label}</div>
                                 </th>
                               ))}
                               <th className="py-2.5 px-4 whitespace-nowrap">Last Updated</th>
@@ -6609,7 +7743,7 @@ export default function App() {
                           <tbody>
                             {filteredProjectInfoRows.length === 0 ? (
                               <tr>
-                                <td colSpan={3 + projectInfoEntityColumns.length} className="py-4 px-4 text-ink-muted italic text-center">
+                                <td colSpan={3 + projectInfoChecklistColumns.length} className="py-4 px-4 text-ink-muted italic text-center">
                                   {projectInfoRows.length === 0 ? "No projects yet." : "No rows match these filters."}
                                 </td>
                               </tr>
@@ -6618,12 +7752,12 @@ export default function App() {
                                 <tr key={r.key} className="border-b border-border/60 hover:bg-surface-2/40 align-top">
                                   <td className="py-2.5 px-4 text-ink whitespace-nowrap sticky left-0 bg-[var(--surface)] z-10">{r.user}</td>
                                   <td className="py-2.5 px-4 text-ink whitespace-nowrap">{r.projectName}</td>
-                                  {projectInfoEntityColumns.map(c => {
-                                    const entry = r.blockStatus.find(b => b.sheet === c.sheet && b.block === c.block);
+                                  {projectInfoChecklistColumns.map(c => {
+                                    const status = c.kind === "tab" ? r.tabFeedback[c.id]?.status : r.entityFeedback[c.id]?.status;
                                     return (
                                       <td key={c.key} className="py-2.5 px-2.5 text-center">
-                                        {entry?.uatStatus === "pass" ? <Check className="w-3.5 h-3.5 text-ok inline-block" />
-                                          : entry?.uatStatus === "fail" ? <X className="w-3.5 h-3.5 text-danger inline-block" />
+                                        {status === "pass" ? <Check className="w-3.5 h-3.5 text-ok inline-block" />
+                                          : status === "fail" ? <X className="w-3.5 h-3.5 text-danger inline-block" />
                                           : <span className="text-ink-muted">—</span>}
                                       </td>
                                     );
@@ -6634,6 +7768,186 @@ export default function App() {
                             )}
                           </tbody>
                         </table>
+                      </div>
+                    </div>
+                  ) : activeSettingsSubTab === "ui" ? (
+                    /* SUB-SECTION: USER INTERFACE SETTINGS — app-wide UI/workflow preferences
+                       that aren't theme colors or UAT access management. Currently just the
+                       Electrical Calculations sync mode (moved here from that tab's own sub-nav
+                       so it reads as a project setting, not an in-the-moment action button like
+                       Refresh Now next to it there) — a natural home for more of these later. */
+                    <div className="p-6 space-y-6">
+                      <div>
+                        <h3 className="text-sm font-mono font-bold text-ink uppercase flex items-center gap-2">
+                          <Settings className="w-4 h-4 text-accent" />
+                          User Interface Settings
+                        </h3>
+                        <p className="text-xs text-ink-muted mt-1 font-mono">
+                          App-wide interface preferences for this project.
+                        </p>
+                      </div>
+
+                      <div className="max-w-md">
+                        <label className="block text-[10px] uppercase font-mono font-semibold text-ink-muted tracking-wider mb-1.5">
+                          Electrical Calculations Sync Mode
+                        </label>
+                        <div
+                          className="flex items-center gap-0.5 bg-surface-2 border border-border rounded-lg p-0.5 w-fit"
+                          title="Auto: Wire Size, Conduit Schedule/Table, Voltage Drop, and Load Schedule re-derive from Equipment Details as it changes. Manual: they only update when you click Refresh Now (Electrical Calculations tab)."
+                        >
+                          {(["auto", "manual"] as const).map(mode => (
+                            <button
+                              key={mode}
+                              type="button"
+                              onClick={() => updateProjectInfo({ ...projectInfo, calcSyncMode: mode })}
+                              className={`px-4 py-1.5 rounded font-mono font-bold text-xs uppercase tracking-wider transition-all cursor-pointer ${
+                                (projectInfo.calcSyncMode || "auto") === mode
+                                  ? "option-block-opened"
+                                  : "text-ink-muted option-block-hovered"
+                              }`}
+                            >
+                              {mode}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  ) : activeSettingsSubTab === "admins" ? (
+                    /* SUB-SECTION: MANAGE ADMINS — Developer Mode / root "/" instance only.
+                       Create/rename/reset-password/delete Admin Accounts and copy each one's own
+                       /a/<slug> login link (see generateAdminLink/handleCopyAdminLink and the
+                       adminSlug login screen this app renders at that route). */
+                    <div className="p-6 space-y-6">
+                      <div>
+                        <h3 className="text-sm font-mono font-bold text-ink uppercase flex items-center gap-2">
+                          <Shield className="w-4 h-4 text-accent" />
+                          Manage Admins
+                        </h3>
+                        <p className="text-xs text-ink-muted mt-1 font-mono">
+                          Create Admin Accounts and copy each one's own login link.
+                        </p>
+                      </div>
+
+                      <form
+                        onSubmit={e => { e.preventDefault(); handleAddAdmin(); }}
+                        className="bg-surface-2/60 border border-border rounded-xl p-3 space-y-2 max-w-md"
+                      >
+                        <div>
+                          <label className="block text-[10px] text-ink-muted uppercase mb-1">Name</label>
+                          <input
+                            type="text"
+                            value={newAdminName}
+                            onChange={e => setNewAdminName(e.target.value)}
+                            className="w-full bg-surface-2 border border-border focus:border-accent px-2.5 py-1.5 rounded text-ink"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-ink-muted uppercase mb-1">Password (min. 4 characters)</label>
+                          <input
+                            type="password"
+                            value={newAdminPassword}
+                            onChange={e => setNewAdminPassword(e.target.value)}
+                            className="w-full bg-surface-2 border border-border focus:border-accent px-2.5 py-1.5 rounded text-ink"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-ink-muted uppercase mb-1">Module Access</label>
+                          <select
+                            value={newAdminModuleId}
+                            onChange={e => setNewAdminModuleId(e.target.value)}
+                            title={newAdminModuleId ? uatModules.find(m => m.id === newAdminModuleId)?.description || "" : "Unrestricted — sees every tab"}
+                            className="w-full bg-surface-2 border border-border focus:border-accent px-2.5 py-1.5 rounded text-ink"
+                          >
+                            <option value="">Full Access</option>
+                            {uatModules.map(m => (
+                              <option key={m.id} value={m.id}>{m.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <button
+                          type="submit"
+                          className="w-full px-3 py-2 bg-accent hover:bg-accent-bright text-white rounded-lg text-xs font-mono font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          Add Admin
+                        </button>
+                      </form>
+
+                      {manageAdminsError && <p className="text-danger px-1">{manageAdminsError}</p>}
+
+                      <div className="space-y-1.5 max-w-md">
+                        {adminAccounts.length === 0 ? (
+                          <p className="text-ink-muted italic px-1">No admin accounts yet.</p>
+                        ) : (
+                          adminAccounts.map(a => (
+                            <div key={a.id} className="flex items-center gap-2 px-3 py-2 rounded-lg bg-surface border border-border">
+                              {editingAdminId === a.id ? (
+                                <div className="flex-1 space-y-1.5">
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    value={editAdminName}
+                                    onChange={e => setEditAdminName(e.target.value)}
+                                    className="w-full bg-surface-2 border border-accent px-2 py-1 rounded text-ink"
+                                    placeholder="Name"
+                                  />
+                                  <input
+                                    type="password"
+                                    value={editAdminPassword}
+                                    onChange={e => setEditAdminPassword(e.target.value)}
+                                    className="w-full bg-surface-2 border border-border px-2 py-1 rounded text-ink"
+                                    placeholder="New password (leave blank to keep current)"
+                                  />
+                                  <select
+                                    value={editAdminModuleId}
+                                    onChange={e => setEditAdminModuleId(e.target.value)}
+                                    title={editAdminModuleId ? uatModules.find(m => m.id === editAdminModuleId)?.description || "" : "Unrestricted — sees every tab"}
+                                    className="w-full bg-surface-2 border border-border px-2 py-1 rounded text-ink"
+                                  >
+                                    <option value="">Full Access</option>
+                                    {uatModules.map(m => (
+                                      <option key={m.id} value={m.id}>{m.name}</option>
+                                    ))}
+                                  </select>
+                                  <div className="flex justify-end gap-1.5">
+                                    <button type="button" onClick={() => setEditingAdminId(null)} className="text-ink-muted hover:text-ink px-2 py-1">
+                                      Cancel
+                                    </button>
+                                    <button type="button" onClick={handleSaveEditAdmin} className="flex items-center gap-1 text-ok font-bold px-2 py-1">
+                                      <Check className="w-3.5 h-3.5" /> Save
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="flex-1 min-w-0">
+                                    <span className="block truncate text-ink font-semibold">{a.name}</span>
+                                    <span
+                                      className="inline-block mt-0.5 px-1.5 py-0.5 text-[9px] bg-accent-tint text-accent border border-accent/20 rounded"
+                                      title={a.moduleId ? uatModules.find(m => m.id === a.moduleId)?.description || a.moduleId : "Unrestricted — sees every tab"}
+                                    >
+                                      {a.moduleId ? (uatModules.find(m => m.id === a.moduleId)?.name || a.moduleId) : "Full Access"}
+                                    </span>
+                                  </div>
+                                  <button type="button" onClick={() => handleCopyAdminLink(a)} className="text-ink-muted hover:text-accent shrink-0" title="Copy this admin's login link">
+                                    <LinkIcon className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button type="button" onClick={() => handleStartEditAdmin(a)} className="text-ink-muted hover:text-accent shrink-0" title="Rename / reset password / edit access">
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => requestDeleteConfirm(`admin-account:${a.id}`, () => handleDeleteAdmin(a.id))}
+                                    className={`shrink-0 transition-all ${confirmDeleteKey === `admin-account:${a.id}` ? "text-danger" : "text-ink-muted hover:text-danger"}`}
+                                    title={confirmDeleteKey === `admin-account:${a.id}` ? "Click again to confirm — this cannot be undone" : "Delete this admin account"}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          ))
+                        )}
                       </div>
                     </div>
                   ) : (
@@ -6847,6 +8161,193 @@ export default function App() {
                     </div>
                   )}
                 </div>
+              ) : activeWorkspaceTab === "projects" ? (
+                <div className="flex flex-col flex-1 min-h-0 bg-surface-2 overflow-y-auto p-4 md:p-6">
+                  <div className="flex items-center justify-between flex-wrap gap-3 mb-4">
+                    <h2 className="text-sm font-mono font-bold uppercase tracking-wider text-ink">Projects</h2>
+                    <div className="flex items-center gap-2">
+                      {projectSaveStatus === "saved" && (
+                        <span className="px-2 py-0.5 text-[9px] rounded font-mono bg-ok/10 text-ok border border-ok/20">Saved!</span>
+                      )}
+                      <Button
+                        variant="primary"
+                        onClick={handleSaveProject}
+                        className="inline-flex items-center gap-1.5"
+                        title="Saves this project's current data into this list right now"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>Save Project</span>
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        onClick={() => { setNewProjectNameDraft(""); setShowNewProjectModal(true); }}
+                        className="inline-flex items-center gap-1.5"
+                      >
+                        <FilePlus className="w-3.5 h-3.5" />
+                        <span>New Project</span>
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* CURRENT — the live project; can only be renamed here, not archived/deleted
+                      (switch away first, same restriction the Tools sidebar dropdown already has). */}
+                  <div className="mb-5">
+                    <p className="text-[10px] uppercase tracking-wider text-ink-muted font-bold mb-2">Current</p>
+                    <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-accent-tint border border-accent/40">
+                      {renamingProjectId === "current" ? (
+                        <input
+                          type="text"
+                          autoFocus
+                          value={renameDraft}
+                          onChange={(e) => setRenameDraft(e.target.value.toUpperCase())}
+                          onBlur={() => { handleRenameProject("current", renameDraft); setRenamingProjectId(null); }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") { handleRenameProject("current", renameDraft); setRenamingProjectId(null); }
+                            if (e.key === "Escape") setRenamingProjectId(null);
+                          }}
+                          className="flex-1 min-w-0 px-2 py-1 rounded bg-surface border border-accent text-ink font-semibold text-sm focus:outline-none"
+                        />
+                      ) : (
+                        <span className="flex-1 min-w-0 truncate text-accent font-bold text-sm" title={projectInfo.projectName?.trim() || "Untitled Project"}>
+                          {projectInfo.projectName?.trim() || "Untitled Project"}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => { setRenamingProjectId("current"); setRenameDraft(projectInfo.projectName?.trim() || ""); }}
+                        className="text-accent hover:text-accent-bright transition-all shrink-0"
+                        title="Rename this project"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* OTHER PROJECTS — every saved snapshot except the live one and any archived ones. */}
+                  {(() => {
+                    const otherProjects = savedProjects.filter(p => p.id !== activeProjectId && !p.archived);
+                    const archivedProjects = savedProjects.filter(p => p.id !== activeProjectId && p.archived);
+                    return (
+                      <>
+                        <div className="mb-5">
+                          <p className="text-[10px] uppercase tracking-wider text-ink-muted font-bold mb-2">
+                            Other Projects{otherProjects.length > 0 ? ` (${otherProjects.length})` : ""}
+                          </p>
+                          {otherProjects.length === 0 ? (
+                            <p className="text-xs text-ink-muted italic px-1">No other saved projects yet.</p>
+                          ) : (
+                            <div className="flex flex-col gap-1.5">
+                              {otherProjects.map(p => (
+                                <div key={p.id} className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-surface border border-border hover:border-accent/40 transition-all group">
+                                  {renamingProjectId === p.id ? (
+                                    <input
+                                      type="text"
+                                      autoFocus
+                                      value={renameDraft}
+                                      onChange={(e) => setRenameDraft(e.target.value.toUpperCase())}
+                                      onBlur={() => { handleRenameProject(p.id, renameDraft); setRenamingProjectId(null); }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter") { handleRenameProject(p.id, renameDraft); setRenamingProjectId(null); }
+                                        if (e.key === "Escape") setRenamingProjectId(null);
+                                      }}
+                                      className="flex-1 min-w-0 px-2 py-1 rounded bg-surface-2 border border-accent text-ink focus:outline-none"
+                                    />
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleLoadProject(p)}
+                                      className="flex-1 min-w-0 text-left truncate text-ink hover:text-accent font-semibold text-sm"
+                                      title={`Open ${p.name}`}
+                                    >
+                                      {p.name}
+                                    </button>
+                                  )}
+                                  <span className="text-[10px] text-ink-muted font-mono shrink-0 hidden md:inline">
+                                    {new Date(p.updatedAt).toLocaleDateString()}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => { setRenamingProjectId(p.id); setRenameDraft(p.name); }}
+                                    className="opacity-0 group-hover:opacity-100 text-ink-muted hover:text-accent transition-all shrink-0"
+                                    title="Rename this project"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleArchiveProject(p.id, true)}
+                                    className="opacity-0 group-hover:opacity-100 text-ink-muted hover:text-gold transition-all shrink-0"
+                                    title="Archive this project"
+                                  >
+                                    <Archive className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => requestDeleteConfirm(`saved-project:${p.id}`, () => handleDeleteProject(p.id))}
+                                    className={`shrink-0 transition-all ${confirmDeleteKey === `saved-project:${p.id}`
+                                      ? "text-danger"
+                                      : "opacity-0 group-hover:opacity-100 text-ink-muted hover:text-danger"
+                                    }`}
+                                    title={confirmDeleteKey === `saved-project:${p.id}` ? "Click again to confirm — this cannot be undone" : "Delete this saved project"}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* ARCHIVED — collapsed by default so it stays out of the way day-to-day. */}
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setShowArchivedProjects(v => !v)}
+                            className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-ink-muted font-bold mb-2 hover:text-ink transition-all cursor-pointer"
+                          >
+                            {showArchivedProjects ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                            Archived{archivedProjects.length > 0 ? ` (${archivedProjects.length})` : ""}
+                          </button>
+                          {showArchivedProjects && (
+                            archivedProjects.length === 0 ? (
+                              <p className="text-xs text-ink-muted italic px-1">No archived projects.</p>
+                            ) : (
+                              <div className="flex flex-col gap-1.5">
+                                {archivedProjects.map(p => (
+                                  <div key={p.id} className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-surface-2 border border-border opacity-70 hover:opacity-100 transition-all group">
+                                    <span className="flex-1 min-w-0 truncate text-ink-muted text-sm" title={p.name}>{p.name}</span>
+                                    <span className="text-[10px] text-ink-muted font-mono shrink-0 hidden md:inline">
+                                      {new Date(p.updatedAt).toLocaleDateString()}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleArchiveProject(p.id, false)}
+                                      className="text-ink-muted hover:text-accent transition-all shrink-0"
+                                      title="Unarchive this project"
+                                    >
+                                      <ArchiveRestore className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => requestDeleteConfirm(`saved-project:${p.id}`, () => handleDeleteProject(p.id))}
+                                      className={`shrink-0 transition-all ${confirmDeleteKey === `saved-project:${p.id}`
+                                        ? "text-danger"
+                                        : "text-ink-muted hover:text-danger"
+                                      }`}
+                                      title={confirmDeleteKey === `saved-project:${p.id}` ? "Click again to confirm — this cannot be undone" : "Delete this saved project"}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()}
+                </div>
               ) : (
                 null
               )}
@@ -6854,6 +8355,84 @@ export default function App() {
             </section>
       </main>
 
+
+      {/* Tester Settings — the tester's own display prefs: theme (same global setTheme/theme the
+          header toggle already uses) and which of their allowed tabs to show (isTabShown/
+          toggleTesterHiddenTab above). Purely personal/client-side — never changes what the
+          developer's module actually grants them, only what shows in their own tab bar. */}
+      {showTesterSettingsModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={e => { if (e.target === e.currentTarget) setShowTesterSettingsModal(false); }}
+        >
+          <div className="bg-surface-2 border border-border/80 rounded-2xl w-full max-w-sm shadow-2xl overflow-hidden font-mono text-xs">
+            <div className="flex items-center justify-between p-4 border-b border-border bg-surface-2/60">
+              <div className="flex items-center gap-2 text-accent font-bold">
+                <Settings className="w-5 h-5" />
+                <span className="text-sm">Settings</span>
+              </div>
+              <button type="button" onClick={() => setShowTesterSettingsModal(false)} className="text-ink-muted hover:text-white p-1">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div>
+                <label className="block text-[10px] text-ink-muted uppercase mb-1.5">Theme</label>
+                <div className="flex items-center gap-1 rounded-lg p-1 bg-surface-2 border-2 border-[var(--tab-accent)] backdrop-blur-xs w-fit">
+                  <button
+                    type="button"
+                    onClick={() => setTheme("light")}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                      theme === "light" ? "bg-[var(--tab-accent)] text-white shadow-md" : "text-[var(--tab-accent)] dark:text-white hover:bg-[var(--tab-accent)]/10"
+                    }`}
+                  >
+                    Default
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTheme("dark")}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                      theme === "dark" ? "bg-[var(--tab-accent)] text-white shadow-md" : "text-[var(--tab-accent)] dark:text-white hover:bg-[var(--tab-accent)]/10"
+                    }`}
+                  >
+                    Dark
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] text-ink-muted uppercase mb-1.5">Show These Tabs</label>
+                <div className="flex flex-col gap-1.5">
+                  {(testerVisibleTabs || workspaceTabsConfig.map(t => t.id)).map(id => {
+                    const label = workspaceTabsConfig.find(t => t.id === id)?.label || id;
+                    return (
+                      <label key={id} className="flex items-center gap-1.5 text-ink font-mono cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={!testerHiddenTabs.includes(id)}
+                          onChange={e => toggleTesterHiddenTab(id, !e.target.checked)}
+                        />
+                        {label}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="p-4 border-t border-border bg-surface-2 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowTesterSettingsModal(false)}
+                className="px-4 py-2 bg-accent hover:bg-accent-bright text-white rounded-lg font-semibold text-xs"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* New Project name entry — styled modal instead of window.prompt(), which some embedded
           hosts (e.g. a VSCode webview) block outright rather than showing anything. */}
@@ -6907,6 +8486,154 @@ export default function App() {
               </Button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Import from .lsp — reconstructs a project from a previously generated .lsp file. Two
+          steps in one modal: paste/upload -> Parse, then review recovered fields/warnings ->
+          Create Project. See src/utils/lispParser.ts for what is/isn't recoverable and why. */}
+      {showImportLispModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={e => { if (e.target === e.currentTarget) setShowImportLispModal(false); }}
+        >
+          <div className="bg-surface-2 border border-border/80 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden font-mono text-xs max-h-[85vh] flex flex-col">
+            <div className="flex items-center justify-between p-4 border-b border-border bg-surface-2/60 shrink-0">
+              <div className="flex items-center gap-2 text-ok font-bold">
+                <Upload className="w-5 h-5" />
+                <span className="text-sm">Import from .lsp</span>
+              </div>
+              <button type="button" onClick={() => setShowImportLispModal(false)} className="text-ink-muted hover:text-white p-1">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {!importResult ? (
+              <>
+                <div className="p-5 space-y-3 overflow-y-auto">
+                  <div>
+                    <label className="block text-[10px] text-ink-muted uppercase mb-1">Upload .lsp File</label>
+                    <input
+                      type="file"
+                      accept=".lsp,text/plain"
+                      onChange={e => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          if (typeof reader.result === "string") setImportLspText(reader.result);
+                        };
+                        reader.readAsText(file);
+                        e.target.value = "";
+                      }}
+                      className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-2 rounded text-ink"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-ink-muted uppercase mb-1">Or Paste .lsp Contents</label>
+                    <textarea
+                      value={importLspText}
+                      onChange={e => setImportLspText(e.target.value)}
+                      rows={8}
+                      placeholder=";; BricsCAD AutoLISP Layout Automation Engine..."
+                      className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-2 rounded text-ink font-mono text-[11px] resize-y"
+                    />
+                  </div>
+                  {importParseError && (
+                    <div className="flex items-center gap-2 px-3 py-2 bg-danger-tint text-danger border border-danger/20 rounded">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>{importParseError}</span>
+                    </div>
+                  )}
+                </div>
+                <div className="p-4 border-t border-border bg-surface-2 flex justify-end gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowImportLispModal(false)}
+                    className="px-4 py-2 bg-surface-2 hover:bg-surface-2 text-ink rounded font-semibold text-xs"
+                  >
+                    Cancel
+                  </button>
+                  <Button
+                    variant="ok"
+                    type="button"
+                    className="inline-flex items-center gap-1.5 shadow-md"
+                    onClick={() => {
+                      if (!importLspText.trim()) { setImportParseError("Paste or upload a .lsp file first."); return; }
+                      try {
+                        const result = parseLispProject(importLspText);
+                        setImportResult(result);
+                        setImportProjectNameDraft(result.projectInfo.projectName || "");
+                        setImportParseError(null);
+                      } catch {
+                        setImportParseError("Could not parse this file — make sure it's a .lsp file generated by this app.");
+                      }
+                    }}
+                  >
+                    <Upload className="w-4 h-4" />
+                    Parse
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="p-5 space-y-3 overflow-y-auto">
+                  <div>
+                    <label className="block text-[10px] text-ink-muted uppercase mb-1">Project Name</label>
+                    <input
+                      type="text"
+                      autoFocus
+                      value={importProjectNameDraft}
+                      onChange={e => setImportProjectNameDraft(e.target.value.toUpperCase())}
+                      placeholder="UNTITLED PROJECT"
+                      className="w-full bg-surface-2 border border-border focus:border-accent px-3 py-2 rounded text-ink"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-ink-muted uppercase mb-1">
+                      Sheets Recovered ({importResult.layouts.length})
+                    </label>
+                    <p className="text-ink-muted">{importResult.layouts.map(l => l.name).join(", ") || "None"}</p>
+                  </div>
+                  {importResult.warnings.length > 0 && (
+                    <div>
+                      <label className="flex items-center gap-1.5 text-[10px] text-gold uppercase mb-1">
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        What Wasn't Fully Recovered
+                      </label>
+                      <ul className="space-y-1.5 bg-gold-tint border border-gold/20 rounded p-3 max-h-48 overflow-y-auto">
+                        {importResult.warnings.map((w, i) => (
+                          <li key={i} className="text-gold leading-snug list-disc ml-3">{w}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+                <div className="p-4 border-t border-border bg-surface-2 flex justify-between gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setImportResult(null)}
+                    className="px-4 py-2 bg-surface-2 hover:bg-surface-2 text-ink rounded font-semibold text-xs"
+                  >
+                    Back
+                  </button>
+                  <Button
+                    variant="ok"
+                    type="button"
+                    className="inline-flex items-center gap-1.5 shadow-md"
+                    onClick={() => {
+                      if (testerSlug) handleTesterImportedProject(importProjectNameDraft, importResult);
+                      else handleImportedProject(importProjectNameDraft, importResult);
+                      setShowImportLispModal(false);
+                    }}
+                  >
+                    <Plus className="w-4 h-4" />
+                    Create Project
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       )}
 

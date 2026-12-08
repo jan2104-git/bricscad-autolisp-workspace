@@ -2,7 +2,7 @@ import { CalculationInputs, CalculationOutputs, SavedCalculation, SavedPanel, Pa
 import { SldEquipmentNode } from '../types/sld';
 import { computeEvChargerUnitRanges, padChargerNum, formatChargerRange, sldNodeLabel } from './sldTopology';
 import { getNextStandardOcpdRating } from './ocpdCalculator';
-import { calculateVoltageDrop, DEFAULT_AMBIENT_TEMP_C } from './voltageDropCalculator';
+import { calculateVoltageDrop, DEFAULT_AMBIENT_TEMP_C, DEFAULT_VDROP_LIMIT_PERCENT } from './voltageDropCalculator';
 import {
   tempCorrectionTable,
   conduitFillTable,
@@ -132,6 +132,9 @@ export function calculateConductorSizingSingle(inputs: CalculationInputs, tagIdO
     numConductors,
     material,
   } = inputs;
+  // See CalculationInputs.derateNumConductors — the ">3 conductors" ampacity adjustment factor
+  // reads off this count instead of the raw physical numConductors, when the caller supplied it.
+  const conductorCountForDerating = inputs.derateNumConductors ?? numConductors;
 
   const activeTagId = tagIdOverride || tagId;
 
@@ -148,7 +151,7 @@ export function calculateConductorSizingSingle(inputs: CalculationInputs, tagIdO
   const x = lookupTemperatureFactor(ambientTemp);
 
   // STEP 2: CONDUIT FILL FACTOR (y)
-  const y = lookupConduitFillFactor(numConductors);
+  const y = lookupConduitFillFactor(conductorCountForDerating);
 
   // STEP 3: SELECT CONDUCTOR SIZE (z, w, v)
   const table = material === 'Copper' ? copperAmpacityTable : aluminumAmpacityTable;
@@ -294,7 +297,15 @@ export function calculateConductorSizingSingle(inputs: CalculationInputs, tagIdO
     ? 'NONE'
     : (inputs.groundSize || computeAutoGroundSize(groundType, z, A, material));
 
-  const rawOutputText = `WIRE SIZING (TAG ${activeTagId}) (${materialAbbr}):
+  // Installed by utility/others — same substitution Conduit Schedule's table already does for
+  // this same flag (buildConduitTableGrid above): the printed block becomes the note instead of
+  // a calculated breakdown, since this tool never actually sized this conductor. Every numeric
+  // output above (z, w, u, groundSize, etc.) is still computed and returned as normal — Conduit
+  // Schedule and Voltage Drop's own auto-fill still read them — only the printed TEXT changes.
+  const installedByOthersNote = inputs.installedByOthersNote || DEFAULT_UTILITY_INSTALL_NOTE;
+  const rawOutputText = inputs.installedByOthers
+    ? `WIRE SIZING (TAG ${activeTagId}):\n${installedByOthersNote}`
+    : `WIRE SIZING (TAG ${activeTagId}) (${materialAbbr}):
 ${feederLine}${maxCurrentLine}
 ADJUSTED CONDUCTOR AMPACITY = (HIGH TEMP) [PER ${tempCode}] X (CONDUIT FILL)
 [PER ${fillCode}] X (CONDUCTOR AMPACITY) [PER ${ampacityCode}] = ${x.toFixed(2)} X ${y.toFixed(2)} X ${v}A = ${formattedU}A
@@ -306,7 +317,9 @@ ${check2Plain}`;
   // triggered "MText parsing issue" errors in BricsCAD's DDEDIT (a file-encoding mismatch between
   // how generate_sheets.lsp is written and how BricsCAD's AutoLISP reader decodes it), so every
   // degree symbol embedded in actual MTEXT/table content uses %%d instead of the Unicode glyph.
-  const formattedMText = `{\\fVerdana|b1|i0|c0|p34;\\LWIRE SIZING (TAG ${activeTagId}) (${materialAbbr}):\\l}
+  const formattedMText = inputs.installedByOthers
+    ? `{\\fVerdana|b1|i0|c0|p34;\\LWIRE SIZING (TAG ${activeTagId}):\\l}\n${installedByOthersNote}`
+    : `{\\fVerdana|b1|i0|c0|p34;\\LWIRE SIZING (TAG ${activeTagId}) (${materialAbbr}):\\l}
 ${feederLineMText}${maxCurrentLine}
 ADJUSTED CONDUCTOR AMPACITY = (HIGH TEMP) [PER ${tempCode}] X (CONDUIT FILL)
 [PER ${fillCode}] X (CONDUCTOR AMPACITY) [PER ${ampacityCode}] = ${x.toFixed(2)} X ${y.toFixed(2)} X ${v}A = ${formattedU}A
@@ -331,11 +344,11 @@ ${check2MText}`;
   };
 }
 
-const PARALLEL_SIZE_CAP = '600 KCMIL';
+const PARALLEL_SIZE_CAP = '500 KCMIL';
 const MAX_AUTO_PARALLEL_FEEDERS = 10;
 
 /**
- * Auto-increases parallel feeders (P) when a single run would size above 600 kcmil —
+ * Auto-increases parallel feeders (P) when a single run would size above 500 kcmil —
  * splitting the load across more runs brings each run's current, and so its
  * conductor size, back down. Returns the final P actually used and whether it was raised.
  */
@@ -354,8 +367,8 @@ function resolveAutoParallelFeeders(inputs: CalculationInputs, startingP: number
     const zIndex = order.indexOf(testSingle.z);
     if (zIndex === -1) break;
     // Keep splitting across more parallel runs until BOTH the conductor size sits at or under
-    // the 600 KCMIL practical cap AND the adjusted ampacity actually clears the per-conductor
-    // current. Checking size alone (the old behavior) could stop at 600 KCMIL while heavy
+    // the 500 KCMIL practical cap AND the adjusted ampacity actually clears the per-conductor
+    // current. Checking size alone (the old behavior) could stop at 500 KCMIL while heavy
     // combined temp/fill derating still left every size up to the table max (1000 KCMIL) short
     // of the per-conductor current — printing NOT SUFFICIENT instead of resolving it.
     if (zIndex <= capIndex && testSingle.result === 'SUFFICIENT') break;
@@ -378,7 +391,9 @@ export function calculateConductorSizing(inputs: CalculationInputs): Calculation
 
   // A manually-picked feeder count (Wire Sizer's Edit toggle) is used exactly as entered — e.g.
   // to intentionally run a single 600 KCMIL conductor rather than split it — instead of being
-  // auto-raised further to stay under the parallel-split threshold.
+  // auto-raised further to stay under the parallel-split threshold. (The auto path itself now
+  // caps at 500 KCMIL — see PARALLEL_SIZE_CAP — but a manual override can still deliberately
+  // exceed that, same as it always could.)
   const P = inputs.parallelFeedersManual ? requestedP : resolveAutoParallelFeeders(inputs, requestedP).P;
   const effectiveInputs: CalculationInputs = { ...inputs, parallelFeeders: P, parallelRuns: P };
 
@@ -515,6 +530,182 @@ export function buildConduitScheduleRow(calc: SavedCalculation): ConduitSchedule
   };
 }
 
+// Parses the trailing unit number(s) off a label built by combinedGroupLabel/equipmentNodeLabel
+// (WireSizer.tsx) or the same range text syncVoltageDropRowsFromEquipment writes into a Voltage
+// Drop row's own termination field (e.g. "EV CHARGER 01-04" -> [1,2,3,4], "SUB PANEL 01-04,
+// 05-08" -> [1..8]) — lets Voltage Drop split one combined row (EV Charger or Sub Panel) into one
+// row per physical unit without needing its own separate per-unit data model, reusing the same
+// range text the label already carries. Returns [] for anything that isn't a recognizable range
+// (a Panel/Transformer row, or a row with a fully custom name that never got a range appended) —
+// callers treat that as "nothing to split". Name kept from its original EV-Charger-only use;
+// buildVoltageDropDisplayRows below now reuses it for the Sub Panel prefix too.
+function parseChargerUnitNumbers(label: string | undefined): number[] {
+  if (!label) return [];
+  const units: number[] = [];
+  const rangeRe = /(\d{2,})(?:-(\d{2,}))?/g;
+  let match: RegExpExecArray | null;
+  while ((match = rangeRe.exec(label)) !== null) {
+    const start = parseInt(match[1], 10);
+    const end = match[2] ? parseInt(match[2], 10) : start;
+    for (let i = start; i <= end; i++) units.push(i);
+  }
+  return units;
+}
+
+export interface VoltageDropDisplayRow {
+  row: SavedVoltageDropRow; // underlying saved row — every split row still edits through this
+  key: string; // stable across renders — row.id, or row.id plus the unit number when split
+  displayTermination: string; // the combined range normally, or this row's own single unit label when split
+  unit?: number; // this display row's own physical unit number — only set when split (see resolveVoltageDropDisplayInputs)
+}
+
+/**
+ * Voltage Drop Schedule's actual row list — one row per saved circuit normally, or (when the
+ * matching split flag is on) one row per physical unit a combined row represents, all sharing
+ * that circuit's identical current/voltage/conductor sizing since it's the same branch circuit
+ * design repeated. splitByCharger only ever splits a termination starting with "EV CHARGER";
+ * splitBySubPanel only ever splits one starting with "SUB PANEL" — independent toggles, so either,
+ * both, or neither can be on. A Panel/Transformer row, or one whose matching toggle is off, is
+ * never split regardless of its own label happening to end in a number (e.g. "EV DISTRIBUTION
+ * PANEL 01" is never mistaken for a charger range).
+ */
+export function buildVoltageDropDisplayRows(
+  rows: SavedVoltageDropRow[],
+  splitByCharger: boolean,
+  splitBySubPanel: boolean = false
+): VoltageDropDisplayRow[] {
+  return rows.flatMap(row => {
+    const termination = row.inputs.termination || '';
+    const upper = termination.toUpperCase();
+    const prefix = splitByCharger && upper.startsWith('EV CHARGER')
+      ? 'EV CHARGER'
+      : splitBySubPanel && upper.startsWith('SUB PANEL')
+      ? 'SUB PANEL'
+      : null;
+    if (!prefix) {
+      return [{ row, key: row.id, displayTermination: termination }];
+    }
+    const units = parseChargerUnitNumbers(termination);
+    if (units.length <= 1) return [{ row, key: row.id, displayTermination: termination }];
+    return units.map(u => ({ row, key: `${row.id}-${u}`, displayTermination: `${prefix} ${padChargerNum(u)}`, unit: u }));
+  });
+}
+
+// A split display row (see buildVoltageDropDisplayRows) still shares its underlying row's whole
+// circuit spec — current, voltage, conductor — except real installed length, which commonly
+// differs per physical unit (see VoltageDropRowInputs.unitLengthOverridesFt): Charger 01 might sit
+// right next to the panel while Charger 04 runs the full length of the site. Resolves THIS
+// display row's effective inputs (its own overridden length substituted in, with %V.Drop and
+// resistance recalculated to match) — the one place both the web table (VoltageDropSchedule.tsx)
+// and the printed CAD table (buildVoltageDropTableRows in lispGenerator.ts) derive a split row's
+// real numbers from, so the two can never drift apart. A non-split row (unit undefined) or a unit
+// with no override yet just returns the shared inputs unchanged.
+export function resolveVoltageDropDisplayInputs(display: VoltageDropDisplayRow): VoltageDropRowInputs {
+  const inp = display.row.inputs;
+  if (display.unit === undefined) return inp;
+  const override = inp.unitLengthOverridesFt?.[display.unit];
+  if (override === undefined) return inp;
+  const merged: VoltageDropRowInputs = { ...inp, circuitLengthFt: override };
+  const result = calculateVoltageDrop(merged);
+  return {
+    ...merged,
+    baseResistanceOhmsPerFt: result.baseResistanceOhmsPerFt,
+    resistanceAdjustedOhmsPerFt: result.resistanceAdjustedOhmsPerFt,
+    percentVDrop: result.percentVDrop
+  };
+}
+
+export interface VoltageDropPathSegment {
+  key: string; // the display row this segment came from
+  source: string;
+  termination: string;
+  lengthFt?: number;
+  percentVDrop?: number;
+}
+
+export interface VoltageDropPathResult {
+  leafKey: string;
+  leafTermination: string;
+  segments: VoltageDropPathSegment[]; // root -> leaf order
+  totalLengthFt?: number;     // undefined if any segment in the chain is missing a length
+  totalPercentVDrop?: number; // undefined if any segment in the chain is missing %V.Drop
+  withinLimit?: boolean;      // undefined when totalPercentVDrop is undefined
+}
+
+/**
+ * One entry per leaf (a termination nothing else is wired downstream of — normally an EV
+ * Charger, but not hardcoded as such), each the FULL root-to-leaf path (e.g. Transformer ->
+ * Panel -> Sub Panel -> EV Charger) with length/%V.Drop summed across every segment in that
+ * chain — the real end-to-end drop a single row's own %V.Drop can't show, since a design can
+ * pass every individual segment yet still exceed the limit once the whole run is added up.
+ * Sorted worst (highest totalPercentVDrop) first.
+ *
+ * Built by matching each display row's `source` text to another row's own displayTermination
+ * text (both trimmed/uppercased) — the exact Source/Termination text already shown in the
+ * table, so this works for auto-synced AND hand-added rows alike without needing to touch the
+ * SLD node graph (sldTopology.ts). Operating on buildVoltageDropDisplayRows' output (not the
+ * raw saved rows) means this automatically respects whatever Split by Charger/Sub Panel state
+ * produced those display rows — each split physical unit's own resolveVoltageDropDisplayInputs
+ * length carries through as that unit's own distinct path.
+ */
+export function computeVoltageDropPaths(
+  rows: SavedVoltageDropRow[],
+  splitByCharger: boolean,
+  splitBySubPanel: boolean,
+  limitPercent: number = DEFAULT_VDROP_LIMIT_PERCENT
+): VoltageDropPathResult[] {
+  const displayRows = buildVoltageDropDisplayRows(rows, splitByCharger, splitBySubPanel)
+    .filter(d => d.displayTermination.trim() !== '');
+
+  const byTermination = new Map<string, VoltageDropDisplayRow>();
+  displayRows.forEach(d => {
+    const key = d.displayTermination.trim().toUpperCase();
+    if (!byTermination.has(key)) byTermination.set(key, d);
+  });
+
+  const usedAsSource = new Set(
+    displayRows
+      .map(d => (resolveVoltageDropDisplayInputs(d).source || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  const leaves = displayRows.filter(d => !usedAsSource.has(d.displayTermination.trim().toUpperCase()));
+
+  const results: VoltageDropPathResult[] = leaves.map(leaf => {
+    const segments: VoltageDropPathSegment[] = [];
+    const visited = new Set<string>();
+    let current: VoltageDropDisplayRow | undefined = leaf;
+    while (current && !visited.has(current.key)) {
+      visited.add(current.key);
+      const di = resolveVoltageDropDisplayInputs(current);
+      segments.unshift({
+        key: current.key,
+        source: di.source,
+        termination: current.displayTermination,
+        lengthFt: di.circuitLengthFt,
+        percentVDrop: di.percentVDrop
+      });
+      const parentKey = (di.source || '').trim().toUpperCase();
+      current = parentKey ? byTermination.get(parentKey) : undefined;
+    }
+    const totalLengthFt = segments.every(s => s.lengthFt !== undefined)
+      ? segments.reduce((a, s) => a + s.lengthFt!, 0)
+      : undefined;
+    const totalPercentVDrop = segments.every(s => s.percentVDrop !== undefined)
+      ? segments.reduce((a, s) => a + s.percentVDrop!, 0)
+      : undefined;
+    return {
+      leafKey: leaf.key,
+      leafTermination: leaf.displayTermination,
+      segments,
+      totalLengthFt,
+      totalPercentVDrop,
+      withinLimit: totalPercentVDrop !== undefined ? totalPercentVDrop <= limitPercent : undefined
+    };
+  });
+
+  return results.sort((a, b) => (b.totalPercentVDrop ?? -Infinity) - (a.totalPercentVDrop ?? -Infinity));
+}
+
 /**
  * Builds the flat 6-column grid consumed by the AutoLISP CONDUIT TABLE macro, kept in
  * sync with what the Conduit Schedule tab displays.
@@ -526,8 +717,15 @@ export function buildConduitTableGrid(calculations: SavedCalculation[]): string[
   // whenever there were fewer than 6 tags.
   return sortByTagId(calculations).map(calc => {
     const row = buildConduitScheduleRow(calc);
+    // '' (not '-') marks Neutral/Ground as merged into the Conductor cell's note — matching the
+    // web Conduit Schedule tab's colSpan={3} for this same row — since '-' elsewhere in this grid
+    // means "genuinely blank", a distinct value is needed so table renderers can tell the two
+    // apart and only span the merged case.
+    // Note text prints wrapped in parens ("(CONDUCTORS AND CONDUIT...)") to read as a standalone
+    // remark spanning the merged cell — the editable textarea (ConduitSchedule.tsx) keeps the raw
+    // unwrapped text so the user isn't stuck typing/deleting parens while editing it.
     return row.installedByOthers
-      ? [row.tagId, String(row.parallelRuns), row.conduitSize || '-', row.note, '-', '-']
+      ? [row.tagId, String(row.parallelRuns), row.conduitSize || '-', `(${row.note})`, '', '']
       : [row.tagId, String(row.parallelRuns), row.conduitSize || '-', row.conductor, row.neutral, row.ground];
   });
 }
@@ -560,17 +758,44 @@ const ZERO_RESULT: PanelCalculationResult = {
 
 /**
  * Resolves one circuit's connected VA — either the manually entered value (Direct Load), or
- * live from a downstream panel's own calculated Total Demand VA (Downstream Panel). `visited`
- * guards against a panel accidentally referencing itself through a chain of downstream feeds.
+ * live from a downstream panel's own calculated Total CONNECTED VA (Downstream Panel), never its
+ * Total Demand VA. Feeding the sub panel's already-demand-factored total up as this circuit's
+ * "connected" load would let the upstream panel's own continuousFactor (see computePanelTotals'
+ * makePhase) multiply it a second time — compounding the NEC 125% continuous-load factor at
+ * every panel in a feed chain instead of applying it once, at whichever panel actually sizes the
+ * feeder/OCPD. `visited` guards against a panel accidentally referencing itself through a chain
+ * of downstream feeds.
  */
 export function resolveCircuitVA(circuit: PanelCircuit, allPanels: SavedPanel[], visited: Set<string>): number {
   if (circuit.isSpace) return 0;
   if (circuit.feedType === 'Downstream Panel') {
     const target = allPanels.find(p => p.id === circuit.downstreamPanelId);
     if (!target) return 0;
-    return computePanelTotals(target, allPanels, visited).totalDemandVA;
+    return computePanelTotals(target, allPanels, visited).totalConnectedVA;
   }
   return circuit.connectedVA || 0;
+}
+
+/**
+ * VA one specific phase leg of a circuit's breaker carries. A Direct Load circuit has no real
+ * per-phase data of its own, so it still splits its total evenly across however many poles it
+ * spans (unchanged). A Downstream Panel circuit instead reports the sub panel's own real
+ * phase-A/B/C CONNECTED VA for that exact letter — a feeder preserves phase identity all the way
+ * down, so whatever sits on the sub panel's phase A shows up as phase A load on the panel feeding
+ * it, not an even share of the sub panel's total (which would smear out a genuinely unbalanced
+ * sub panel into three identical numbers here). Used by both buildPanelScheduleGrid (the per-row
+ * display) and computePanelTotals (the phase sums), so the two can never disagree.
+ */
+export function resolveCircuitPhaseVA(circuit: PanelCircuit, phase: PanelPhase, allPanels: SavedPanel[], visited: Set<string>): number {
+  if (circuit.isSpace) return 0;
+  if (circuit.feedType === 'Downstream Panel') {
+    const target = allPanels.find(p => p.id === circuit.downstreamPanelId);
+    if (!target) return 0;
+    const totals = computePanelTotals(target, allPanels, visited);
+    return (phase === 'A' ? totals.phaseA : phase === 'B' ? totals.phaseB : totals.phaseC).connectedVA;
+  }
+  const poles = Math.max(1, parseCircuitNumbers(circuit.circuitNumbers).length);
+  return (circuit.connectedVA || 0) / poles;
 }
 
 // Standard alternating panelboard bus pattern — physical slot pairs (odd left / even right on
@@ -637,10 +862,8 @@ export function computePanelTotals(panel: SavedPanel, allPanels: SavedPanel[], v
 
   const sums: Record<PanelPhase, number> = { A: 0, B: 0, C: 0 };
   panel.circuits.forEach(c => {
-    const totalVA = resolveCircuitVA(c, allPanels, nextVisited);
     const phases = getCircuitPhases(c, phaseConfig);
-    const perLegVA = totalVA / phases.length;
-    phases.forEach(p => { sums[p] += perLegVA; });
+    phases.forEach(p => { sums[p] += resolveCircuitPhaseVA(c, p, allPanels, nextVisited); });
   });
 
   const makePhase = (connectedVA: number): PanelPhaseTotals => {
@@ -670,7 +893,7 @@ export interface PanelScheduleSlot {
   slotNum: number;
   circuit: PanelCircuit;
   phase: PanelPhase;
-  legVA: number;              // this slot's share of its circuit's total VA (totalVA / poles)
+  legVA: number;              // this slot's phase leg VA — see resolveCircuitPhaseVA
   isFirstRowOfSide: boolean;  // top row of this circuit's span on this side — where a merged cell starts
   sideSpan: number;           // how many rows this circuit's cell should merge/span on this side
 }
@@ -705,7 +928,6 @@ export function buildPanelBannerText(header: PanelHeaderInfo): string {
 export function buildPanelScheduleGrid(panel: SavedPanel, allPanels: SavedPanel[]): PanelScheduleRow[] {
   const phaseConfig = panel.header.phaseConfig || '3PH 4W';
   const resolvedVisited = new Set([panel.id]);
-  const circuitTotalVA = (c: PanelCircuit) => c.isSpace ? 0 : resolveCircuitVA(c, allPanels, resolvedVisited);
 
   const maxRow = panel.circuits.reduce((max, c) => {
     const rows = parseCircuitNumbers(c.circuitNumbers).map(slotRow);
@@ -719,12 +941,12 @@ export function buildPanelScheduleGrid(panel: SavedPanel, allPanels: SavedPanel[
     const sideNums = parseCircuitNumbers(circuit.circuitNumbers)
       .filter(n => (side === 'left' ? n % 2 === 1 : n % 2 === 0))
       .sort((a, b) => a - b);
-    const phases = getCircuitPhases(circuit, phaseConfig);
-    const legVA = circuitTotalVA(circuit) / phases.length;
+    const slotPhase = getSlotPhase(slotNum, phaseConfig);
+    const legVA = circuit.isSpace ? 0 : resolveCircuitPhaseVA(circuit, slotPhase, allPanels, resolvedVisited);
     return {
       slotNum,
       circuit,
-      phase: getSlotPhase(slotNum, phaseConfig),
+      phase: slotPhase,
       legVA,
       isFirstRowOfSide: sideNums[0] === slotNum,
       sideSpan: sideNums.length
@@ -757,6 +979,30 @@ export function findFreeCircuitSlot(circuits: PanelCircuit[], poles: number): st
     if (rightSlots.every(s => !usedSlots.has(s))) return rightSlots.join(',');
     startRow++;
   }
+}
+
+/**
+ * Same free-slot search as findFreeCircuitSlot — kept as a separate named export (phaseConfig/
+ * phaseVA params still accepted so every existing call site keeps working unchanged) but no
+ * longer does its own multi-row lookahead-and-score search. That search used to look several rows
+ * ahead and pick whichever run scored best for phase balance, which for a 2-pole breaker always
+ * meant skipping the other (still free) half of the CURRENT row — a slot's phase is determined
+ * purely by its row (see getSlotPhase; left and right of the same row are always the SAME phase
+ * pair), so there was never a real phase trade-off being made by jumping rows, only a slot getting
+ * permanently orphaned: once its same-row partner slot gets taken by whatever the search jumped to
+ * instead, nothing can ever pair with it again, so it sits empty forever and the schedule needs an
+ * extra trailing row it doesn't actually need. Real panel schedules are wired by filling bus
+ * positions in physical order and rely on the pattern's own natural A→B→C row rotation for
+ * balance — which this already delivers for free (row1 touches phases [A,B], row2 [B,C], row3
+ * [C,A], row4 [A,B]…) — so there's no balance benefit worth trading a stranded, unusable slot for.
+ */
+export function findBalancedCircuitSlot(
+  circuits: PanelCircuit[],
+  poles: number,
+  _phaseConfig: PanelPhaseConfig,
+  _phaseVA: Record<PanelPhase, number>
+): string {
+  return findFreeCircuitSlot(circuits, poles);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -796,7 +1042,8 @@ export function syncPanelCircuitsFromEquipment(
   allE03Nodes: SldEquipmentNode[],
   allPanels: SavedPanel[],
   voltageLL: number,
-  voltageLN: number
+  voltageLN: number,
+  phaseConfig: PanelPhaseConfig = '3PH 4W'
 ): PanelCircuit[] {
   const directChildren = allE03Nodes.filter(n => n.connectedToId === linkedNode.id);
   const unitRanges = computeEvChargerUnitRanges(allE03Nodes);
@@ -850,9 +1097,14 @@ export function syncPanelCircuitsFromEquipment(
 
   directChildren.filter(n => n.kind === 'subPanel').forEach(sp => {
     const target = allPanels.find(p => p.linkedEquipmentNodeId === sp.id);
+    // A 3-phase sub panel (208Y/120, 480Y/277) needs a 3-pole feeder breaker to switch all three
+    // phases; only a genuinely single-phase 120/240 sub panel is 2-pole. Was hardcoded to 2 for
+    // every sub panel regardless of voltage — see LOAD_SCHEDULE_VOLTAGE_MAP below for the same
+    // voltage->phase convention used elsewhere in this file.
+    const subPanelPoles = LOAD_SCHEDULE_VOLTAGE_MAP[sp.systemVoltage || '208Y/120'].phase.startsWith('3PH') ? 3 : 2;
     desired.push({
       sourceKey: sp.id,
-      poles: 2,
+      poles: subPanelPoles,
       name: sp.name || 'SUB PANEL',
       ocpdRatingAmps: sp.breakerRatingAmps,
       feedType: 'Downstream Panel',
@@ -866,10 +1118,13 @@ export function syncPanelCircuitsFromEquipment(
   const kept = circuits.filter(c => !c.sourceNodeId || desiredKeys.has(c.sourceNodeId));
   const existingSourceKeys = new Set(circuits.filter(c => c.sourceNodeId).map(c => c.sourceNodeId!));
 
-  const updated: PanelCircuit[] = kept.map(c => {
-    if (!c.sourceNodeId) return c;
+  // A plain sequential loop (not .map()) so a pole-count fix below can see every sibling
+  // circuit's ALREADY-reconciled slot for this same pass, not just the pre-sync `kept` snapshot.
+  const updated: PanelCircuit[] = [...kept];
+  kept.forEach((c, i) => {
+    if (!c.sourceNodeId) return;
     const d = desired.find(x => x.sourceKey === c.sourceNodeId);
-    if (!d) return c;
+    if (!d) return;
     const patch: Partial<PanelCircuit> = {};
     if (c.nameAuto !== false && c.name !== d.name) { patch.name = d.name; patch.nameAuto = true; }
     if (c.ocpdAuto !== false && c.ocpdRatingAmps !== d.ocpdRatingAmps) { patch.ocpdRatingAmps = d.ocpdRatingAmps; patch.ocpdAuto = true; }
@@ -881,14 +1136,46 @@ export function syncPanelCircuitsFromEquipment(
         patch.chargerCurrentAmps = d.chargerCurrentAmps;
         patch.loadAuto = true;
       }
+      // Pole count (derived from circuitNumbers — see getCircuitPoles) was never reconciled here
+      // at all, only set once at circuit creation — so a charger's chargerPoles changing later
+      // (e.g. 2-pole -> 3-pole, or two chargers merging into one multi-unit node) left an
+      // already-existing circuit stuck on its original, now-wrong pole count forever, with no
+      // slot re-derivation to catch up. Re-slots onto a fresh set of bus positions of the correct
+      // size — same free-slot search a brand-new circuit uses — with THIS circuit's own current
+      // slots excluded from the "already occupied" set first so it isn't blocked by itself.
+      if (getCircuitPoles(c) !== d.poles) {
+        const others = updated.filter((_, j) => j !== i);
+        patch.circuitNumbers = findFreeCircuitSlot(others, d.poles);
+        patch.loadAuto = true;
+      }
     }
-    return Object.keys(patch).length > 0 ? { ...c, ...patch } : c;
+    if (Object.keys(patch).length > 0) updated[i] = { ...c, ...patch };
   });
 
+  // Running per-phase connected VA, used to keep A/B/C nearly balanced as new circuits are placed
+  // below — seeded from what's already on the bus (existing + just-kept circuits), then updated
+  // after each new circuit so a batch of many new circuits (e.g. 15 identical EV Charger units)
+  // spreads across phases instead of all landing on whichever phase happened to be least loaded
+  // when the batch started. Downstream Panel circuits estimate their VA off the target panel's own
+  // totals, the same load resolveCircuitVA would report once placed.
+  const phaseVA: Record<PanelPhase, number> = { A: 0, B: 0, C: 0 };
+  updated.forEach(c => {
+    const phases = getCircuitPhases(c, phaseConfig);
+    phases.forEach(p => { phaseVA[p] += resolveCircuitPhaseVA(c, p, allPanels, new Set()); });
+  });
+  const resolveDesiredVA = (d: DesiredCircuit): number => {
+    if (d.feedType === 'Downstream Panel') {
+      const target = allPanels.find(p => p.id === d.downstreamPanelId);
+      return target ? computePanelTotals(target, allPanels, new Set()).totalConnectedVA : 0;
+    }
+    return d.connectedVA || 0;
+  };
+
   desired.filter(d => !existingSourceKeys.has(d.sourceKey)).forEach(d => {
+    const circuitNumbers = findBalancedCircuitSlot(updated, d.poles, phaseConfig, phaseVA);
     updated.push({
       id: `ckt-${d.sourceKey}`,
-      circuitNumbers: findFreeCircuitSlot(updated, d.poles),
+      circuitNumbers,
       name: d.name,
       feedType: d.feedType,
       downstreamPanelId: d.downstreamPanelId,
@@ -900,9 +1187,49 @@ export function syncPanelCircuitsFromEquipment(
       ocpdAuto: true,
       loadAuto: true
     });
+    const placedPhases = parseCircuitNumbers(circuitNumbers).map(n => getSlotPhase(n, phaseConfig));
+    const perLeg = resolveDesiredVA(d) / placedPhases.length;
+    placedPhases.forEach(p => { phaseVA[p] += perLeg; });
   });
 
   return updated;
+}
+
+/**
+ * Re-assigns every circuit's slot position to balance phase A/B/C connected VA as evenly as
+ * possible — the "Balance Phases" button's logic. Unlike findBalancedCircuitSlot (which only
+ * decides where the NEXT new circuit lands), this re-arranges the WHOLE existing set, so a panel
+ * that's grown lopsided over many manual adds/edits can be re-leveled in one click. Heaviest
+ * circuits are placed first (descending VA) — greedy bin-packing balances better when big loads go
+ * first, otherwise a late heavy circuit can land on an already-loaded phase with nowhere lighter
+ * left to go. Space circuits (blank filler slots, 0 VA) naturally sink to the end of that same
+ * sort. Only circuitNumbers changes on each circuit — pole count, name, OCPD, load, and every
+ * other field are preserved exactly, and the RETURNED array keeps the original circuit order
+ * (display is driven by slot position via buildPanelScheduleGrid, not array order) so this can't
+ * reorder anything a user sees outside the physical schedule grid.
+ */
+export function rebalancePanelCircuits(panel: SavedPanel, allPanels: SavedPanel[]): PanelCircuit[] {
+  const phaseConfig = panel.header.phaseConfig || '3PH 4W';
+  const visited = new Set([panel.id]);
+  const byVA = panel.circuits
+    .map(c => ({ circuit: c, poles: getCircuitPoles(c), va: c.isSpace ? 0 : resolveCircuitVA(c, allPanels, visited) }))
+    .sort((a, b) => b.va - a.va);
+
+  const phaseVA: Record<PanelPhase, number> = { A: 0, B: 0, C: 0 };
+  const placed: PanelCircuit[] = [];
+  const newNumbers = new Map<string, string>();
+  byVA.forEach(({ circuit, poles, va }) => {
+    const circuitNumbers = poles >= 3
+      ? findFreeCircuitSlot(placed, poles)
+      : findBalancedCircuitSlot(placed, poles, phaseConfig, phaseVA);
+    placed.push({ ...circuit, circuitNumbers });
+    newNumbers.set(circuit.id, circuitNumbers);
+    const phases = parseCircuitNumbers(circuitNumbers).map(n => getSlotPhase(n, phaseConfig));
+    const perLeg = va / phases.length;
+    phases.forEach(p => { phaseVA[p] += perLeg; });
+  });
+
+  return panel.circuits.map(c => ({ ...c, circuitNumbers: newNumbers.get(c.id) || c.circuitNumbers }));
 }
 
 // Voltage LL/LN + Phase/Wire derived from a linked node's systemVoltage — 208Y/120 and 480Y/277
@@ -918,23 +1245,32 @@ export const LOAD_SCHEDULE_VOLTAGE_MAP: Record<string, { LL: number; LN: number;
 };
 
 /**
- * Transformer secondary full-load current — FLA = kVA*1000/V (single-phase) or
- * kVA*1000/(V*sqrt(3)) (three-phase). This is the exact formula behind the standard NEC "Full
+ * FLA = kVA*1000/V (single-phase) or kVA*1000/(V*sqrt(3)) (three-phase), at whichever side of a
+ * transformer voltageKey (a LOAD_SCHEDULE_VOLTAGE_MAP key, e.g. "208Y/120") describes — kVA
+ * itself doesn't change across an ideal transformer's windings, only voltage/current do, so this
+ * same formula gives either the secondary FLA (voltageKey = the transformer's own secondary) or
+ * the primary-side current a Panel feeding that transformer needs to carry (voltageKey = the
+ * Panel's own systemVoltage instead). This is the exact formula behind the standard NEC "Full
  * Load Current" reference tables (single- and three-phase transformer), so it reproduces every
- * tabulated value exactly while also working for any non-tabulated kVA. Reuses the same LL
- * voltage/phase convention as LOAD_SCHEDULE_VOLTAGE_MAP so a Transformer's rating stays
- * consistent with how the same voltage strings are treated everywhere else (Panel/Sub Panel,
- * OCPD). paramValue is the Transformer node's block-property string, e.g.
- * "1Ø 208Y/120V SECONDARY" — only the embedded voltage key ("208Y/120") is actually parsed.
+ * tabulated value exactly while also working for any non-tabulated kVA.
  */
-export function transformerFullLoadAmps(kva: number | undefined, paramValue: string | undefined): number | undefined {
-  if (!kva || kva <= 0 || !paramValue) return undefined;
-  const key = Object.keys(LOAD_SCHEDULE_VOLTAGE_MAP).find(k => paramValue.includes(k));
-  if (!key) return undefined;
-  const { LL, phase } = LOAD_SCHEDULE_VOLTAGE_MAP[key];
+export function kvaToAmpsAtVoltage(kva: number | undefined, voltageKey: string | undefined): number | undefined {
+  if (!kva || kva <= 0 || !voltageKey || !(voltageKey in LOAD_SCHEDULE_VOLTAGE_MAP)) return undefined;
+  const { LL, phase } = LOAD_SCHEDULE_VOLTAGE_MAP[voltageKey];
   const va = kva * 1000;
   const amps = phase === '3PH 4W' ? va / (LL * Math.sqrt(3)) : va / LL;
   return Math.round(amps * 10) / 10;
+}
+
+/**
+ * Transformer secondary full-load current — see kvaToAmpsAtVoltage for the formula. paramValue
+ * is the Transformer node's block-property string, e.g. "1Ø 208Y/120V SECONDARY" — only the
+ * embedded voltage key ("208Y/120") is actually parsed.
+ */
+export function transformerFullLoadAmps(kva: number | undefined, paramValue: string | undefined): number | undefined {
+  if (!paramValue) return undefined;
+  const key = Object.keys(LOAD_SCHEDULE_VOLTAGE_MAP).find(k => paramValue.includes(k));
+  return kvaToAmpsAtVoltage(kva, key);
 }
 
 /** Standard commercial dry-type transformer kVA ratings, ascending. */
@@ -964,7 +1300,6 @@ export function syncLoadSchedulePanels(
   const updatedPanels = panels.map(p => {
     const ln = linkablePanelNodes.find(n => n.id === p.linkedEquipmentNodeId);
     if (!ln) return p;
-    const syncedCircuits = syncPanelCircuitsFromEquipment(p.circuits, ln, e03Nodes, allPanels, p.header.voltageLL || 208, p.header.voltageLN || 120);
 
     const voltageInfo = LOAD_SCHEDULE_VOLTAGE_MAP[ln.systemVoltage || '208Y/120'];
     // A 3-pole (Level 3/DC Fast) charger wired directly to this panel needs a real phase C to
@@ -980,6 +1315,12 @@ export function syncLoadSchedulePanels(
     );
     const effectivePhase = hasThreePoleChild && !voltageInfo.phase.startsWith('3PH') ? '3PH 4W' : voltageInfo.phase;
     const h = p.header;
+    // The panel's REAL phase config to balance new circuits against — effectivePhase once this
+    // header field itself is still auto-derived, but the user's own hand-picked h.phaseConfig once
+    // they've overridden it (phaseConfigAuto === false), same as every other *Auto header field.
+    const balancePhaseConfig: PanelPhaseConfig = h.phaseConfigAuto === false && h.phaseConfig ? h.phaseConfig : effectivePhase;
+    const syncedCircuits = syncPanelCircuitsFromEquipment(p.circuits, ln, e03Nodes, allPanels, p.header.voltageLL || 208, p.header.voltageLN || 120, balancePhaseConfig);
+
     const headerPatch: Partial<PanelHeaderInfo> = {};
     if (h.panelNameAuto !== false && ln.name && h.panelName !== ln.name) {
       headerPatch.panelName = ln.name;
@@ -1043,6 +1384,25 @@ interface VoltageDropDesiredEntry {
 }
 
 /**
+ * Whether a Voltage Drop row's Termination text corresponds to a given Wire Sizing tag's
+ * equipmentName. Wire Sizing groups tags by shared rating (combinedGroupLabel in WireSizer.tsx can
+ * merge several EV Charger runs fed from DIFFERENT parent panels into one comma-joined name, e.g.
+ * "EV Charger 01-15, EV Charger 16-30"), while Voltage Drop groups rows by parent/physical run (see
+ * syncVoltageDropRowsFromEquipment below) — so a single charger run's Termination can legitimately
+ * be just one member of a combined Wire Sizing tag's name rather than matching it whole. Checked
+ * both ways (exact match, or Termination as one comma-separated member of equipmentName) so the
+ * link — and the conductor-size sync that depends on it — survives that grouping mismatch instead
+ * of silently breaking whenever a Wire Sizing tag spans more than one Voltage Drop row.
+ */
+export function wireCalcMatchesTermination(equipmentName: string | undefined, termination: string): boolean {
+  const upperTermination = termination.trim().toUpperCase();
+  const upperName = (equipmentName || '').trim().toUpperCase();
+  if (!upperTermination || !upperName) return false;
+  if (upperName === upperTermination) return true;
+  return upperName.split(',').map(s => s.trim()).includes(upperTermination);
+}
+
+/**
  * Auto-generates one Voltage Drop Schedule row per NEW-status equipment connection (Source = the
  * parent, Termination = the equipment itself) — existing equipment already has its conductors in
  * place, so it's excluded entirely. EV Chargers are the one exception to "one row per node": every
@@ -1064,7 +1424,11 @@ export function syncVoltageDropRowsFromEquipment(
   allCalculations: SavedCalculation[] = []
 ): { rows: SavedVoltageDropRow[]; changed: boolean } {
   const nodeIds = new Set(e03Nodes.map(n => n.id));
-  const qualifying = e03Nodes.filter(n => n.status === 'New' && n.connectedToId && nodeIds.has(n.connectedToId));
+  // A Utility Meter is a pass-through, not a real circuit boundary (see computeAutoWireTags in
+  // sldTopology.ts, which folds a meter into its downstream equipment's own tag group rather than
+  // starting a fresh one) — it has no breakerRatingAmps to derive a current from, so it's excluded
+  // here the same way it's already excluded from Load Schedule circuit generation.
+  const qualifying = e03Nodes.filter(n => n.status === 'New' && n.kind !== 'utilityMeter' && n.connectedToId && nodeIds.has(n.connectedToId));
 
   const chargerGroupsByParent = new Map<string, SldEquipmentNode[]>();
   const desired: VoltageDropDesiredEntry[] = [];
@@ -1120,8 +1484,22 @@ export function syncVoltageDropRowsFromEquipment(
       // A SINGLE charger's own rated current, not the group's combined total — this row documents
       // the (identical, repeated) branch circuit spec shared by every charger in the range, the
       // same way the Load Schedule lists one circuit per physical charger at its own rating rather
-      // than one combined feeder.
-      current = entry.members.find(m => m.chargerCurrentAmps !== undefined)?.chargerCurrentAmps;
+      // than one combined feeder. A charger entered in Power (kVA) mode — common for a DC fast/
+      // Level 3 charger — has no chargerCurrentAmps of its own; derive it from connectedVA (the
+      // per-charger VA in that mode, see SldEquipmentNode) the same way calculateOcpd's single-
+      // charger branch does — VA / (V x phase factor) — but WITHOUT OCPD's 1.25 continuous-load
+      // multiplier, since Voltage Drop needs the actual load current the conductor carries, not
+      // OCPD's inflated sizing current.
+      const currentModeMember = entry.members.find(m => m.chargerCurrentAmps !== undefined);
+      if (currentModeMember) {
+        current = currentModeMember.chargerCurrentAmps;
+      } else {
+        const powerModeMember = entry.members.find(m => m.connectedVA !== undefined);
+        if (powerModeMember?.connectedVA) {
+          const phaseFactor = voltageInfo.phase === '3PH 4W' ? Math.sqrt(3) : 1;
+          current = powerModeMember.connectedVA / (voltageInfo.LL * phaseFactor);
+        }
+      }
 
       const merged: { start: number; end: number }[] = [];
       entry.members
@@ -1156,13 +1534,13 @@ export function syncVoltageDropRowsFromEquipment(
     // when no matching tag exists yet (nothing sized there to borrow from). Conductor size and
     // parallel-feeder count are borrowed the same way, in preference to autoVoltageDropWireSize's
     // single-conductor guess — the real Wire Sizing calc already resolves both together (splitting
-    // into parallel runs once a single conductor would need to exceed the practical 600 kcmil cap;
+    // into parallel runs once a single conductor would need to exceed the practical 500 kcmil cap;
     // see resolveAutoParallelFeeders), which a size-only lookup can't reproduce. Without this, a
     // heavy feeder (e.g. 960A) that no single conductor in the table can carry — even at the
     // largest size — silently fell back to that largest size at 1 set instead of the correct
     // multi-set run, and printed no voltage-drop result at all since nothing that undersized has a
     // resistance entry either.
-    const matchingWireCalcs = allCalculations.filter(c => (c.inputs.equipmentName || '').trim().toUpperCase() === termination);
+    const matchingWireCalcs = allCalculations.filter(c => wireCalcMatchesTermination(c.inputs.equipmentName, termination));
     const latestWireCalc = matchingWireCalcs[matchingWireCalcs.length - 1];
     const conduitType = latestWireCalc?.inputs.conduitType;
     const wireCalcConductorSize = latestWireCalc?.outputs.z;

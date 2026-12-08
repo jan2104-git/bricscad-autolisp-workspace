@@ -1,0 +1,185 @@
+{
+  "_note": "Aerial View tab. Target width/height = logical pixels at the zoom level (Google caps each side at 640); the fetched image is 'scale' times that (1280px long side). Each target's size matches its G-01 box's image area aspect (box width x box height minus the 0.4375 title band). Zoom follows Google/web-map zoom levels for every source, so the same zoom covers the same ground area. USGS needs lat/lng: a plain address is geocoded with the US Census geocoder first (US addresses only). defaultFade is BricsCAD's raster Fade (0-100); the PDF uses opacity 1 - fade/100.",
+  "_imageFrameNote": "imageFrame = BricsCAD IMAGEFRAME, set whenever an image is attached. Drawing-wide (every raster image: legend symbols, logos, maps): 0 = frame hidden and not plotted, 1 = shown and plotted, 2 = shown but not plotted.",
+  "imageFrame": 0,
+  "defaultSource": "usgs",
+  "sources": [
+    {
+      "id": "usgs",
+      "label": "USGS National Map (free, US only)",
+      "exportUrl": "https://basemap.nationalmap.gov/arcgis/rest/services/{service}/MapServer/export",
+      "services": {
+        "satellite": "USGSImageryOnly",
+        "hybrid": "USGSImageryTopo",
+        "roadmap": "USGSTopo"
+      }
+    },
+    {
+      "id": "google",
+      "label": "Google Maps (needs GOOGLE_MAPS_API_KEY)",
+      "staticMapsUrl": "https://maps.googleapis.com/maps/api/staticmap"
+    }
+  ],
+  "geocoderUrl": "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress",
+  "geocoderBenchmark": "Public_AR_Current",
+  "mapTypes": [
+    {
+      "id": "satellite",
+      "label": "Satellite (aerial)"
+    },
+    {
+      "id": "hybrid",
+      "label": "Satellite + street names"
+    }
+  ],
+  "scale": 2,
+  "maxSidePx": 640,
+  "minZoom": 12,
+  "maxZoom": 21,
+  "defaultFade": 50,
+  "targets": [
+    {
+      "blockName": "LOCATION MAP",
+      "label": "Location Map",
+      "sheet": "G-01",
+      "width": 640,
+      "height": 352,
+      "defaultZoom": 17,
+      "defaultMapType": "satellite",
+      "fadeable": true
+    },
+    {
+      "blockName": "VICINITY MAP",
+      "label": "Vicinity Map",
+      "sheet": "G-01",
+      "width": 640,
+      "height": 532,
+      "defaultZoom": 15,
+      "defaultMapType": "hybrid",
+      "fadeable": false
+    },
+    {
+      "blockName": "SITE PLAN MAP",
+      "label": "Site Plan",
+      "sheet": "A-01",
+      "width": 640,
+      "height": 469,
+      "defaultZoom": 19,
+      "defaultMapType": "satellite",
+      "fadeable": true,
+      "scales": [
+        { "label": "1\" = 10'", "feetPerInch": 10 },
+        { "label": "1\" = 20'", "feetPerInch": 20 },
+        { "label": "1\" = 30'", "feetPerInch": 30 },
+        { "label": "1\" = 40'", "feetPerInch": 40 },
+        { "label": "1\" = 50'", "feetPerInch": 50 },
+        { "label": "1\" = 60'", "feetPerInch": 60 },
+        { "label": "1\" = 100'", "feetPerInch": 100 },
+        { "label": "1/8\" = 1'-0\"", "feetPerInch": 8 },
+        { "label": "1/16\" = 1'-0\"", "feetPerInch": 16 },
+        { "label": "1/32\" = 1'-0\"", "feetPerInch": 32 }
+      ],
+      "defaultScale": "1\" = 20'"
+    }
+  ],
+  "_scalesNote": "scales (optional, per target): drawing scales offered in place of the zoom slider. The fetched image spans exactly frame width (coordinates.json sitePlanMap.w, inches) x feetPerInch feet of ground, so it prints true to scale. 'Zoom' in the list = free zoom, not to scale.",
+  "_sheetNote": "sheet: which layout the target's block lives on. SITE PLAN MAP (A-01) fills the rectangle at coordinates.json sitePlanMap; its width/height match that frame's aspect (31.75 x 23.25).",
+  "_mapTypeNote": "Map type is fixed per target (no picker): LOCATION MAP = plain satellite, VICINITY MAP = satellite + street names, zoomed out so nearby street names show.",
+  "_fadeableNote": "fadeable: whether the target gets the Aerial View Fade slider. false = always printed at full color (Fade 0) in both the LISP and the PDF.",
+  "markup": {
+    "layer": "0",
+    "aciColor": 5,
+    "linetype": "ACANSTGL",
+    "linetypeScale": 1,
+    "lineWeight": -1,
+    "xdataApp": "WEBIMAGEMARKUP",
+    "pdfRgb": [
+      0,
+      0,
+      1
+    ],
+    "pdfThicknessPt": 1,
+    "pdfDash": [
+      6,
+      3
+    ],
+    "previewColor": "#2563eb",
+    "minSize": 0.005,
+    "leaderOffset": {
+      "dx": 0.6375,
+      "dy": 0.5875
+    },
+    "linetypeDef": {
+      "description": "_ _ _ _ _",
+      "dashes": [
+        0.07874015748,
+        -0.03937007874
+      ]
+    },
+    "orthoDefault": true,
+    "snap": {
+      "aperturePx": 12,
+      "markerPx": 7,
+      "markerColor": "#16a34a",
+      "guideColor": "#16a34a",
+      "parallelToleranceDeg": 4,
+      "types": [
+        {
+          "id": "endpoint",
+          "label": "Endpoint",
+          "enabled": true
+        },
+        {
+          "id": "midpoint",
+          "label": "Midpoint",
+          "enabled": true
+        },
+        {
+          "id": "node",
+          "label": "Node",
+          "enabled": true
+        },
+        {
+          "id": "intersection",
+          "label": "Intersection",
+          "enabled": true
+        },
+        {
+          "id": "perpendicular",
+          "label": "Perpendicular",
+          "enabled": true
+        },
+        {
+          "id": "nearest",
+          "label": "Nearest",
+          "enabled": true
+        },
+        {
+          "id": "geometricCenter",
+          "label": "Geometric center",
+          "enabled": true
+        },
+        {
+          "id": "apparentIntersection",
+          "label": "Apparent intersection",
+          "enabled": true
+        },
+        {
+          "id": "extension",
+          "label": "Extension",
+          "enabled": true
+        },
+        {
+          "id": "parallel",
+          "label": "Parallel",
+          "enabled": true
+        }
+      ]
+    }
+  },
+  "_markupNote": "Line/Rectangle markups + MLeader pin drawn over an Aerial View image. Points are 0-1 fractions of the full image (x right, y down), mapped onto the placed raster image in BricsCAD. Entity props match the drafting standard: layer 0, ACI 5 (blue), linetype ACANSTGL (created in the drawing from linetypeDef when missing — copied from the EVCS permit template: 2mm dash, 1mm gap, in inches; negative = gap), linetype scale 1, lineWeight -1 = ByLayer. Markups are tagged with xdataApp so each MAIN run replaces the previous ones. leaderOffset = MLeader text position relative to the pin (in).",
+  "geocodeAutofill": {
+    "decimals": 6,
+    "debounceMs": 1200
+  }
+}

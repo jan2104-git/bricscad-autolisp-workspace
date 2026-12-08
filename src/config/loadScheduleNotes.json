@@ -1,0 +1,4 @@
+{
+  "_readme": "Static Load Schedule footer note templates (PanelLoadSchedule.tsx). {amps} is replaced with the panel's own Breaker Rating (header.mainBreakerAmps) at render time.",
+  "loadManagementOverBreakerNote": "LOAD MANAGEMENT FOR EV CHARGER NOT MORE THAN BUS RATING OF THE PANEL WHICH IS {amps}A."
+}

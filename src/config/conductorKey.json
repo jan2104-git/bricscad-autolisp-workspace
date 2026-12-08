@@ -1,0 +1,111 @@
+{
+  "_readme": "G-02 GENERAL CONDUCTOR INSULATION KEY table. Each section is a merged bold heading row followed by its label/color rows; the note is one merged row at the bottom. Sizes in inches. fitColumns: size the label column to its longest text. tableWidth: exact overall width (value column takes what the label column leaves). tableHeight: exact overall height (note row keeps noteRowHeight, every other row shares the rest equally; rowHeight/titleRowHeight are used only when tableHeight is null). Position comes from the G-02 table stack (coordinates.json g02TableStack).",
+  "title": "GENERAL CONDUCTOR INSULATION KEY",
+  "colWidths": [
+    2.5,
+    2.5
+  ],
+  "titleRowHeight": 0.18,
+  "rowHeight": 0.18,
+  "noteRowHeight": 0.55,
+  "textHeight": 0.12,
+  "cellMarginV": 0.03,
+  "cellMarginH": 0.05,
+  "fitColumns": true,
+  "sections": [
+    {
+      "heading": "DC CONDUCTORS",
+      "rows": [
+        [
+          "POSITIVE (UNGROUNDED)",
+          "RED"
+        ],
+        [
+          "NEGATIVE (UNGROUNDED)",
+          "BLACK"
+        ]
+      ]
+    },
+    {
+      "heading": "208Y/120V OR 240V AC CONDUCTORS",
+      "rows": [
+        [
+          "PHASE A",
+          "BLACK"
+        ],
+        [
+          "PHASE B",
+          "RED (SEE NOTE)"
+        ],
+        [
+          "PHASE C",
+          "BLUE"
+        ],
+        [
+          "NEUTRAL",
+          "WHITE OR GRAY"
+        ],
+        [
+          "GROUND",
+          "GREEN OR BARE Cu"
+        ]
+      ]
+    },
+    {
+      "heading": "480Y/277V AC CONDUCTORS",
+      "rows": [
+        [
+          "PHASE A",
+          "BROWN"
+        ],
+        [
+          "PHASE B",
+          "ORANGE"
+        ],
+        [
+          "PHASE C",
+          "YELLOW"
+        ],
+        [
+          "NEUTRAL",
+          "WHITE OR GRAY"
+        ],
+        [
+          "GROUND",
+          "GREEN OR BARE Cu"
+        ]
+      ]
+    },
+    {
+      "heading": "600Y/347V AC CONDUCTORS",
+      "rows": [
+        [
+          "PHASE A",
+          "BLACK"
+        ],
+        [
+          "PHASE B",
+          "RED"
+        ],
+        [
+          "PHASE C",
+          "PINK"
+        ],
+        [
+          "NEUTRAL",
+          "WHITE OR GRAY"
+        ],
+        [
+          "GROUND",
+          "GREEN OR BARE Cu"
+        ]
+      ]
+    }
+  ],
+  "note": {
+    "label": "NOTE:",
+    "text": "ON THREE PHASE HIGH LEG DELTA SYSTEMS, HIGH LEG MUST BE ORANGE, AS PER REQUIRED BY NFPA 70."
+  },
+  "tableWidth": 5.1875,
+  "tableHeight": 6.9375
+}

@@ -1,0 +1,4 @@
+{
+  "_note": "What end users may edit. notesEditable: true while the notes content is still being developed; set to false to make every notes editor (General Inputs > Notes, G-02 Other Notes, Sheet Manager notes blocks) read-only for users. Developer mode can always edit.",
+  "notesEditable": true
+}

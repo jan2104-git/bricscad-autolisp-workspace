@@ -1,0 +1,11 @@
+import fs from "fs";
+import { syncCalcsFromEquipment } from "../src/utils/calcSync";
+const p = JSON.parse(fs.readFileSync("projects-data/admin.json","utf8")).projects.find((x:any)=>x.name==="CITY OF COMPTON-AYE");
+const nodes = p.layouts.find((l:any)=>l.name==="E-03").sldEquipment.nodes;
+const ch = nodes.find((n:any)=>n.kind==="evCharger");
+const show = (ls:any[]) => ls.flatMap(l=>(l.loadSchedulePanels||[]).flatMap((sp:any)=>sp.circuits.filter((c:any)=>(c.sourceNodeId||"").startsWith(ch.id)).map((c:any)=>`${l.name} ${c.name} ocpd=${c.ocpdRatingAmps} A=${c.chargerCurrentAmps} VA=${c.connectedVA}`))).slice(0,3);
+console.log("charger", ch.tagName, ch.chargerCurrentAmps, "A -> 48 A"); console.log("BEFORE", show(p.layouts));
+const edited = p.layouts.map((l:any)=>l.name!=="E-03"?l:{...l,sldEquipment:{...l.sldEquipment,nodes:l.sldEquipment.nodes.map((n:any)=>n.id===ch.id?{...n,chargerCurrentAmps:48}:n)}});
+const r = syncCalcsFromEquipment(edited, p.projectInfo?.maxAmbientTemp);
+console.log("changed", r.changed); console.log("AFTER ", show(r.layouts));
+console.log("idempotent", !syncCalcsFromEquipment(r.layouts, p.projectInfo?.maxAmbientTemp).changed);

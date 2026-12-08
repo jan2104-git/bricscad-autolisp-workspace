@@ -22,14 +22,20 @@ export function parseNotesItems(content: string): NoteItem[] {
   const lines = content.split(/\r?\n/).filter(Boolean);
   return lines.map((line, idx) => {
     const trimmed = line.trim();
-    if (trimmed.startsWith('[x] ') || trimmed.startsWith('[X] ')) {
+    // Matched by regex, not startsWith('[x] ') — an EMPTY note round-trips through
+    // formatNotesContent as "[x] " (marker, space, nothing), and .trim() above strips that
+    // trailing space back off, leaving bare "[x]" with no space at all. startsWith('[x] ')
+    // would then miss it and fall through to the "legacy" branch below, which took the whole
+    // "[x]" as if it were the note's literal text — corrupting an empty note into one that
+    // prints the string "[x]" on the sheet.
+    if (/^\[[xX]\]/.test(trimmed)) {
       return {
         id: `note_${idx}`,
         enabled: true,
         text: trimmed.replace(/^\[[xX]\]\s*(\d+\.\s*)?/, '').trim()
       };
     }
-    if (trimmed.startsWith('[ ] ')) {
+    if (/^\[\s*\]/.test(trimmed)) {
       return {
         id: `note_${idx}`,
         enabled: false,

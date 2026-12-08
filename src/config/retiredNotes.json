@@ -1,0 +1,10 @@
+{
+  "_readme": "Starter notes the app used to auto-seed onto E-03's NOTES block (old e03Notes.json). Any saved project still carrying one of these is cleaned up on load (App.tsx) — unless that exact text is also in the project's Notes Library, so it can still be added on purpose from there. {CODE_YEAR} matches any code edition (e.g. 2023 NEC, 2025 CEC).",
+  "notes": [
+    "SCOPE OF WORK SHALL COMPLY WITH THE {CODE_YEAR} ART. 625 – ELECTRIC VEHICLE POWER TRANSFER SYSTEM.",
+    "ALL CONDUCTORS SHALL BE COPPER, THHN/THWN-2 INSULATION, UNLESS OTHERWISE NOTED.",
+    "ALL OVERCURRENT PROTECTIVE DEVICES SHALL BE SIZED PER {CODE_YEAR} 240.6(A) UNLESS OTHERWISE NOTED.",
+    "CONTRACTOR SHALL VERIFY ALL FIELD CONDITIONS, DIMENSIONS, AND AVAILABLE UTILITY CAPACITY PRIOR TO ROUGH-IN.",
+    "ALL WIRE SIZING, OCPD, AND VOLTAGE DROP CALCULATIONS ON THIS SHEET ARE BASED ON THE CONNECTED LOADS SHOWN AND SHALL BE FIELD-VERIFIED PRIOR TO INSTALLATION."
+  ]
+}

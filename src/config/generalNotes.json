@@ -1,5 +1,8 @@
 {
-  "_readme": "G-02 General Notes sections (same content as the Tables > General Notes editor). Each section has up to 4 text variants: textContentNec / textContentCec (shared between ADA and non-ADA), plus optional textContentNecAda / textContentCecAda overrides used ONLY when Template Details > ADA Required = Yes. Leave the *Ada override fields blank to just reuse the base Nec/Cec text for ADA projects too. sec-evc-notes has condition:'ada' — it's only inserted at all when ADA Required = Yes, regardless of override text.",
+  "_readme": "G-02 General Notes sections (same content as the Tables > General Notes editor). Each section has up to 4 text variants: textContentNec / textContentCec (shared between ADA and non-ADA), plus optional textContentNecAda / textContentCecAda overrides used ONLY when Template Details > ADA Required = Yes. Leave the *Ada override fields blank to just reuse the base Nec/Cec text for ADA projects too. sec-evc-notes has condition:'ada' — it's only inserted at all when ADA Required = Yes, regardless of override text. Optional titleNec / titleCec: printed heading for the active code standard (drawn above the section text); title stays the internal name the sheet block is matched by.",
+  "abbreviationCodeRows": { "NEC": ["NEC", "NATIONAL ELECTRICAL CODE"], "CEC": ["CEC", "CALIFORNIA ELECTRICAL CODE"] },
+  "newSectionPosition": { "x": 21.625, "y": 12.0 },
+  "abbreviationTable": { "title": "ELECTRICAL ABBREVIATION:", "colWidths": [1.25, 4.75], "fitColumns": true, "titleRowHeight": 0.18, "rowHeight": 0.18, "textHeight": 0.12, "cellMarginV": 0.03, "cellMarginH": 0.05 },
   "columns": [
     {
       "id": "col-1",
@@ -14,7 +17,7 @@
     {
       "id": "col-2",
       "sections": [
-        { "id": "sec-abbrev", "title": "ELECTRICAL ABBREVIATIONS", "textContentNec": "", "textContentCec": "", "textContentNecAda": "", "textContentCecAda": "" },
+        { "id": "sec-abbrev", "title": "ELECTRICAL ABBREVIATIONS", "textContentNec": "ACP\tACCUMULATION PANEL\nA, AMP\tAMPERE\nAF\tAMP FRAME\nAIC\tAMPERE INTERRUPTING CAPACITY\nAPPROX\tAPPROXIMATE(LY)\nAL\tALUMINUM\nAWG\tAMERICAN WIRE GAUGE\nBLDG\tBUILDING\nCB\tCIRCUIT BREAKER\nCONC\tCONCRETE\nCu\tCOPPER\nCT\tCURRENT TRANSFORMER\nDIA\tDIAMETER\nDISC\tDISCONNECT\n(E)\tEXISTING\nEC\tELECTRICAL CONTRACTOR\nEMT\tELECTRICAL METALLIC TUBING\nEM\tEMERGENCY\nENC\tENCLOSURE, ENCLOSED\nEV\tELECTRIC VEHICLE\nEVCS\tELECTRIC VEHICLE CHARGING STATION\nFMC\tFLEXIBLE METAL CONDUIT\nG, GND\tGROUND OR GROUNDING\nGA\tGALVANIZED\nGFCI\tGROUND FAULT CIRCUIT INTERRUPTER\nIN\tINCHES\nJ, JB\tJUNCTION BOX\nKCMIL\tTHOUSAND CIRCULAR MILS\nKV\tKILOVOLT\nKVA\tKILOVOLT - AMPERE\nKW\tKILOWATT\nMAX\tMAXIMUM\nMCB\tMAIN CIRCUIT BREAKER\nMDP\tMAIN DISTRIBUTION PANEL\nMSP\tMAIN SERVICE PANEL\nMFR\tMANUFACTURER\nMH\tMANHOLE\nMIN\tMINIMUM\nMLO\tMAIN LUGS ONLY\nN, NEUT\tNEUTRAL\n(N)\tNEW\nNEC\tNATIONAL ELECTRICAL CODE\nNEMA\tNATIONAL ELECTRICAL MANUFACTURERS ASSOCIATION\nNTS\tNOT TO SCALE\nOCPD\tOVERCURRENT PROTECTIVE DEVICE\nOH\tOVERHEAD\nP\tPOLE\nPT\tPOTENTIAL TRANSFORMER\nPVC\tPOLYVINYL CHLORIDE\nRMC\tRIGID METAL CONDUIT\nSCH\tSCHEDULE\nSP\tSPARE\nTX, XFMR\tTRANSFORMER\nTB\tTERMINAL BLOCK\nTBD\tTO BE DETERMINED\nTYP\tTYPICAL\nUG\tUNDERGROUND\nUON\tUNLESS OTHERWISE NOTED", "textContentCec": "ACP\tACCUMULATION PANEL\nA, AMP\tAMPERE\nAF\tAMP FRAME\nAIC\tAMPERE INTERRUPTING CAPACITY\nAPPROX\tAPPROXIMATE(LY)\nAL\tALUMINUM\nAWG\tAMERICAN WIRE GAUGE\nBLDG\tBUILDING\nCB\tCIRCUIT BREAKER\nCONC\tCONCRETE\nCu\tCOPPER\nCT\tCURRENT TRANSFORMER\nDIA\tDIAMETER\nDISC\tDISCONNECT\n(E)\tEXISTING\nEC\tELECTRICAL CONTRACTOR\nEMT\tELECTRICAL METALLIC TUBING\nEM\tEMERGENCY\nENC\tENCLOSURE, ENCLOSED\nEV\tELECTRIC VEHICLE\nEVCS\tELECTRIC VEHICLE CHARGING STATION\nFMC\tFLEXIBLE METAL CONDUIT\nG, GND\tGROUND OR GROUNDING\nGA\tGALVANIZED\nGFCI\tGROUND FAULT CIRCUIT INTERRUPTER\nIN\tINCHES\nJ, JB\tJUNCTION BOX\nKCMIL\tTHOUSAND CIRCULAR MILS\nKV\tKILOVOLT\nKVA\tKILOVOLT - AMPERE\nKW\tKILOWATT\nMAX\tMAXIMUM\nMCB\tMAIN CIRCUIT BREAKER\nMDP\tMAIN DISTRIBUTION PANEL\nMSP\tMAIN SERVICE PANEL\nMFR\tMANUFACTURER\nMH\tMANHOLE\nMIN\tMINIMUM\nMLO\tMAIN LUGS ONLY\nN, NEUT\tNEUTRAL\n(N)\tNEW\nNEC\tNATIONAL ELECTRICAL CODE\nNEMA\tNATIONAL ELECTRICAL MANUFACTURERS ASSOCIATION\nNTS\tNOT TO SCALE\nOCPD\tOVERCURRENT PROTECTIVE DEVICE\nOH\tOVERHEAD\nP\tPOLE\nPT\tPOTENTIAL TRANSFORMER\nPVC\tPOLYVINYL CHLORIDE\nRMC\tRIGID METAL CONDUIT\nSCH\tSCHEDULE\nSP\tSPARE\nTX, XFMR\tTRANSFORMER\nTB\tTERMINAL BLOCK\nTBD\tTO BE DETERMINED\nTYP\tTYPICAL\nUG\tUNDERGROUND\nUON\tUNLESS OTHERWISE NOTED", "textContentNecAda": "", "textContentCecAda": "" },
         { "id": "sec-conductor-table", "title": "GENERAL CONDUCTOR TABLE", "textContentNec": "", "textContentCec": "", "textContentNecAda": "", "textContentCecAda": "" },
         { "id": "sec-legends", "title": "LEGENDS", "textContentNec": "", "textContentCec": "", "textContentNecAda": "", "textContentCecAda": "" }
       ]
@@ -22,7 +25,7 @@
     {
       "id": "col-3",
       "sections": [
-        { "id": "sec-evc-notes", "title": "ELECTRICAL VEHICLE CHARGING NOTES", "textContentNec": "", "textContentCec": "", "condition": "ada" }
+        { "id": "sec-evc-notes", "title": "ELECTRICAL VEHICLE CHARGING NOTES", "titleNec": "ELECTRIC VEHICLE CHARGING STATION NOTES(NON-CEC)", "titleCec": "ELECTRIC VEHICLE CHARGING STATION NOTES(CEC)", "textContentNec": "", "textContentCec": "", "condition": "ada" }
       ]
     }
   ]

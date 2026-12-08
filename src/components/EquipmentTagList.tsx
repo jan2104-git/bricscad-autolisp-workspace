@@ -1,13 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { LayoutConfig, ensureCustomTableBlock } from '../utils/lispGenerator';
 import { SldEquipmentNode, SldEquipmentKind, SldEquipmentStatus } from '../types/sld';
-import { Plus, Trash2, Copy, Pencil, RotateCcw } from 'lucide-react';
+import { Plus, Trash2, Copy, Pencil, RotateCcw, ChevronDown } from 'lucide-react';
 import { STANDARD_OCPD_RATINGS, getNextStandardOcpdRating } from '../utils/ocpdCalculator';
-import { padChargerNum, computeEvChargerUnitRanges, formatChargerRange, computeAutoWireTags, layoutSldEquipmentTree, sldNodeLabel } from '../utils/sldTopology';
-import { transformerFullLoadAmps, getNextStandardTransformerKva, STANDARD_TRANSFORMER_KVA_RATINGS } from '../utils/necCalculator';
+import { padChargerNum, computeEvChargerUnitRanges, formatChargerRange, computeAutoWireTags, layoutSldEquipmentTree, sldNodeLabel, equipmentVoltageRequired, PASSTHROUGH_KINDS } from '../utils/sldTopology';
+import { transformerFullLoadAmps, kvaToAmpsAtVoltage, getNextStandardTransformerKva, STANDARD_TRANSFORMER_KVA_RATINGS } from '../utils/necCalculator';
 import panelNameOptionsConfig from '../config/panelNameOptions.json';
 
 const PANEL_NAME_OPTIONS: string[] = panelNameOptionsConfig.options;
+// Sentinel value for the Panel/Sub Panel Name <select>'s "Custom…" choice — never a real preset
+// string, so it can't collide with one loaded from panelNameOptions.json.
+const PANEL_NAME_CUSTOM = '__custom__';
 
 const OCPD_VOLTAGE_MAP: Record<string, number> = { '120/240': 240, '208Y/120': 208, '480Y/277': 480 };
 
@@ -18,6 +21,15 @@ function voltageFromParamValue(paramValue: string): '120/240' | '208Y/120' | '48
   if (paramValue.includes('480Y/277')) return '480Y/277';
   if (paramValue.includes('208Y/120')) return '208Y/120';
   return '120/240';
+}
+
+// Strips a previously-appended charger-unit number ("… 01", "… 05-08") off an EV Charger name so
+// re-deriving it never stacks a second number onto the same base — recovers a manually-typed
+// product name (e.g. "ZEROVATECH AX48 SERIES EV CHARGER") cleanly every time, whether that's
+// happening via Duplicate or the auto-sync effect below keeping its trailing number current as
+// Charger Count changes.
+function stripChargerRangeSuffix(name: string): string {
+  return name.replace(/\s+\d{2,}(-\d{2,})?$/, '');
 }
 const OCPD_CONTINUOUS_FACTOR = 1.25;
 const OCPD_PHASE_FACTOR = 1.732; // matches the fixed isThreePhase=true used throughout OcpdSizer
@@ -48,8 +60,23 @@ const tdCls = "px-2 py-2 border border-border align-top";
 function suggestedBreakerAmps(node: SldEquipmentNode, allNodes: SldEquipmentNode[]): number | undefined {
   const children = allNodes.filter(c => c.connectedToId === node.id);
   const childSubPanels = children.filter(c => c.kind === 'subPanel');
-  if (node.kind === 'panel' && childSubPanels.length > 0) {
-    const sum = childSubPanels.reduce((s, sp) => s + (sp.breakerRatingAmps ?? 0), 0);
+  // A Sub Panel wired through a Step-Down Transformer (its usual position — see PARENT_KINDS)
+  // isn't a DIRECT child of the Panel, so it's missed by childSubPanels above — handled
+  // separately below since a voltage change in between means its breaker rating can't just be
+  // summed onto the Panel's the way a directly-wired Sub Panel's amps can.
+  const childStepDownTransformers = children.filter(c => c.kind === 'stepDownTransformer');
+  if (node.kind === 'panel' && (childSubPanels.length > 0 || childStepDownTransformers.length > 0)) {
+    const directSum = childSubPanels.reduce((s, sp) => s + (sp.breakerRatingAmps ?? 0), 0);
+    // Each Step-Down Transformer's own kVA Rating already reflects everything IT feeds (see
+    // suggestedTransformerRatingKva) — kVA doesn't change across an ideal transformer's windings,
+    // only volts/amps do, so converting that same kVA to amps at THIS Panel's own voltage (its
+    // primary side) gives the current this Panel's breaker actually needs to carry, instead of
+    // wrongly treating the transformer's secondary-side Sub Panel amps as if they were already at
+    // the Panel's own voltage.
+    const throughTransformerSum = childStepDownTransformers.reduce(
+      (s, xfmr) => s + (kvaToAmpsAtVoltage(xfmr.ratingKVA, node.systemVoltage) ?? 0), 0
+    );
+    const sum = directSum + throughTransformerSum;
     return sum > 0 ? getNextStandardOcpdRating(sum) : undefined;
   }
   const directChargers = children.filter(c => c.kind === 'evCharger');
@@ -68,15 +95,35 @@ function suggestedBreakerAmps(node: SldEquipmentNode, allNodes: SldEquipmentNode
   return getNextStandardOcpdRating(totalCurrent * OCPD_CONTINUOUS_FACTOR);
 }
 
+// Every Panel/Sub Panel fed by a given equipment node, seeing straight through any Utility
+// Meter/CT Cabinet/AC Disconnect in between — those are just pass-through metering/disconnect
+// points on the same conductor run, not a real load of their own, so a Panel wired to a
+// Transformer through any of them still counts toward that Transformer's rating exactly like a
+// Panel wired to it directly would. Sub Panel is included as a terminal match (not just Panel) so
+// a Step-Down Transformer feeding a Sub Panel directly (its usual position — see PARENT_KINDS)
+// still gets sized off that Sub Panel's own Panel Rating.
+function panelsFedThroughMeters(sourceId: string, allNodes: SldEquipmentNode[]): SldEquipmentNode[] {
+  const directChildren = allNodes.filter(n => n.connectedToId === sourceId);
+  return directChildren.flatMap(c =>
+    (c.kind === 'panel' || c.kind === 'subPanel') ? [c] : PASSTHROUGH_KINDS.includes(c.kind) ? panelsFedThroughMeters(c.id, allNodes) : []
+  );
+}
+
+// Every kind that behaves like a Transformer (rating/kVA, secondary voltage, FLA) — generic
+// Transformer plus the Step-Up/Step-Down variants, which share the exact same fields and
+// auto-sizing logic and differ only in label/tier position/CAD block.
+const TRANSFORMER_KINDS: SldEquipmentKind[] = ['transformer', 'stepUpTransformer', 'stepDownTransformer'];
+
 // Suggested Transformer Rating (kVA), sized off the current it actually feeds downstream — every
-// Panel wired straight to it. A Sub Panel's current is already rolled into its parent Panel's
-// own Panel Rating (see suggestedBreakerAmps above), so only each top-level Panel's Panel Rating
-// (bus ampacity — not its Breaker Rating) is summed here, not every Sub Panel underneath it too.
-// Panel Rating is used instead of Breaker Rating so the transformer is sized against the panel's
-// actual bus capacity, not just the breaker feeding it. Returns undefined when nothing's wired
-// downstream yet, leaving Transformer Rating a plain manual entry.
+// Panel wired straight to it (or through a Utility Meter — see panelsFedThroughMeters). A Sub
+// Panel's current is already rolled into its parent Panel's own Panel Rating (see
+// suggestedBreakerAmps above), so only each top-level Panel's Panel Rating (bus ampacity — not its
+// Breaker Rating) is summed here, not every Sub Panel underneath it too. Panel Rating is used
+// instead of Breaker Rating so the transformer is sized against the panel's actual bus capacity,
+// not just the breaker feeding it. Returns undefined when nothing's wired downstream yet, leaving
+// Transformer Rating a plain manual entry.
 function suggestedTransformerRatingKva(node: SldEquipmentNode, allNodes: SldEquipmentNode[]): number | undefined {
-  const panels = allNodes.filter(n => n.kind === 'panel' && n.connectedToId === node.id);
+  const panels = panelsFedThroughMeters(node.id, allNodes);
   if (panels.length === 0) return undefined;
   const totalAmps = panels.reduce((s, p) => s + (p.panelRatingAmps ?? 0), 0);
   if (totalAmps <= 0) return undefined;
@@ -92,16 +139,20 @@ const MAIN_DISTRIBUTION_PANEL_NAME = 'MAIN DISTRIBUTION PANEL';
 // Sequential "EV DISTRIBUTION PANEL 01", "EV DISTRIBUTION PANEL 02"… for every node that
 // defaults to this name — a Sub Panel, or a Panel with no Sub Panel children of its own —
 // numbered together in one running sequence (array order) so consecutive ones read as distinct
-// instead of all sharing the identical literal "EV Distribution Panel" label.
+// instead of all sharing the identical literal "EV Distribution Panel" label. When only ONE node
+// qualifies, the number is dropped entirely ("EV DISTRIBUTION PANEL") — numbering only earns its
+// keep once there's a second one to distinguish it from.
 function computeEvDistPanelNames(allNodes: SldEquipmentNode[]): Map<string, string> {
   const names = new Map<string, string>();
-  let running = 0;
-  allNodes.forEach(n => {
-    if (n.kind !== 'panel' && n.kind !== 'subPanel') return;
+  const qualifying = allNodes.filter(n => {
+    if (n.kind !== 'panel' && n.kind !== 'subPanel') return false;
     const hasSubPanelChild = allNodes.some(c => c.connectedToId === n.id && c.kind === 'subPanel');
-    if (hasSubPanelChild) return; // Main Distribution Panels aren't part of this sequence
-    running += 1;
-    names.set(n.id, `EV DISTRIBUTION PANEL ${String(running).padStart(2, '0')}`);
+    return !hasSubPanelChild; // Main Distribution Panels aren't part of this sequence
+  });
+  qualifying.forEach((n, idx) => {
+    names.set(n.id, qualifying.length === 1
+      ? 'EV DISTRIBUTION PANEL'
+      : `EV DISTRIBUTION PANEL ${String(idx + 1).padStart(2, '0')}`);
   });
   return names;
 }
@@ -113,7 +164,24 @@ function computeEvDistPanelNames(allNodes: SldEquipmentNode[]): Map<string, stri
 function defaultPanelName(node: SldEquipmentNode, allNodes: SldEquipmentNode[]): string {
   const hasSubPanelChild = allNodes.some(c => c.connectedToId === node.id && c.kind === 'subPanel');
   if (hasSubPanelChild) return MAIN_DISTRIBUTION_PANEL_NAME;
-  return computeEvDistPanelNames(allNodes).get(node.id) ?? 'EV DISTRIBUTION PANEL 01';
+  return computeEvDistPanelNames(allNodes).get(node.id) ?? 'EV DISTRIBUTION PANEL';
+}
+
+// Re-derives every auto-named Panel/Sub Panel's name against the given (already-updated) node
+// array — used everywhere a structural change (add, delete, or re-wiring a connectedToId) can
+// change what an EXISTING sibling's own name ought to be right now (a lone "EV DISTRIBUTION
+// PANEL" needs "…01" the moment a second one appears; a Panel needs "MAIN DISTRIBUTION PANEL"
+// the moment it gains — or loses — its last Sub Panel). Called synchronously in the same persist
+// as the structural change itself, rather than left to the sync effect below to catch up on the
+// next render, so two nodes are never even briefly saved with an identical name.
+function reconcilePanelNames(allNodes: SldEquipmentNode[]): SldEquipmentNode[] {
+  return allNodes.map(n => {
+    if ((n.kind === 'panel' || n.kind === 'subPanel') && n.nameAuto !== false) {
+      const desired = defaultPanelName(n, allNodes);
+      if (n.name !== desired) return { ...n, name: desired };
+    }
+    return n;
+  });
 }
 
 interface EquipmentTagListProps {
@@ -124,7 +192,7 @@ interface EquipmentTagListProps {
   saveLispToDisk: (updated: LayoutConfig[]) => void;
 }
 
-// Every addable kind, upstream to downstream — the Equipment Order panel's "+" row. All four
+// Every addable kind, upstream to downstream — the Equipment Order panel's "+" row. All five
 // start unconnected (no connectedToId) when added from here, same as a top-level Transformer/
 // Panel always has; Sub Panel/EV Charger get wired to a specific parent afterward via the
 // wire-click tool on the tree below.
@@ -133,13 +201,30 @@ interface EquipmentTagListProps {
 // always-visible alternative for clarity on what's addable at all.)
 const ADDABLE_KINDS: [SldEquipmentKind, string][] = [
   ['transformer', 'Transformer'],
+  ['utilityMeter', 'Utility Meter'],
   ['panel', 'Panel'],
   ['subPanel', 'Sub Panel'],
   ['evCharger', 'EV Charger'],
 ];
 
+// Less-common equipment tucked behind the "Other Equipment" dropdown instead of its own
+// always-visible "+" button — keeps the main row focused on the five kinds every EVCS project
+// has, while these four (utility-side transformer variants + optional metering/disconnect gear)
+// stay one click away.
+const OTHER_ADDABLE_KINDS: [SldEquipmentKind, string][] = [
+  ['stepUpTransformer', 'Step-Up Transformer'],
+  ['stepDownTransformer', 'Step-Down Transformer'],
+  ['ctCabinet', 'CT Cabinet'],
+  ['acDisconnect', 'AC Disconnect'],
+];
+
 const KIND_LABELS: Record<SldEquipmentKind, string> = {
   transformer: 'Transformer',
+  stepUpTransformer: 'Step-Up Transformer',
+  stepDownTransformer: 'Step-Down Transformer',
+  ctCabinet: 'CT Cabinet',
+  utilityMeter: 'Utility Meter',
+  acDisconnect: 'AC Disconnect',
   panel: 'Panel',
   subPanel: 'Sub Panel',
   evCharger: 'EV Charger'
@@ -147,24 +232,45 @@ const KIND_LABELS: Record<SldEquipmentKind, string> = {
 
 // Which kinds a node of a given kind is allowed to feed from — the only place wiring is legal
 // to set, since the "Feeds From"/"Connects To" dropdowns were removed in favor of the Equipment
-// Order wire-click tool below (click a node, then the node it feeds from).
+// Order wire-click tool below (click a node, then the node it feeds from). A Panel can still wire
+// straight to a Transformer (no meter) — Utility Meter/CT Cabinet/AC Disconnect are all optional
+// equipment, not a mandatory hop, so existing projects built without them keep working unchanged.
+// Step-Down Transformer is NOT utility-side root equipment like Transformer/Step-Up Transformer —
+// it's an optional in-line device between a Panel and its Sub Panel(s) (e.g. stepping a 480Y/277V
+// main panel down to 208Y/120V for a sub panel's chargers), so it can only feed from a Panel, and
+// a Sub Panel can be fed from one instead of straight from its Panel.
 const PARENT_KINDS: Record<SldEquipmentKind, SldEquipmentKind[]> = {
   transformer: [],
-  panel: ['transformer'],
-  subPanel: ['panel', 'subPanel'],
+  stepUpTransformer: [],
+  stepDownTransformer: ['panel'],
+  ctCabinet: ['transformer', 'stepUpTransformer'],
+  utilityMeter: ['transformer', 'stepUpTransformer', 'ctCabinet'],
+  acDisconnect: ['transformer', 'stepUpTransformer', 'ctCabinet', 'utilityMeter'],
+  panel: ['transformer', 'stepUpTransformer', 'ctCabinet', 'utilityMeter', 'acDisconnect'],
+  subPanel: ['panel', 'subPanel', 'stepDownTransformer'],
   evCharger: ['panel', 'subPanel'],
 };
 
-// Standard EVCS hierarchy a freshly-added node auto-wires to, in preference order — Transformer
-// always feeds Panel, Panel always feeds Sub Panel, and an EV Charger prefers the most specific
-// equipment actually feeding it (a Sub Panel if one exists, otherwise the Panel directly). Keeps
-// new equipment connected (and the Equipment Order tree laid out in straight tiers instead of a
+// Standard EVCS hierarchy a freshly-added node auto-wires to, in preference order — a Transformer
+// (of any kind) feeds CT Cabinet, then Utility Meter, then AC Disconnect, then Panel, each
+// skippable if that project doesn't have one; Panel always feeds Sub Panel (through a Step-Down
+// Transformer first, if one exists), and an EV Charger prefers the most specific equipment
+// actually feeding it (a Sub Panel if one exists, otherwise the Panel directly). Keeps new
+// equipment connected (and the Equipment Order tree laid out in straight tiers instead of a
 // staircase of disconnected roots) without requiring a manual wire-click for the common case —
 // still just as re-wireable by hand afterward if the guess picks the wrong one among siblings.
+// Each downstream kind prefers the nearest optional hop that actually exists (e.g. a Panel
+// prefers a recently added AC Disconnect over wiring straight past it to the Utility
+// Meter/Transformer), so once a project adds one, new equipment routes through it by default.
 const AUTO_PARENT_KIND: Record<SldEquipmentKind, SldEquipmentKind[]> = {
   transformer: [],
-  panel: ['transformer'],
-  subPanel: ['panel'],
+  stepUpTransformer: [],
+  stepDownTransformer: ['panel'],
+  ctCabinet: ['transformer', 'stepUpTransformer'],
+  utilityMeter: ['ctCabinet', 'transformer', 'stepUpTransformer'],
+  acDisconnect: ['utilityMeter', 'ctCabinet', 'transformer', 'stepUpTransformer'],
+  panel: ['acDisconnect', 'utilityMeter', 'ctCabinet', 'transformer', 'stepUpTransformer'],
+  subPanel: ['stepDownTransformer', 'panel'],
   evCharger: ['subPanel', 'panel'],
 };
 
@@ -205,6 +311,20 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
     return () => window.removeEventListener('keydown', onKey);
   }, [wireFrom]);
 
+  // "Other Equipment" dropdown (Step-Up/Step-Down Transformer, CT Cabinet, AC Disconnect) — same
+  // click-outside-to-close popover convention used elsewhere in the app (see VoltageDropSchedule's
+  // Options menu).
+  const [showOtherEquipment, setShowOtherEquipment] = useState(false);
+  const otherEquipmentRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!showOtherEquipment) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (otherEquipmentRef.current && !otherEquipmentRef.current.contains(e.target as Node)) setShowOtherEquipment(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [showOtherEquipment]);
+
   const persist = (updatedNodes: SldEquipmentNode[]) => {
     const updatedLayouts = [...layouts];
     updatedLayouts[selectedLayoutIndex] = {
@@ -240,10 +360,13 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
       newNode.name = `${KIND_LABELS.evCharger} ${num}`;
     }
     // Panel/Sub Panel Name starts in auto mode too, same default the sync effect below keeps in
-    // sync as Sub Panels get wired/unwired — see defaultPanelName.
+    // sync as Sub Panels get wired/unwired — see defaultPanelName/reconcilePanelNames.
     if (kind === 'panel' || kind === 'subPanel') {
       newNode.nameAuto = true;
-      newNode.name = defaultPanelName(newNode, [...nodes, newNode]);
+      const withNew = [...nodes, newNode];
+      newNode.name = defaultPanelName(newNode, withNew);
+      persist(reconcilePanelNames(withNew));
+      return;
     }
     persist([...nodes, newNode]);
   };
@@ -296,6 +419,11 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
     // this up) self-healing too, not just freshly-picked ones.
     const voltagePatches = new Map<string, '120/240' | '208Y/120' | '480Y/277'>();
     const namePatches = new Map<string, string>();
+    // ids whose namePatches entry must NOT flip nameAuto back to true when applied below — the
+    // "keep this custom name's trailing number current" branch just below patches n.name while
+    // deliberately staying in manual mode, unlike every other namePatches source (which really is
+    // handing the field back to full auto).
+    const namePatchKeepManual = new Set<string>();
     const tagPatches = new Map<string, string>();
 
     // EV Charger Name — off this node's own place in the shared global charger-unit sequence
@@ -307,11 +435,29 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
     const autoTags = computeAutoWireTags(nodes);
 
     nodes.forEach(n => {
-      if (n.kind === 'evCharger' && n.nameAuto !== false) {
+      if (n.kind === 'evCharger') {
         const range = evRanges.get(n.id);
         if (range) {
-          const autoName = `${KIND_LABELS.evCharger} ${formatChargerRange(range)}`;
-          if (n.name !== autoName) namePatches.set(n.id, autoName);
+          if (n.nameAuto !== false) {
+            const autoName = `${KIND_LABELS.evCharger} ${formatChargerRange(range)}`;
+            if (n.name !== autoName) namePatches.set(n.id, autoName);
+          } else if (n.name) {
+            // A custom name (e.g. a real product name pushed onto every row by Duplicate) still
+            // keeps its OWN trailing charger-unit number current as Charger Count/array position
+            // shifts which range this row covers — a Count edit alone should turn "… 01" into
+            // "… 01-04" without needing a fresh Duplicate click to re-run it. Only touches names
+            // that already end in that number pattern (see stripChargerRangeSuffix) — a name with
+            // no numeric suffix at all (nothing was ever appended) is left alone, since there's no
+            // established "keep this number in sync" contract for it.
+            const base = stripChargerRangeSuffix(n.name);
+            if (base !== n.name) {
+              const trackedName = `${base} ${formatChargerRange(range)}`;
+              if (n.name !== trackedName) {
+                namePatches.set(n.id, trackedName);
+                namePatchKeepManual.add(n.id);
+              }
+            }
+          }
         }
       }
       if (n.tagNameAuto !== false) {
@@ -347,7 +493,7 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
           ? effectivePanelRatingAmps
           : rawSuggested;
         if (n.breakerRatingAmps !== suggested) patches.set(n.id, suggested);
-      } else if (n.kind === 'transformer') {
+      } else if (TRANSFORMER_KINDS.includes(n.kind)) {
         // Rated Current (FLA) tracks whatever Rating (kVA) currently is — auto or manually
         // overridden — so it's computed independently of the kVA auto/manual branch below.
         if (n.ratedCurrentAmpsAuto !== false) {
@@ -363,7 +509,7 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
     if (patches.size === 0 && kvaPatches.size === 0 && voltagePatches.size === 0 && namePatches.size === 0 && tagPatches.size === 0 && ratedCurrentPatches.size === 0 && panelRatingPatches.size === 0) return;
     persist(nodes.map(n => {
       if (voltagePatches.has(n.id)) n = { ...n, systemVoltage: voltagePatches.get(n.id) };
-      if (namePatches.has(n.id)) n = { ...n, name: namePatches.get(n.id), nameAuto: true };
+      if (namePatches.has(n.id)) n = { ...n, name: namePatches.get(n.id), nameAuto: namePatchKeepManual.has(n.id) ? false : true };
       if (tagPatches.has(n.id)) n = { ...n, tagName: tagPatches.get(n.id)!, tagNameAuto: true };
       if (panelRatingPatches.has(n.id)) n = { ...n, panelRatingAmps: panelRatingPatches.get(n.id), panelRatingAuto: true };
       if (patches.has(n.id)) n = { ...n, breakerRatingAmps: patches.get(n.id), breakerRatingAuto: true };
@@ -402,45 +548,59 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
   };
 
   const handleDelete = (id: string) => {
-    persist(
-      nodes
-        .filter(n => n.id !== id)
-        .map(n => n.connectedToId === id ? { ...n, connectedToId: undefined } : n)
-    );
-  };
-
-  // Sub Panel / EV Charger only — clones every input off an already-filled-in node (rating,
-  // voltage, charger current/count/poles, etc.) as a starting point for another near-identical
-  // one, instead of re-typing the same spec from scratch. Stays on the same parent
-  // (connectedToId carries over unchanged) right next to the original in the list. Tag ID resets
-  // to blank (same as a fresh Add) so the copy doesn't silently start out sharing the source's
-  // tag number; an EV Charger's Name also resets into auto mode so it gets its own fresh spot in
-  // the shared charger-unit sequence instead of literally duplicating the source's number/range.
-  // A row counts as "empty" if its one required rating field is still unset — the field that's
-  // never auto-filled and is genuinely required (see the `required` inputs in the EV Charger/Sub
-  // Panel tables below), not name/status/wiring, which every freshly-added row already has real
-  // values for (an auto name, New status, its own connectedToId from the top-bar auto-wiring).
-  const isEmptyForDuplicate = (n: SldEquipmentNode): boolean => {
-    if (n.kind === 'evCharger') return n.chargerCurrentAmps === undefined && n.connectedVA === undefined;
-    if (n.kind === 'subPanel') return n.panelRatingAmps === undefined && n.breakerRatingAmps === undefined;
-    return false;
+    const remaining = nodes
+      .filter(n => n.id !== id)
+      .map(n => n.connectedToId === id ? { ...n, connectedToId: undefined } : n);
+    persist(reconcilePanelNames(remaining));
   };
 
   // Only EV Charger/Sub Panel rows can be added at all (via the top "+" buttons — see handleAdd),
-  // so Duplicate never creates a new row anymore. Instead it fills this row's values into every
-  // OTHER row of the same kind that's still empty, leaving each target's own identity (name,
-  // status, tag, and — critically — its own connectedToId from the top-bar auto-wiring) untouched.
+  // so Duplicate never creates a new row anymore. Instead it pushes this row's values (rating,
+  // voltage, charger current/count/poles/mode, etc.) into every OTHER row of the same kind —
+  // always, not just ones still blank, so editing the source row and clicking Duplicate again
+  // re-syncs everything else to match, same as the first click did. Status/Tag ID/wiring stay as
+  // bespoke to each piece of equipment as they were before — never touched here. Panel/Sub
+  // Panel's own Panel Rating/Breaker Rating DO get copied (forced to manual — see below) — a
+  // straight copy of source's auto-calculated value would otherwise get immediately overwritten
+  // again by the very next auto-sync pass off the target's own downstream chargers, making the
+  // duplicate look like it silently did nothing.
   const handleDuplicate = (source: SldEquipmentNode) => {
-    const targets = nodes.filter(n => n.kind === source.kind && n.id !== source.id && isEmptyForDuplicate(n));
+    const targets = nodes.filter(n => n.kind === source.kind && n.id !== source.id);
     if (targets.length === 0) {
-      window.alert(`No empty ${KIND_LABELS[source.kind]} rows to fill. Add one with the "+ ${KIND_LABELS[source.kind]}" button above first, then Duplicate again.`);
+      window.alert(`No other ${KIND_LABELS[source.kind]} rows yet. Add one with the "+ ${KIND_LABELS[source.kind]}" button above first, then Duplicate again.`);
       return;
     }
     const targetIds = new Set(targets.map(t => t.id));
-    persist(nodes.map(n => (targetIds.has(n.id)
-      ? { ...n, ...source, id: n.id, connectedToId: n.connectedToId, tagName: n.tagName, tagNameAuto: n.tagNameAuto, name: n.name, nameAuto: n.nameAuto, status: n.status }
-      : n
-    )));
+    const withDuplicatedFields = nodes.map(n => {
+      if (!targetIds.has(n.id)) return n;
+      const merged: SldEquipmentNode = {
+        ...n, ...source, id: n.id, connectedToId: n.connectedToId, tagName: n.tagName, tagNameAuto: n.tagNameAuto, name: n.name, nameAuto: n.nameAuto, status: n.status
+      };
+      // Never blank out a target's own Panel/Breaker Rating just because the source doesn't have
+      // one set yet — only push it (and lock it manual so this copy sticks instead of getting
+      // immediately overwritten by the next auto-sync pass off the target's own downstream
+      // chargers) when the source actually has a real value.
+      merged.panelRatingAmps = source.panelRatingAmps !== undefined ? source.panelRatingAmps : n.panelRatingAmps;
+      merged.panelRatingAuto = source.panelRatingAmps !== undefined ? false : n.panelRatingAuto;
+      merged.breakerRatingAmps = source.breakerRatingAmps !== undefined ? source.breakerRatingAmps : n.breakerRatingAmps;
+      merged.breakerRatingAuto = source.breakerRatingAmps !== undefined ? false : n.breakerRatingAuto;
+      return merged;
+    });
+    if (source.kind !== 'evCharger') { persist(withDuplicatedFields); return; }
+    // EV Chargers additionally push the source's own Name onto every other charger too — as one
+    // shared base name with each row's own charger-unit number still appended (recomputed off the
+    // just-duplicated Charger Counts above, since those can shift which range every row lands on),
+    // so several physical units of one model (e.g. "ZEROVATECH AX48 SERIES EV CHARGER 01/02/03/04")
+    // read as distinct rows instead of four identical names. Plain auto-numbering (the nameAuto
+    // sync effect elsewhere) only ever produces the generic "EV Charger NN" label — this is what
+    // actually carries a real product name onto every row at once, each still uniquely numbered.
+    const sharedBaseName = stripChargerRangeSuffix((source.name || KIND_LABELS.evCharger).trim());
+    const ranges = computeEvChargerUnitRanges(withDuplicatedFields);
+    persist(withDuplicatedFields.map(n => {
+      if (n.kind !== 'evCharger') return n;
+      const range = ranges.get(n.id);
+      return range ? { ...n, name: `${sharedBaseName} ${formatChargerRange(range)}`, nameAuto: false } : n;
+    }));
   };
 
   // Shared row cells — Status/Duplicate/Delete look the same in every kind's table, so the
@@ -475,27 +635,20 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
     </button>
   );
 
-  // Panel/Sub Panel Name — one text field backed by a native datalist of common preset names, so
-  // picking a preset and typing a custom name both happen in the same box instead of a select
-  // plus a second conditional text input. Auto mode (still tracking defaultPanelName's smart
+  // Panel/Sub Panel Name — a real <select> of common preset names (MAIN DISTRIBUTION PANEL, MAIN
+  // SWITCHGEAR, EV DISTRIBUTION PANEL, CUSTOMER METER PANEL — see panelNameOptions.json), plus a
+  // "Custom…" choice that reveals a free-text field. A plain <input list=…> datalist looked like
+  // a dropdown but only ever showed matches for whatever text was ALREADY typed — with the field
+  // pre-filled from the auto-computed name, every OTHER preset stayed hidden until the box was
+  // cleared first, which read as "the dropdown is missing options." A <select> always shows all
+  // of them regardless of the current value. Auto mode (still tracking defaultPanelName's smart
   // numbering) stays a read-only green field with an Edit toggle, same convention as Transformer
   // Rating (kVA) above.
   const renderPanelNameCell = (n: SldEquipmentNode) => {
     const isManual = n.nameAuto === false;
-    const listId = `panel-name-options-${n.id}`;
-    return (
-      <div className="flex items-center gap-1 w-56">
-        {isManual ? (
-          <input
-            list={listId}
-            type="text"
-            required
-            value={n.name ?? ''}
-            onChange={e => patchNode(n.id, { name: e.target.value.toUpperCase() })}
-            title="Pick a preset from the dropdown or type any custom name"
-            className={`${manualFieldCls} flex-1 min-w-0`}
-          />
-        ) : (
+    if (!isManual) {
+      return (
+        <div className="flex items-center gap-1 w-56">
           <input
             type="text"
             readOnly
@@ -503,20 +656,6 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
             title="Auto — click the pencil to pick a preset or type a custom name"
             className={`${autoFieldCls} flex-1 min-w-0 cursor-not-allowed`}
           />
-        )}
-        <datalist id={listId}>
-          {PANEL_NAME_OPTIONS.map(opt => <option key={opt} value={opt} />)}
-        </datalist>
-        {isManual ? (
-          <button
-            type="button"
-            onClick={() => patchNode(n.id, { nameAuto: true })}
-            title="Reset to Auto"
-            className="shrink-0 text-gold hover:text-gold/80"
-          >
-            <RotateCcw className="w-3 h-3" />
-          </button>
-        ) : (
           <button
             type="button"
             onClick={() => patchNode(n.id, { nameAuto: false })}
@@ -525,7 +664,39 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
           >
             <Pencil className="w-3 h-3" />
           </button>
+        </div>
+      );
+    }
+    const isPreset = PANEL_NAME_OPTIONS.includes(n.name ?? '');
+    return (
+      <div className="flex items-center gap-1 w-64">
+        <select
+          value={isPreset ? n.name : PANEL_NAME_CUSTOM}
+          onChange={e => patchNode(n.id, { name: e.target.value === PANEL_NAME_CUSTOM ? '' : e.target.value })}
+          title="Pick a preset name, or Custom… to type your own"
+          className={`${manualFieldCls} min-w-0 ${isPreset ? 'flex-1' : 'w-[92px] shrink-0'}`}
+        >
+          {PANEL_NAME_OPTIONS.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+          <option value={PANEL_NAME_CUSTOM}>Custom…</option>
+        </select>
+        {!isPreset && (
+          <input
+            type="text"
+            required
+            value={n.name ?? ''}
+            onChange={e => patchNode(n.id, { name: e.target.value.toUpperCase() })}
+            placeholder="Custom panel name"
+            className={`${manualFieldCls} flex-1 min-w-0`}
+          />
         )}
+        <button
+          type="button"
+          onClick={() => patchNode(n.id, { nameAuto: true })}
+          title="Reset to Auto"
+          className="shrink-0 text-gold hover:text-gold/80"
+        >
+          <RotateCcw className="w-3 h-3" />
+        </button>
       </div>
     );
   };
@@ -535,13 +706,15 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
       type="button"
       onClick={() => handleDuplicate(n)}
       className="icon-btn text-ink-muted hover:text-ok transition-all"
-      title={`Fill this ${KIND_LABELS[n.kind]}'s values into any other empty ${KIND_LABELS[n.kind]} rows`}
+      title={`Copy this ${KIND_LABELS[n.kind]}'s values into every other ${KIND_LABELS[n.kind]} row (overwrites them, even ones already filled in)`}
     >
       <Copy className="w-3.5 h-3.5" />
     </button>
   );
 
-  const renderTransformerTable = () => transformerNodes.length === 0 ? null : (
+  // Shared by Transformer/Step-Up Transformer/Step-Down Transformer — all three are the same
+  // fields (secondary voltage + kVA rating), just a different kind/label/tier/CAD block.
+  const renderTransformerTable = (nodesForKind: SldEquipmentNode[]) => nodesForKind.length === 0 ? null : (
     <div className={tableWrapCls}>
       <table className={tableCls}>
         <thead>
@@ -553,15 +726,18 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
           </tr>
         </thead>
         <tbody>
-          {transformerNodes.map(n => (
+          {nodesForKind.map(n => (
             <tr key={n.id} className="hover:bg-white/5 transition-all">
               <td className={tdCls}>{renderStatusCell(n)}</td>
               <td className={tdCls}>
                 <select
                   value={n.paramValue || ''}
+                  required={equipmentVoltageRequired(n, nodes)}
                   onChange={e => patchNode(n.id, { paramValue: e.target.value || undefined, ratedCurrentAmpsAuto: true })}
+                  title={equipmentVoltageRequired(n, nodes) ? undefined : 'Not required — every EV Charger downstream of this Transformer is Level 3'}
                   className={`${manualFieldCls} w-[200px]`}
                 >
+                  <option value="">Select…</option>
                   <option value="1Ø 120/240V SECONDARY">1Ø 120/240V SECONDARY</option>
                   <option value="3Ø 208Y/120V SECONDARY">3Ø 208Y/120V SECONDARY</option>
                   <option value="3Ø 480Y/277V SECONDARY">3Ø 480Y/277V SECONDARY</option>
@@ -623,6 +799,41 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
     </div>
   );
 
+  // Shared by Utility Meter/CT Cabinet/AC Disconnect — each is a pass-through point along the
+  // same conductor run (see computeAutoWireTags/PASSTHROUGH_KINDS in sldTopology.ts, which treats
+  // it as one continuous run with whatever feeds it), so its table is deliberately minimal: just
+  // Status and an optional Name, the same shared fields every kind gets.
+  const renderPassthroughTable = (nodesForKind: SldEquipmentNode[], namePlaceholder: string) => nodesForKind.length === 0 ? null : (
+    <div className={tableWrapCls}>
+      <table className={tableCls}>
+        <thead>
+          <tr className="bg-surface-2/60 text-ink-muted uppercase text-[10px]">
+            <th className={`${thCls} w-[144px]`}>Status</th>
+            <th className={thCls}>Name</th>
+            <th className={`${thCls} w-8`}></th>
+          </tr>
+        </thead>
+        <tbody>
+          {nodesForKind.map(n => (
+            <tr key={n.id} className="hover:bg-white/5 transition-all">
+              <td className={tdCls}>{renderStatusCell(n)}</td>
+              <td className={tdCls}>
+                <input
+                  type="text"
+                  value={n.name || ''}
+                  onChange={e => patchNode(n.id, { name: e.target.value || undefined, nameAuto: false })}
+                  placeholder={namePlaceholder}
+                  className={`${manualFieldCls} w-full`}
+                />
+              </td>
+              <td className={`${tdCls} text-center`}>{renderDeleteCell(n)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+
   const renderPanelTable = () => panelNodes.length === 0 ? null : (
     <div className={tableWrapCls}>
       <table className={tableCls}>
@@ -643,12 +854,15 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
               <td className={tdCls}>
                 <select
                   value={n.paramValue || ''}
+                  required={equipmentVoltageRequired(n, nodes)}
                   onChange={e => patchNode(n.id, {
                     paramValue: e.target.value || undefined,
                     systemVoltage: e.target.value ? voltageFromParamValue(e.target.value) : undefined
                   })}
+                  title={equipmentVoltageRequired(n, nodes) ? undefined : 'Not required — every EV Charger downstream of this Panel is Level 3'}
                   className={`${manualFieldCls} w-[200px]`}
                 >
+                  <option value="">Select…</option>
                   <option value="EVCS 1Ø 120/240V PANEL">EVCS 1Ø 120/240V PANEL</option>
                   <option value="EVCS 3Ø 208Y/120V PANEL">EVCS 3Ø 208Y/120V PANEL</option>
                   <option value="EVCS 3Ø 480Y/277V PANEL">EVCS 3Ø 480Y/277V PANEL</option>
@@ -708,10 +922,13 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
               <td className={tdCls}>{renderStatusCell(n)}</td>
               <td className={tdCls}>
                 <select
-                  value={n.systemVoltage || '208Y/120'}
-                  onChange={e => patchNode(n.id, { systemVoltage: e.target.value as '120/240' | '208Y/120' | '480Y/277' })}
+                  value={n.systemVoltage || ''}
+                  required={equipmentVoltageRequired(n, nodes)}
+                  onChange={e => patchNode(n.id, { systemVoltage: (e.target.value || undefined) as '120/240' | '208Y/120' | '480Y/277' | undefined })}
+                  title={equipmentVoltageRequired(n, nodes) ? undefined : 'Not required — every EV Charger downstream of this Sub Panel is Level 3'}
                   className={`${manualFieldCls} w-[200px]`}
                 >
+                  <option value="">Select…</option>
                   <option value="120/240">120/240V</option>
                   <option value="208Y/120">208Y/120V</option>
                   <option value="480Y/277">480Y/277V</option>
@@ -829,10 +1046,12 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
               </td>
               <td className={tdCls}>
                 <select
-                  value={n.chargerPoles ?? 2}
-                  onChange={e => patchNode(n.id, { chargerPoles: Number(e.target.value) as 2 | 3 })}
+                  value={n.chargerPoles ?? ''}
+                  required
+                  onChange={e => patchNode(n.id, { chargerPoles: e.target.value === '' ? undefined : Number(e.target.value) as 2 | 3 })}
                   className={`${manualFieldCls} w-full`}
                 >
+                  <option value="">Select…</option>
                   <option value={2}>Level 2</option>
                   <option value={3}>Level 3</option>
                 </select>
@@ -847,14 +1066,22 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
   );
 
   const transformerNodes = nodes.filter(n => n.kind === 'transformer');
+  const stepUpTransformerNodes = nodes.filter(n => n.kind === 'stepUpTransformer');
+  const stepDownTransformerNodes = nodes.filter(n => n.kind === 'stepDownTransformer');
+  const ctCabinetNodes = nodes.filter(n => n.kind === 'ctCabinet');
+  const utilityMeterNodes = nodes.filter(n => n.kind === 'utilityMeter');
+  const acDisconnectNodes = nodes.filter(n => n.kind === 'acDisconnect');
   const panelNodes = nodes.filter(n => n.kind === 'panel');
   const subPanelNodes = nodes.filter(n => n.kind === 'subPanel');
   const evChargerNodes = nodes.filter(n => n.kind === 'evCharger');
 
   const kindCount = (kind: SldEquipmentKind) => nodes.filter(n => n.kind === kind).length;
 
-  // One "+" per addable kind, all four in a single horizontal row, so it's immediately clear at
-  // a glance what can be added — not just the two root-level kinds.
+  // One "+" per addable kind, all five in a single horizontal row, so it's immediately clear at
+  // a glance what can be added — not just the two root-level kinds. Less-common equipment (Step-Up/
+  // Step-Down Transformer, CT Cabinet, AC Disconnect) sits behind the "Other Equipment" dropdown
+  // instead of its own always-visible button — see OTHER_ADDABLE_KINDS.
+  const otherEquipmentCount = OTHER_ADDABLE_KINDS.reduce((sum, [kind]) => sum + kindCount(kind), 0);
   const renderAddButtons = () => (
     <div className="flex flex-wrap gap-1.5">
       {ADDABLE_KINDS.map(([kind, label]) => {
@@ -877,6 +1104,42 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
           </button>
         );
       })}
+      <div className="relative" ref={otherEquipmentRef}>
+        <button
+          type="button"
+          onClick={() => setShowOtherEquipment(v => !v)}
+          title="Step-Up/Step-Down Transformer, CT Cabinet, AC Disconnect"
+          className="relative px-2.5 py-1.5 text-[10px] font-mono font-bold rounded-lg border border-border bg-surface-2 text-ink-muted option-block-hovered active:scale-95 transition-all flex items-center gap-1 whitespace-nowrap"
+        >
+          <Plus className="w-3 h-3" />
+          Other Equipment
+          <ChevronDown className="w-3 h-3" />
+          {otherEquipmentCount > 0 && (
+            <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-white text-accent text-[9px] font-bold flex items-center justify-center border border-accent">
+              {otherEquipmentCount}
+            </span>
+          )}
+        </button>
+        {showOtherEquipment && (
+          <div className="absolute left-0 top-full mt-1 z-20 w-52 bg-surface-2 border border-border rounded-lg shadow-xl p-1.5 flex flex-col gap-0.5">
+            {OTHER_ADDABLE_KINDS.map(([kind, label]) => {
+              const count = kindCount(kind);
+              return (
+                <button
+                  key={kind}
+                  type="button"
+                  onClick={() => { handleAdd(kind); setShowOtherEquipment(false); }}
+                  className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-surface cursor-pointer text-[10px] font-mono text-ink text-left"
+                >
+                  <Plus className="w-3 h-3 shrink-0" />
+                  <span className="flex-1">{label}</span>
+                  {count > 0 && <span className="text-ink-muted">{count}</span>}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
     </div>
   );
 
@@ -894,7 +1157,13 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
     if (wireFrom) {
       if (wireFrom === n.id) { setWireFrom(null); return; }
       const source = nodes.find(x => x.id === wireFrom);
-      if (source && isValidParent(n, source)) patchNode(source.id, { connectedToId: n.id });
+      // Re-wiring can flip whether a Panel now has (or no longer has) a Sub Panel child, which
+      // changes what it — and every other auto-named Panel/Sub Panel — should be called; see
+      // reconcilePanelNames. Plain patchNode() would leave that to the sync effect below to catch
+      // up on the next render instead of applying it in this same persist.
+      if (source && isValidParent(n, source)) {
+        persist(reconcilePanelNames(nodes.map(x => x.id === source.id ? { ...x, connectedToId: n.id } : x)));
+      }
       setWireFrom(null);
       return;
     }
@@ -1093,6 +1362,13 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
           </div>
         )}
 
+        {stepDownTransformerNodes.length > 0 && (
+          <div className="flex flex-col gap-2">
+            <span className="text-[10px] uppercase font-mono font-semibold text-ink-muted">Step-Down Transformer</span>
+            {renderTransformerTable(stepDownTransformerNodes)}
+          </div>
+        )}
+
         {panelNodes.length > 0 && (
           <div className="flex flex-col gap-2">
             <span className="text-[10px] uppercase font-mono font-semibold text-ink-muted">Panel</span>
@@ -1100,10 +1376,38 @@ export default function EquipmentTagList({ layout, layouts, selectedLayoutIndex,
           </div>
         )}
 
+        {acDisconnectNodes.length > 0 && (
+          <div className="flex flex-col gap-2">
+            <span className="text-[10px] uppercase font-mono font-semibold text-ink-muted">AC Disconnect</span>
+            {renderPassthroughTable(acDisconnectNodes, 'AC DISCONNECT')}
+          </div>
+        )}
+
+        {utilityMeterNodes.length > 0 && (
+          <div className="flex flex-col gap-2">
+            <span className="text-[10px] uppercase font-mono font-semibold text-ink-muted">Utility Meter</span>
+            {renderPassthroughTable(utilityMeterNodes, 'UTILITY METER')}
+          </div>
+        )}
+
+        {ctCabinetNodes.length > 0 && (
+          <div className="flex flex-col gap-2">
+            <span className="text-[10px] uppercase font-mono font-semibold text-ink-muted">CT Cabinet</span>
+            {renderPassthroughTable(ctCabinetNodes, 'CT CABINET')}
+          </div>
+        )}
+
+        {stepUpTransformerNodes.length > 0 && (
+          <div className="flex flex-col gap-2">
+            <span className="text-[10px] uppercase font-mono font-semibold text-ink-muted">Step-Up Transformer</span>
+            {renderTransformerTable(stepUpTransformerNodes)}
+          </div>
+        )}
+
         {transformerNodes.length > 0 && (
           <div className="flex flex-col gap-2">
             <span className="text-[10px] uppercase font-mono font-semibold text-ink-muted">Transformer</span>
-            {renderTransformerTable()}
+            {renderTransformerTable(transformerNodes)}
           </div>
         )}
       </div>

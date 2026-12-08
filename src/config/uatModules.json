@@ -4,9 +4,11 @@
     "name": "ELECTRICAL UAT",
     "description": "",
     "visibleTabs": [
-      "lisp",
-      "electrical"
+      "electrical",
+      "sequence",
+      "lisp"
     ],
+    "requiredSections": [],
     "visibleSubTabs": {
       "lisp": [
         "lisp"

@@ -1,0 +1,4 @@
+{
+  "_note": "Predefined G-02 'Other Notes' text, written by the G-02 notes editor's 'Save as preset' button and applied by 'Load preset'. Matched to a project's notes by title (case-insensitive). Loading only fills EMPTY NEC/CEC versions and adds preset notes the project doesn't have yet; x/y are the sheet position for added (non built-in) notes.",
+  "notes": []
+}

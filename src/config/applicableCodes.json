@@ -1,10 +1,22 @@
 {
   "_readme": "G-01 Applicable Codes And Compliance block. codeLabels pair positionally with the year fields already in projectInfo (nec: necYear/ibcYear/ifcYear, cec: cecYear/cbcYear/cfcYear — edited in Template Details). adaLine is appended as an extra line, for both NEC and CEC, only when Template Details > ADA Required = Yes.",
   "nec": {
-    "codeLabels": ["NATIONAL ELECTRICAL CODE (NEC)", "INTERNATIONAL BUILDING CODE (IBC)", "INTERNATIONAL FIRE CODE (IFC)"]
+    "codeLabels": [
+      "NATIONAL ELECTRICAL CODE (NEC)",
+      "INTERNATIONAL BUILDING CODE (IBC)",
+      "INTERNATIONAL FIRE CODE (IFC)"
+    ]
   },
   "cec": {
-    "codeLabels": ["CALIFORNIA ELECTRICAL CODE", "CALIFORNIA BUILDING CODE", "CALIFORNIA FIRE CODE"]
+    "codeLabels": [
+      "CALIFORNIA ELECTRICAL CODE",
+      "CALIFORNIA BUILDING CODE",
+      "CALIFORNIA FIRE CODE"
+    ]
   },
-  "adaLine": "2010 ADA STANDARDS FOR ACCESSIBLE DESIGN (ADAS)"
+  "adaLine": "2010 ADA STANDARDS FOR ACCESSIBLE DESIGN (ADAS)",
+  "bodyText": {
+    "textHeight": 0.12,
+    "lineSpacingFactor": 1.5
+  }
 }

@@ -1,0 +1,1683 @@
+{
+  "_readme": "Equipment blocks for the SLD tab (web drawing + DXF export, src/utils/sldDrawing.ts). One symbol per Equipment Details kind, in inches, origin = the block's insertion point, y UP (CAD convention). width = symbol's left-to-right extent; its input terminal is at (-width/2, 0) and its output at (+width/2, 0), so wires always meet the leads. shapes: line {x1,y1,x2,y2} | circle {cx,cy,r} | arc {cx,cy,r,start,end} (degrees, counter-clockwise) | rect {x,y,w,h} (x,y = lower-left) | text {x,y,h,text} (centered on x, baseline y). Edit a shape here and both the web drawing and the exported DXF block change.",
+  "layers": {
+    "symbols": {
+      "name": "E-SLD-SYMBOLS",
+      "color": 5
+    },
+    "wires": {
+      "name": "E-SLD-WIRES",
+      "color": 4
+    },
+    "text": {
+      "name": "E-SLD-TEXT",
+      "color": 7
+    }
+  },
+  "layout": {
+    "nodeW": 2.6,
+    "nodeH": 2.4,
+    "colGap": 1,
+    "branchGap": 0.4,
+    "marginX": 1,
+    "marginY": 1
+  },
+  "_layoutNote": "Spacing (inches) for the shared horizontal SLD tree (sldTopology layoutSldEquipmentTreeHorizontal): utility side on the left, chargers on the right.",
+  "attributeText": {
+    "height": 0.12,
+    "gap": 0.15,
+    "lineSpacing": 0.2
+  },
+  "_attributeTextNote": "Every block carries three attributes: LABEL (status + name, centered above the symbol) and RATING1/RATING2 (nameplate lines, centered below). height/gap/lineSpacing in inches.",
+  "editor": {
+    "gridSize": 0.1,
+    "gridSnap": 0.05,
+    "snapAperturePx": 10
+  },
+  "aciRgb": {
+    "1": "#e11d48",
+    "2": "#ca8a04",
+    "3": "#16a34a",
+    "4": "#0891b2",
+    "5": "#1d4ed8",
+    "6": "#c026d3",
+    "7": "#111827",
+    "8": "#6b7280",
+    "9": "#9ca3af",
+    "250": "#111827"
+  },
+  "_aciRgbNote": "Web drawing only: CSS color for each AutoCAD color index a shape uses (on white paper; 7 = black). Missing = drawn in the default stroke color.",
+  "placeholder": "----",
+  "linetypes": {
+    "DASHED": { "description": "Dashed __ __ __", "dashes": [0.12, -0.06] },
+    "HIDDEN": { "description": "Hidden _ _ _ _", "dashes": [0.06, -0.03] },
+    "CENTER": { "description": "Center ____ _ ____", "dashes": [0.24, -0.04, 0.04, -0.04] },
+    "PHANTOM": { "description": "Phantom ____ _ _ ____", "dashes": [0.24, -0.04, 0.04, -0.04, 0.04, -0.04] },
+    "DOT": { "description": "Dot . . . .", "dashes": [0, -0.04] }
+  },
+  "_linetypesNote": "Linetypes a Block Editor shape can use (Properties > Linetype). dashes in inches at block scale: + dash, - gap, 0 dot. Written into the DXF LTYPE table and created in the drawing by the LISP when missing.",
+  "_placeholderNote": "Printed in a block attribute where its {field} has no value yet (e.g. panel rating not entered).",
+  "_editorNote": "SLD tab Block Editor: grid spacing and grid snap step (inches), object-snap capture distance (screen px).",
+  "wireTag": {
+    "radius": 0.16,
+    "textHeight": 0.12,
+    "offsetY": 0.3
+  },
+  "_wireTagNote": "Circled Tag ID on each feeder wire, on the child-side horizontal run, offsetY above the wire.",
+  "symbols": {
+    "transformer": {
+      "blockName": "SLD_TRANSFORMER",
+      "width": 2,
+      "height": 1,
+      "shapes": [
+        {
+          "type": "line",
+          "x1": -1,
+          "y1": 0,
+          "x2": -0.65,
+          "y2": 0
+        },
+        {
+          "type": "circle",
+          "cx": -0.25,
+          "cy": 0,
+          "r": 0.4
+        },
+        {
+          "type": "circle",
+          "cx": 0.25,
+          "cy": 0,
+          "r": 0.4
+        },
+        {
+          "type": "line",
+          "x1": 0.65,
+          "y1": 0,
+          "x2": 1,
+          "y2": 0
+        }
+      ]
+    },
+    "stepUpTransformer": {
+      "blockName": "SLD_XFMR_STEP_UP",
+      "width": 2,
+      "height": 1,
+      "shapes": [
+        {
+          "type": "line",
+          "x1": -1,
+          "y1": 0,
+          "x2": -0.65,
+          "y2": 0
+        },
+        {
+          "type": "circle",
+          "cx": -0.25,
+          "cy": 0,
+          "r": 0.4
+        },
+        {
+          "type": "circle",
+          "cx": 0.25,
+          "cy": 0,
+          "r": 0.4
+        },
+        {
+          "type": "line",
+          "x1": 0.65,
+          "y1": 0,
+          "x2": 1,
+          "y2": 0
+        },
+        {
+          "type": "text",
+          "x": 0,
+          "y": -0.06,
+          "h": 0.14,
+          "text": "UP"
+        }
+      ]
+    },
+    "stepDownTransformer": {
+      "blockName": "SLD_XFMR_STEP_DOWN",
+      "width": 2,
+      "height": 1,
+      "shapes": [
+        {
+          "type": "line",
+          "x1": -1,
+          "y1": 0,
+          "x2": -0.65,
+          "y2": 0
+        },
+        {
+          "type": "circle",
+          "cx": -0.25,
+          "cy": 0,
+          "r": 0.4
+        },
+        {
+          "type": "circle",
+          "cx": 0.25,
+          "cy": 0,
+          "r": 0.4
+        },
+        {
+          "type": "line",
+          "x1": 0.65,
+          "y1": 0,
+          "x2": 1,
+          "y2": 0
+        },
+        {
+          "type": "text",
+          "x": 0,
+          "y": -0.06,
+          "h": 0.14,
+          "text": "DN"
+        }
+      ]
+    },
+    "utilityMeter": {
+      "blockName": "SLD_UTILITY_METER",
+      "width": 1.6,
+      "height": 0.8,
+      "shapes": [
+        {
+          "type": "line",
+          "x1": -0.8,
+          "y1": 0,
+          "x2": -0.4,
+          "y2": 0
+        },
+        {
+          "type": "circle",
+          "cx": 0,
+          "cy": 0,
+          "r": 0.4
+        },
+        {
+          "type": "text",
+          "x": 0,
+          "y": -0.11,
+          "h": 0.22,
+          "text": "M"
+        },
+        {
+          "type": "line",
+          "x1": 0.4,
+          "y1": 0,
+          "x2": 0.8,
+          "y2": 0
+        }
+      ]
+    },
+    "ctCabinet": {
+      "blockName": "SLD_CT_CABINET",
+      "width": 1.8,
+      "height": 0.8,
+      "shapes": [
+        {
+          "type": "line",
+          "x1": -0.9,
+          "y1": 0,
+          "x2": -0.6,
+          "y2": 0
+        },
+        {
+          "type": "rect",
+          "x": -0.6,
+          "y": -0.4,
+          "w": 1.2,
+          "h": 0.8
+        },
+        {
+          "type": "text",
+          "x": 0,
+          "y": -0.1,
+          "h": 0.2,
+          "text": "CT"
+        },
+        {
+          "type": "line",
+          "x1": 0.6,
+          "y1": 0,
+          "x2": 0.9,
+          "y2": 0
+        }
+      ]
+    },
+    "acDisconnect": {
+      "blockName": "SLD_AC_DISCONNECT",
+      "width": 1.8,
+      "height": 0.9,
+      "shapes": [
+        {
+          "type": "line",
+          "x1": -0.09999999999999998,
+          "y1": 0.35,
+          "x2": 0.45000000000000007,
+          "y2": 0.35
+        },
+        {
+          "type": "circle",
+          "cx": 0.39999999999999997,
+          "cy": 0.15,
+          "r": 0.05
+        },
+        {
+          "type": "line",
+          "x1": -0.06,
+          "y1": -0.22,
+          "x2": 0.48000000000000004,
+          "y2": 0.07
+        },
+        {
+          "type": "circle",
+          "cx": 0.3,
+          "cy": 0,
+          "r": 0.05
+        },
+        {
+          "type": "line",
+          "x1": 0.5,
+          "y1": -0.4,
+          "x2": 1.05,
+          "y2": -0.4
+        },
+        {
+          "type": "rect",
+          "x": -1.6,
+          "y": -0.8,
+          "w": 1.2,
+          "h": 0.9
+        }
+      ]
+    },
+    "panel": {
+      "blockName": "SLD_PANEL",
+      "width": 4.304,
+      "height": 4.112,
+      "shapes": [
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.072,
+              3.472
+            ],
+            [
+              1.976,
+              3.472
+            ],
+            [
+              1.976,
+              -0.64
+            ],
+            [
+              0.072,
+              -0.64
+            ]
+          ],
+          "closed": true,
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.072,
+              3.048
+            ],
+            [
+              1.976,
+              3.048
+            ]
+          ],
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": 1.024,
+          "y": 3.072,
+          "h": 0.104,
+          "text": "DISTRIBUTION PANEL",
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.872,
+              3.04
+            ],
+            [
+              0.968,
+              3.04
+            ],
+            [
+              0.968,
+              2.944
+            ],
+            [
+              0.872,
+              2.944
+            ]
+          ],
+          "closed": true,
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": 0.92,
+          "y": 2.96,
+          "h": 0.072,
+          "text": "A",
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.92,
+              2.944
+            ],
+            [
+              0.92,
+              -0.4
+            ]
+          ],
+          "color": 7
+        },
+        {
+          "type": "arc",
+          "cx": 0.92,
+          "cy": 2.264,
+          "r": 0.16,
+          "start": 90,
+          "end": 270,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 0.92,
+          "cy": 2.424,
+          "r": 0.02,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 0.92,
+          "cy": 2.104,
+          "r": 0.02,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 0.92,
+          "cy": -0.4,
+          "r": 0.024,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              1.064,
+              3.04
+            ],
+            [
+              1.16,
+              3.04
+            ],
+            [
+              1.16,
+              2.944
+            ],
+            [
+              1.064,
+              2.944
+            ]
+          ],
+          "closed": true,
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": 1.112,
+          "y": 2.96,
+          "h": 0.072,
+          "text": "B",
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              1.112,
+              2.944
+            ],
+            [
+              1.112,
+              -0.4
+            ]
+          ],
+          "color": 7
+        },
+        {
+          "type": "arc",
+          "cx": 1.112,
+          "cy": 2.264,
+          "r": 0.16,
+          "start": 90,
+          "end": 270,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 1.112,
+          "cy": 2.424,
+          "r": 0.02,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 1.112,
+          "cy": 2.104,
+          "r": 0.02,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 1.112,
+          "cy": -0.4,
+          "r": 0.024,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              1.256,
+              3.04
+            ],
+            [
+              1.352,
+              3.04
+            ],
+            [
+              1.352,
+              2.944
+            ],
+            [
+              1.256,
+              2.944
+            ]
+          ],
+          "closed": true,
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": 1.304,
+          "y": 2.96,
+          "h": 0.072,
+          "text": "C",
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              1.304,
+              2.944
+            ],
+            [
+              1.304,
+              -0.4
+            ]
+          ],
+          "color": 7
+        },
+        {
+          "type": "arc",
+          "cx": 1.304,
+          "cy": 2.264,
+          "r": 0.16,
+          "start": 90,
+          "end": 270,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 1.304,
+          "cy": 2.424,
+          "r": 0.02,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 1.304,
+          "cy": 2.104,
+          "r": 0.02,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 1.304,
+          "cy": -0.4,
+          "r": 0.024,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              -2.152,
+              0.192
+            ],
+            [
+              -0.928,
+              0.192
+            ],
+            [
+              -0.928,
+              4.192
+            ],
+            [
+              0.92,
+              4.192
+            ],
+            [
+              0.92,
+              3.472
+            ]
+          ],
+          "color": 250
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              -2.152,
+              0
+            ],
+            [
+              -0.752,
+              0
+            ],
+            [
+              -0.752,
+              4.008
+            ],
+            [
+              0.872,
+              4.008
+            ]
+          ],
+          "color": 1
+        },
+        {
+          "type": "arc",
+          "cx": 0.92,
+          "cy": 4.008,
+          "r": 0.048,
+          "start": 0,
+          "end": 180,
+          "color": 1
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.968,
+              4.008
+            ],
+            [
+              1.112,
+              4.008
+            ],
+            [
+              1.112,
+              3.472
+            ]
+          ],
+          "color": 1
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              -2.152,
+              -0.2
+            ],
+            [
+              -0.552,
+              -0.2
+            ],
+            [
+              -0.552,
+              3.808
+            ],
+            [
+              0.872,
+              3.808
+            ]
+          ],
+          "color": 5
+        },
+        {
+          "type": "arc",
+          "cx": 0.92,
+          "cy": 3.808,
+          "r": 0.048,
+          "start": 0,
+          "end": 180,
+          "color": 5
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.968,
+              3.808
+            ],
+            [
+              1.064,
+              3.808
+            ]
+          ],
+          "color": 5
+        },
+        {
+          "type": "arc",
+          "cx": 1.112,
+          "cy": 3.808,
+          "r": 0.048,
+          "start": 0,
+          "end": 180,
+          "color": 5
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              1.16,
+              3.808
+            ],
+            [
+              1.304,
+              3.808
+            ],
+            [
+              1.304,
+              3.472
+            ]
+          ],
+          "color": 5
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              -2.152,
+              -0.4
+            ],
+            [
+              0.088,
+              -0.4
+            ]
+          ],
+          "color": 9
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.088,
+              -0.344
+            ],
+            [
+              0.2,
+              -0.344
+            ],
+            [
+              0.2,
+              -0.456
+            ],
+            [
+              0.088,
+              -0.456
+            ]
+          ],
+          "closed": true,
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": 0.144,
+          "y": -0.432,
+          "h": 0.072,
+          "text": "N",
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.088,
+              -0.48
+            ],
+            [
+              0.2,
+              -0.48
+            ],
+            [
+              0.2,
+              -0.592
+            ],
+            [
+              0.088,
+              -0.592
+            ]
+          ],
+          "closed": true,
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": 0.144,
+          "y": -0.568,
+          "h": 0.072,
+          "text": "G",
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.2,
+              -0.536
+            ],
+            [
+              2.152,
+              -0.536
+            ]
+          ],
+          "color": 3
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              2.152,
+              -0.536
+            ],
+            [
+              2.152,
+              1.32
+            ]
+          ],
+          "color": 8
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.144,
+              -0.592
+            ],
+            [
+              0.144,
+              -0.856
+            ]
+          ],
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.104,
+              -0.856
+            ],
+            [
+              0.184,
+              -0.856
+            ],
+            [
+              0.168,
+              -0.968
+            ],
+            [
+              0.12,
+              -0.968
+            ]
+          ],
+          "closed": true,
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": -0.448,
+          "y": -0.888,
+          "h": 0.072,
+          "text": "ELECTRODE",
+          "align": "left",
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": 0.312,
+          "y": -1.2,
+          "h": 0.104,
+          "text": "SERIES EV CHARGING STATION",
+          "align": "left",
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": 0.568,
+          "y": 2.24,
+          "h": 0.104,
+          "text": "BREAKER",
+          "rotation": 90,
+          "color": 7
+        }
+      ],
+      "attributes": [
+        {
+          "tag": "HEADER",
+          "x": 1.024,
+          "y": 3.232,
+          "h": 0.104,
+          "template": "({status}){panelRatingAmps}A EVCS"
+        },
+        {
+          "tag": "NAME",
+          "x": 2.672,
+          "y": 3.928,
+          "h": 0.104,
+          "template": "({status}){name}"
+        },
+        {
+          "tag": "RATING",
+          "x": 2.672,
+          "y": 3.768,
+          "h": 0.104,
+          "template": "{panelRatingAmps}A,{voltage}, {phaseWire},NEMA 1"
+        },
+        {
+          "tag": "LOCATION",
+          "x": 2.672,
+          "y": 3.616,
+          "h": 0.104,
+          "template": "( EXTERIOR )"
+        },
+        {
+          "tag": "BREAKER",
+          "x": 0.392,
+          "y": 2.24,
+          "h": 0.104,
+          "template": "(1) {breakerRatingAmps}A/3P",
+          "rotation": 90
+        },
+        {
+          "tag": "GROUND",
+          "x": -0.448,
+          "y": -0.792,
+          "h": 0.072,
+          "template": "({status}) GROUND",
+          "align": "left"
+        },
+        {
+          "tag": "INSTALL",
+          "x": 0.312,
+          "y": -0.88,
+          "h": 0.104,
+          "template": "INSTALL ({chargerCount}) {chargerBreakerAmps}A/2P BREAKERS",
+          "align": "left"
+        },
+        {
+          "tag": "NOTE",
+          "x": 0.312,
+          "y": -1.04,
+          "h": 0.104,
+          "template": "NOTE:FOR {evChargerName}",
+          "align": "left"
+        },
+        {
+          "tag": "MAINBREAKER",
+          "x": 0.312,
+          "y": -1.36,
+          "h": 0.104,
+          "template": "(1){breakerRatingAmps}A/3P MAIN BREAKER",
+          "align": "left"
+        }
+      ]
+    },
+    "subPanel": {
+      "blockName": "SLD_SUB_PANEL",
+      "width": 4.304,
+      "height": 4.112,
+      "shapes": [
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.072,
+              3.472
+            ],
+            [
+              1.976,
+              3.472
+            ],
+            [
+              1.976,
+              -0.64
+            ],
+            [
+              0.072,
+              -0.64
+            ]
+          ],
+          "closed": true,
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.072,
+              3.048
+            ],
+            [
+              1.976,
+              3.048
+            ]
+          ],
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": 1.024,
+          "y": 3.072,
+          "h": 0.104,
+          "text": "DISTRIBUTION PANEL",
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.872,
+              3.04
+            ],
+            [
+              0.968,
+              3.04
+            ],
+            [
+              0.968,
+              2.944
+            ],
+            [
+              0.872,
+              2.944
+            ]
+          ],
+          "closed": true,
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": 0.92,
+          "y": 2.96,
+          "h": 0.072,
+          "text": "A",
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.92,
+              2.944
+            ],
+            [
+              0.92,
+              -0.4
+            ]
+          ],
+          "color": 7
+        },
+        {
+          "type": "arc",
+          "cx": 0.92,
+          "cy": 2.264,
+          "r": 0.16,
+          "start": 90,
+          "end": 270,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 0.92,
+          "cy": 2.424,
+          "r": 0.02,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 0.92,
+          "cy": 2.104,
+          "r": 0.02,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 0.92,
+          "cy": -0.4,
+          "r": 0.024,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              1.064,
+              3.04
+            ],
+            [
+              1.16,
+              3.04
+            ],
+            [
+              1.16,
+              2.944
+            ],
+            [
+              1.064,
+              2.944
+            ]
+          ],
+          "closed": true,
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": 1.112,
+          "y": 2.96,
+          "h": 0.072,
+          "text": "B",
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              1.112,
+              2.944
+            ],
+            [
+              1.112,
+              -0.4
+            ]
+          ],
+          "color": 7
+        },
+        {
+          "type": "arc",
+          "cx": 1.112,
+          "cy": 2.264,
+          "r": 0.16,
+          "start": 90,
+          "end": 270,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 1.112,
+          "cy": 2.424,
+          "r": 0.02,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 1.112,
+          "cy": 2.104,
+          "r": 0.02,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 1.112,
+          "cy": -0.4,
+          "r": 0.024,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              1.256,
+              3.04
+            ],
+            [
+              1.352,
+              3.04
+            ],
+            [
+              1.352,
+              2.944
+            ],
+            [
+              1.256,
+              2.944
+            ]
+          ],
+          "closed": true,
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": 1.304,
+          "y": 2.96,
+          "h": 0.072,
+          "text": "C",
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              1.304,
+              2.944
+            ],
+            [
+              1.304,
+              -0.4
+            ]
+          ],
+          "color": 7
+        },
+        {
+          "type": "arc",
+          "cx": 1.304,
+          "cy": 2.264,
+          "r": 0.16,
+          "start": 90,
+          "end": 270,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 1.304,
+          "cy": 2.424,
+          "r": 0.02,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 1.304,
+          "cy": 2.104,
+          "r": 0.02,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "circle",
+          "cx": 1.304,
+          "cy": -0.4,
+          "r": 0.024,
+          "fill": 7,
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              -2.152,
+              0.192
+            ],
+            [
+              -0.928,
+              0.192
+            ],
+            [
+              -0.928,
+              4.192
+            ],
+            [
+              0.92,
+              4.192
+            ],
+            [
+              0.92,
+              3.472
+            ]
+          ],
+          "color": 250
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              -2.152,
+              0
+            ],
+            [
+              -0.752,
+              0
+            ],
+            [
+              -0.752,
+              4.008
+            ],
+            [
+              0.872,
+              4.008
+            ]
+          ],
+          "color": 1
+        },
+        {
+          "type": "arc",
+          "cx": 0.92,
+          "cy": 4.008,
+          "r": 0.048,
+          "start": 0,
+          "end": 180,
+          "color": 1
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.968,
+              4.008
+            ],
+            [
+              1.112,
+              4.008
+            ],
+            [
+              1.112,
+              3.472
+            ]
+          ],
+          "color": 1
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              -2.152,
+              -0.2
+            ],
+            [
+              -0.552,
+              -0.2
+            ],
+            [
+              -0.552,
+              3.808
+            ],
+            [
+              0.872,
+              3.808
+            ]
+          ],
+          "color": 5
+        },
+        {
+          "type": "arc",
+          "cx": 0.92,
+          "cy": 3.808,
+          "r": 0.048,
+          "start": 0,
+          "end": 180,
+          "color": 5
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.968,
+              3.808
+            ],
+            [
+              1.064,
+              3.808
+            ]
+          ],
+          "color": 5
+        },
+        {
+          "type": "arc",
+          "cx": 1.112,
+          "cy": 3.808,
+          "r": 0.048,
+          "start": 0,
+          "end": 180,
+          "color": 5
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              1.16,
+              3.808
+            ],
+            [
+              1.304,
+              3.808
+            ],
+            [
+              1.304,
+              3.472
+            ]
+          ],
+          "color": 5
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              -2.152,
+              -0.4
+            ],
+            [
+              0.088,
+              -0.4
+            ]
+          ],
+          "color": 9
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.088,
+              -0.344
+            ],
+            [
+              0.2,
+              -0.344
+            ],
+            [
+              0.2,
+              -0.456
+            ],
+            [
+              0.088,
+              -0.456
+            ]
+          ],
+          "closed": true,
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": 0.144,
+          "y": -0.432,
+          "h": 0.072,
+          "text": "N",
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.088,
+              -0.48
+            ],
+            [
+              0.2,
+              -0.48
+            ],
+            [
+              0.2,
+              -0.592
+            ],
+            [
+              0.088,
+              -0.592
+            ]
+          ],
+          "closed": true,
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": 0.144,
+          "y": -0.568,
+          "h": 0.072,
+          "text": "G",
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.2,
+              -0.536
+            ],
+            [
+              2.152,
+              -0.536
+            ]
+          ],
+          "color": 3
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              3.452,
+              -0.686
+            ],
+            [
+              3.452,
+              1.17
+            ]
+          ],
+          "color": 8
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.144,
+              -0.592
+            ],
+            [
+              0.144,
+              -0.856
+            ]
+          ],
+          "color": 7
+        },
+        {
+          "type": "polyline",
+          "points": [
+            [
+              0.104,
+              -0.856
+            ],
+            [
+              0.184,
+              -0.856
+            ],
+            [
+              0.168,
+              -0.968
+            ],
+            [
+              0.12,
+              -0.968
+            ]
+          ],
+          "closed": true,
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": -0.448,
+          "y": -0.888,
+          "h": 0.072,
+          "text": "ELECTRODE",
+          "align": "left",
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": 0.312,
+          "y": -1.2,
+          "h": 0.104,
+          "text": "SERIES EV CHARGING STATION",
+          "align": "left",
+          "color": 7
+        },
+        {
+          "type": "text",
+          "x": 0.568,
+          "y": 2.24,
+          "h": 0.104,
+          "text": "BREAKER",
+          "rotation": 90,
+          "color": 7
+        }
+      ],
+      "attributes": [
+        {
+          "tag": "HEADER",
+          "x": 1.024,
+          "y": 3.232,
+          "h": 0.104,
+          "template": "({status}){panelRatingAmps}A EVCS"
+        },
+        {
+          "tag": "NAME",
+          "x": 2.672,
+          "y": 3.928,
+          "h": 0.104,
+          "template": "({status}){name}"
+        },
+        {
+          "tag": "RATING",
+          "x": 2.672,
+          "y": 3.768,
+          "h": 0.104,
+          "template": "{panelRatingAmps}A,{voltage}, {phaseWire},NEMA 1"
+        },
+        {
+          "tag": "LOCATION",
+          "x": 2.672,
+          "y": 3.616,
+          "h": 0.104,
+          "template": "( EXTERIOR )"
+        },
+        {
+          "tag": "BREAKER",
+          "x": 0.392,
+          "y": 2.24,
+          "h": 0.104,
+          "template": "(1) {breakerRatingAmps}A/3P",
+          "rotation": 90
+        },
+        {
+          "tag": "GROUND",
+          "x": -0.448,
+          "y": -0.792,
+          "h": 0.072,
+          "template": "({status}) GROUND",
+          "align": "left"
+        },
+        {
+          "tag": "INSTALL",
+          "x": 0.312,
+          "y": -0.88,
+          "h": 0.104,
+          "template": "INSTALL ({chargerCount}) {chargerBreakerAmps}A/2P BREAKERS",
+          "align": "left"
+        },
+        {
+          "tag": "NOTE",
+          "x": 0.312,
+          "y": -1.04,
+          "h": 0.104,
+          "template": "NOTE:FOR {evChargerName}",
+          "align": "left"
+        },
+        {
+          "tag": "MAINBREAKER",
+          "x": 0.312,
+          "y": -1.36,
+          "h": 0.104,
+          "template": "(1){breakerRatingAmps}A/3P MAIN BREAKER",
+          "align": "left"
+        }
+      ]
+    },
+    "evCharger": {
+      "blockName": "SLD_EV_CHARGER",
+      "width": 1.6,
+      "height": 1.2,
+      "shapes": [
+        {
+          "type": "line",
+          "x1": -0.8,
+          "y1": 0,
+          "x2": -0.45,
+          "y2": 0
+        },
+        {
+          "type": "rect",
+          "x": -0.45,
+          "y": -0.6,
+          "w": 0.9,
+          "h": 1.2
+        },
+        {
+          "type": "text",
+          "x": 0,
+          "y": 0.05,
+          "h": 0.2,
+          "text": "EV"
+        },
+        {
+          "type": "line",
+          "x1": -0.2,
+          "y1": -0.3,
+          "x2": 0.2,
+          "y2": -0.3
+        },
+        {
+          "type": "arc",
+          "cx": 0.2,
+          "cy": -0.42,
+          "r": 0.12,
+          "start": 270,
+          "end": 90
+        }
+      ]
+    }
+  }
+}

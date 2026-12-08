@@ -5,7 +5,6 @@ import { CalculationInputs } from '../types/nec';
 import { CONDUIT_TYPES, CONDUIT_TYPE_LABELS, ConduitType, INSULATION_TYPES, InsulationType, copperAmpacityTable, aluminumAmpacityTable } from '../utils/necTables';
 import { Table, X, Eye } from 'lucide-react';
 import SectionTitle from './ui/SectionTitle';
-import ColumnWidthRuler from './ColumnWidthRuler';
 import { clampPopupX, clampPopupY } from '../utils/popupPosition';
 
 interface ConduitScheduleProps {
@@ -48,9 +47,11 @@ export default function ConduitSchedule({
       customTableProps: {
         numRows: 5,
         numCols: 6,
-        // Total width 1'-4 9/16" (16.5625") — same column proportions as before, scaled up from
-        // the old 11.2" total.
-        colWidths: [2.2183, 2.6620, 2.6620, 3.2535, 3.2535, 2.5133],
+        // Total width kept at 1'-7 1/16" (19.0625") — TAG ID/PARALLEL RUNS only ever hold a
+        // one/two-digit number, so both are trimmed down and the freed width goes to GROUND,
+        // whose single-conductor text ("(1) 6 AWG THHN/THWN-2 (Cu)") was wrapping to 2 lines at
+        // the old 2.8926" width. Kept in sync with App.tsx's own "correctColWidths" migration.
+        colWidths: [1.7, 2.5, 3.0638, 3.7446, 3.7446, 4.3095],
         headers: ["TAG ID", "PARALLEL RUNS", "CONDUIT SIZE", "CONDUCTOR", "NEUTRAL", "GROUND"]
       }
     });
@@ -101,8 +102,6 @@ export default function ConduitSchedule({
   return (
     <div className={compact ? "flex flex-col gap-1.5" : "flex flex-col gap-3"}>
       <SectionTitle className={compact ? "pb-2 mb-2" : undefined}>Conduit Schedule ({layout.name})</SectionTitle>
-
-      {!compact && <ColumnWidthRuler tableId="conduitSchedule" />}
 
       <div className="preview-card overflow-x-auto border border-border rounded-lg shadow-lg">
         <table className="w-full text-xs font-mono border-collapse">
@@ -217,7 +216,7 @@ export default function ConduitSchedule({
         </table>
       </div>
       {!compact && (
-        <p className="text-[9px] font-mono text-ink-muted">"Others" = conductors/conduit installed by utility/others, not sized by this tool.</p>
+        <p className="text-[9px] font-mono text-ink-muted">"Installed by Utility/Others" = conductors/conduit installed by utility/others, not sized by this tool.</p>
       )}
 
       {editPopup && (() => {

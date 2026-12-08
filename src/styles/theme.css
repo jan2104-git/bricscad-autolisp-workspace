@@ -202,8 +202,9 @@ body.mode-dark {
 .tab-pill-btn.tab-active-sheet-manager,
 .tab-pill-btn.tab-active-general-inputs,
 .tab-pill-btn.tab-active-electrical-inputs,
+.tab-pill-btn.tab-active-aerial-view,
 .tab-pill-btn.tab-active-lisp-code,
-.tab-pill-btn.tab-active-feedback {
+.tab-pill-btn.tab-active-projects {
   background: var(--maroon-active);
   color: #ffffff !important;
   font-weight: 700;
@@ -215,8 +216,9 @@ body.mode-dark {
 .tab-pill-btn.tab-active-sheet-manager:hover,
 .tab-pill-btn.tab-active-general-inputs:hover,
 .tab-pill-btn.tab-active-electrical-inputs:hover,
+.tab-pill-btn.tab-active-aerial-view:hover,
 .tab-pill-btn.tab-active-lisp-code:hover,
-.tab-pill-btn.tab-active-feedback:hover {
+.tab-pill-btn.tab-active-projects:hover {
   background: var(--maroon-hover);
   box-shadow: 0 6px 18px #00000073;
 }

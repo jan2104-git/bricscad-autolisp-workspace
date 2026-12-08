@@ -1,10 +1,34 @@
 {
   "_readme": "Global text size/style, plus known exceptions. Edit defaultTextHeight to change font size everywhere at once.",
   "defaultTextHeight": 0.15,
+  "tableTextHeight": 0.12,
   "defaultTextStyle": "Notes",
+  "defaultFontFace": "Verdana",
   "_note": "One shared size/style used almost everywhere (set once via EnsureTextStyleNotes + vla-SetTextHeight calls in lispGenerator.ts). Known exceptions below are the only places using a different height today.",
+  "rightTitleBlockTableTextHeight": 0.11,
+  "_rightTitleBlockTableTextHeightNote": "Right title block SYSTEM INFORMATION / bottom info tables (every sheet) — kept separate from tableTextHeight so resizing the drawing's other tables leaves the title block alone.",
+  "rightTitleBlockNarrowCellTextHeight": 0.11,
+  "rightTitleBlockDateCellTextHeight": 0.11,
+  "titleBlockNoteTextHeight": 0.075,
+  "titleBlockNoteBold": false,
+  "sheetTitle": {
+    "_note": "Top-left sheet title MText (Sheet Title / Voltage Drop Title blocks, e.g. \"ELECTRICAL DIAGRAM AND CALCULATION:\") — matches BricsCAD Text Formatting: Notes style, Verdana, bold, underlined.",
+    "textStyle": "Notes",
+    "fontFace": "Verdana",
+    "textHeight": 0.1562316886,
+    "bold": true,
+    "italic": false,
+    "underline": true,
+    "_boxWidthNote": "MText box width in inches. 0 = no fixed width: the box (and its background mask) shrinks to fit the title text.",
+    "boxWidth": 0,
+    "_backgroundMaskSheetsNote": "Sheets whose title gets an MText background mask (e.g. A-01, where it sits over the site plan). Every other sheet's title has no mask.",
+    "backgroundMaskSheets": ["A-01"]
+  },
+  "mleaderBackgroundMask": { "enabled": true, "useDrawingBackgroundColor": true, "borderOffsetFactor": 1.5 },
   "exceptions": [
     { "location": "AddTextToLayout default height (lispGenerator.ts:1731)", "textHeight": 0.1875 },
-    { "location": "MLeader text height (lispGenerator.ts:2470)", "textHeight": 0.125 }
+    { "location": "MLeader text height (lispGenerator.ts InsertMLeaderAt)", "textHeight": 0.12 },
+    { "location": "Right title block SCALE/REV/sheet-number row cells (lispGenerator.ts, InsertRightSideTitleBlockAt) — half-width (1.75\") cells need smaller text than the default 0.15\" to avoid the text overflowing/spilling past the cell", "textHeight": "rightTitleBlockNarrowCellTextHeight" },
+    { "location": "Right title block DATE cell (lispGenerator.ts, InsertRightSideTitleBlockAt) — \"DATE: M/D/YYYY\" is longer than SCALE/REV/sheet-number, so it needs an even smaller size than rightTitleBlockNarrowCellTextHeight to stay on one line", "textHeight": "rightTitleBlockDateCellTextHeight" }
   ]
 }
