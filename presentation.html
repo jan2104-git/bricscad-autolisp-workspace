@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BricsCAD Layout Automation Walkthrough</title>
+  <style>
+    :root {
+      --bg-primary: #0a0a0c;
+      --bg-secondary: #111114;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --text-main: #f1f5f9;
+      --text-muted: #94a3b8;
+      --border-color: #334155;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: var(--bg-primary);
+      color: var(--text-main);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Presentation Header */
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 1.25rem 2rem;
+      border-b: 1px solid var(--border-color);
+      background-color: var(--bg-primary);
+      z-index: 10;
+    }
+
+    .logo-container {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .logo-badge {
+      width: 2.25rem;
+      height: 2.25rem;
+      background: linear-gradient(135deg, #0284c7, #4f46e5);
+      border-radius: 0.375rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: bold;
+      color: white;
+    }
+
+    .title-group h1 {
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    .title-group p {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    /* Slide container */
+    .slide-wrapper {
+      flex: 1;
+      position: relative;
+      width: 100%;
+      height: 100%;
+    }
+
+    .slide {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.5s cubic-bezier(0.4, 0, 0.2, 1), transform 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+      transform: translateX(50px);
+      padding: 2.5rem 4rem;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+
+    .slide.active {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateX(0);
+    }
+
+    .slide.prev-slide {
+      transform: translateX(-50px);
+    }
+
+    /* Slide UI Layouts */
+    .slide-content {
+      max-width: 1200px;
+      margin: 0 auto;
+      width: 100%;
+      display: grid;
+      grid-template-cols: 1fr;
+      gap: 2rem;
+      align-items: center;
+    }
+
+    @media (min-width: 768px) {
+      .slide-content.split {
+        grid-template-columns: 1.2fr 1fr;
+      }
+    }
+
+    .slide-info h2 {
+      font-size: 2.25rem;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 1rem;
+      line-height: 1.2;
+    }
+
+    .slide-info p.subtitle {
+      font-size: 1.125rem;
+      color: var(--text-muted);
+      margin-bottom: 1.5rem;
+      line-height: 1.5;
+    }
+
+    .slide-info ul {
+      list-style: none;
+    }
+
+    .slide-info li {
+      margin-bottom: 0.85rem;
+      display: flex;
+      align-items: flex-start;
+      gap: 0.75rem;
+      font-size: 0.95rem;
+      line-height: 1.5;
+    }
+
+    .slide-info li::before {
+      content: "✦";
+      color: var(--accent);
+      font-size: 0.9rem;
+      margin-top: 0.1rem;
+    }
+
+    /* Visual preview representation */
+    .visual-panel {
+      background-color: var(--bg-secondary);
+      border: 1px solid var(--border-color);
+      border-radius: 0.75rem;
+      padding: 1.5rem;
+      box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3);
+      position: relative;
+    }
+
+    .annotated-element {
+      border: 1px dashed var(--accent);
+      background-color: rgba(56, 189, 248, 0.05);
+      border-radius: 0.375rem;
+      padding: 0.75rem;
+      margin-bottom: 1rem;
+      transition: all 0.25s ease;
+      cursor: help;
+    }
+
+    .annotated-element:hover {
+      background-color: rgba(56, 189, 248, 0.15);
+      border-style: solid;
+      transform: translateY(-2px);
+    }
+
+    .annotated-tag {
+      display: inline-block;
+      font-size: 0.65rem;
+      font-family: monospace;
+      color: var(--bg-primary);
+      background-color: var(--accent);
+      padding: 0.15rem 0.4rem;
+      border-radius: 0.25rem;
+      margin-bottom: 0.35rem;
+      font-weight: bold;
+    }
+
+    .annotated-desc {
+      font-size: 0.8rem;
+      color: var(--text-main);
+      font-weight: 500;
+    }
+
+    /* Slide Controllers & Indicator Bar */
+    .controls {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 1.5rem 2rem;
+      border-t: 1px solid var(--border-color);
+      background-color: var(--bg-primary);
+      z-index: 10;
+    }
+
+    .nav-buttons {
+      display: flex;
+      gap: 0.75rem;
+    }
+
+    .nav-btn {
+      background-color: var(--bg-secondary);
+      border: 1px solid var(--border-color);
+      color: var(--text-main);
+      padding: 0.5rem 1rem;
+      border-radius: 0.375rem;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 0.85rem;
+      transition: all 0.2s ease;
+    }
+
+    .nav-btn:hover:not(:disabled) {
+      background-color: var(--border-color);
+      color: var(--accent);
+    }
+
+    .nav-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .indicators {
+      display: flex;
+      gap: 0.5rem;
+    }
+
+    .dot {
+      width: 0.5rem;
+      height: 0.5rem;
+      border-radius: 50%;
+      background-color: var(--border-color);
+      transition: all 0.3s ease;
+      cursor: pointer;
+    }
+
+    .dot.active {
+      background-color: var(--accent);
+      transform: scale(1.35);
+    }
+
+    .slide-count {
+      font-size: 0.8rem;
+      font-family: monospace;
+      color: var(--text-muted);
+    }
+
+    /* Highlight box style */
+    .highlight-badge {
+      background-color: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.2);
+      padding: 0.75rem;
+      border-radius: 0.5rem;
+      font-size: 0.85rem;
+      color: #38bdf8;
+      margin-top: 1rem;
+    }
+
+    /* Print as PDF button styling */
+    .print-btn {
+      background-color: var(--accent);
+      color: var(--bg-primary) !important;
+      font-weight: bold;
+    }
+
+    .print-btn:hover {
+      background-color: var(--accent-hover);
+    }
+
+    @media print {
+      body {
+        height: auto;
+        overflow: visible;
+        background: white;
+        color: black;
+      }
+      header, .controls {
+        display: none !important;
+      }
+      .slide {
+        position: relative !important;
+        opacity: 1 !important;
+        transform: none !important;
+        page-break-after: always;
+        height: 100vh;
+        display: flex !important;
+        padding: 2rem !important;
+        justify-content: center;
+      }
+      .visual-panel {
+        box-shadow: none !important;
+        border: 1px solid #ccc !important;
+        background: #f9f9f9 !important;
+      }
+      .annotated-element {
+        border-color: #888 !important;
+        background: #eee !important;
+      }
+      .annotated-tag {
+        background-color: #333 !important;
+        color: white !important;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Walkthrough Presentation Header -->
+  <header>
+    <div class="logo-container">
+      <div class="logo-badge">B</div>
+      <div class="title-group">
+        <h1>BricsCAD Layout Architect Walkthrough</h1>
+        <p>Interactive Presentation Deck</p>
+      </div>
+    </div>
+    <button class="nav-btn print-btn" onclick="window.print()">Print to PDF / Save Slides</button>
+  </header>
+
+  <!-- Slides Container -->
+  <div class="slide-wrapper">
+
+    <!-- Slide 1: Welcome & Overview -->
+    <div class="slide active">
+      <div class="slide-content split">
+        <div class="slide-info">
+          <h2>Overview: Layout Sheet Generator</h2>
+          <p class="subtitle">An automated engine linking a visual web configurator with native BricsCAD paper-space execution.</p>
+          <ul>
+            <li><strong>Purpose:</strong> Standardize and accelerate paper layout sheet setups (A-01, E-01, etc.) in drawings.</li>
+            <li><strong>Sheet Setup Standard:</strong> Automated to plot full-bleed ARCH D size sheets (36" x 24") at 1:1 scale.</li>
+            <li><strong>Drawing Origin:</strong> Inserts title blocks cleanly at origin (0, 0, 0) with zero active model-space viewports.</li>
+          </ul>
+        </div>
+        <div class="visual-panel">
+          <div class="annotated-element">
+            <span class="annotated-tag">1. Visual Builder (Web App)</span>
+            <div class="annotated-desc">Assemble layout sequence, add/remove layout tags, and sync with local disk file.</div>
+          </div>
+          <div class="annotated-element">
+            <span class="annotated-tag">2. Local AutoLISP (generate_sheets.lsp)</span>
+            <div class="annotated-desc">Runs inside BricsCAD to cleanly configure layouts, insert title block references, and zoom sheets to extents.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Slide 2: Target Layout Stack -->
+    <div class="slide">
+      <div class="slide-content split">
+        <div class="slide-info">
+          <h2>Sheet Configurator & Layout Stack (Column 1)</h2>
+          <p class="subtitle">Located on the far left of the interface. This manages target sheet tabs and custom parameters.</p>
+          <ul>
+            <li><strong>Interactive Layout Selector:</strong> Click on any sheet tab (e.g. G-01, A-01) in the sequence list to target it.</li>
+            <li><strong>Dynamic Parameter Editor:</strong> Edit the Sheet Title and Drawing Scale dynamically for the selected layout.</li>
+            <li><strong>Decoupled Focus Saving:</strong> Automatically saves changes to disk on input blur to ensure responsive typing without page reloads.</li>
+            <li><strong>Sync Button (Amber):</strong> Pulls the current layout names directly from your `generate_sheets.lsp` file on disk.</li>
+            <li><strong>Reset Button:</strong> Resets layouts back to factory default permit definitions.</li>
+            <li><strong>Inline Add Form:</strong> Add custom sheet layouts dynamically (e.g. A-02).</li>
+            <li><strong>Protected Model Tab:</strong> Tab 0 is locked and never deleted to protect core design geometry.</li>
+            <li><strong>Remove Layouts (X):</strong> Click the red cross to purge a layout sequence tab.</li>
+          </ul>
+        </div>
+        <div class="visual-panel">
+          <div class="annotated-element">
+            <span class="annotated-tag">Layout Selector List</span>
+            <div class="annotated-desc">Select layouts to edit their sheet block configurations. Selected item is highlighted in active blue.</div>
+          </div>
+          <div class="annotated-element">
+            <span class="annotated-tag">Sheet Title & Scale inputs</span>
+            <div class="annotated-desc">Type customized sheet titles and scales that map directly to the BricsCAD Title Block annotations.</div>
+          </div>
+          <div class="annotated-element">
+            <span class="annotated-tag">Sync / Reset Buttons</span>
+            <div class="annotated-desc">Sync dynamically with disk or restore factory layout stack lists.</div>
+          </div>
+          <div class="annotated-element">
+            <span class="annotated-tag">Add Input Form</span>
+            <div class="annotated-desc">Add custom-named paper spaces. Inputs are auto-converted to uppercase formats.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Slide 3: LISP Code Editor Panel -->
+    <div class="slide">
+      <div class="slide-content split">
+        <div class="slide-info">
+          <h2>LISP Code Editor Panel (Column 2)</h2>
+          <p class="subtitle">Located in the middle. Shows real-time AutoLISP code preview generated by your layout configurations.</p>
+          <ul>
+            <li><strong>File Label (generate_sheets.lsp):</strong> Shows which file you are currently previewing.</li>
+            <li><strong>Save to Disk Button (Green):</strong> Saves the generated code directly to your local file path on disk.</li>
+            <li><strong>Copy Code:</strong> Copies the current preview contents to your system clipboard.</li>
+            <li><strong>Real-time Code Box:</strong> Highlights script function definitions, including custom variables and viewport deletion routines.</li>
+          </ul>
+        </div>
+        <div class="visual-panel">
+          <div class="annotated-element">
+            <span class="annotated-tag">Save to Disk (Green Disk)</span>
+            <div class="annotated-desc">Writes code instantly. An indicator displays "Saved to disk!" upon success.</div>
+          </div>
+          <div class="annotated-element">
+            <span class="annotated-tag">Preview Window</span>
+            <div class="annotated-desc">Shows changes (like new targetLayouts arrays) dynamically. Lock-scroll enabled.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Slide 4: Simulated Layout Viewport -->
+    <div class="slide">
+      <div class="slide-content split">
+        <div class="slide-info">
+          <h2>BricsCAD Simulator Panel (Column 3)</h2>
+          <p class="subtitle">Located on the right. Visualizes drawing layouts as they will appear inside BricsCAD.</p>
+          <ul>
+            <li><strong>Simulated CAD Viewport:</strong> Mimics drawing layouts inside paper-space frames.</li>
+            <li><strong>Auto-Rendering Tabs:</strong> Renders active layout tabs showing exact sheet name tags.</li>
+            <li><strong>ActiveX Method Context Block:</strong> Highlights the methods utilized behind the scenes (such as `vla-put-taborder`).</li>
+          </ul>
+        </div>
+        <div class="visual-panel">
+          <div class="annotated-element">
+            <span class="annotated-tag">CAD Simulator Tabs</span>
+            <div class="annotated-desc">Simulated tab strip matches your list sequence, giving a preview before running inside BricsCAD.</div>
+          </div>
+          <div class="annotated-element">
+            <span class="annotated-tag">Context Block (Info Panel)</span>
+            <div class="annotated-desc">Displays path directory info, sandbox port status, and ActiveX load indicators.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Slide 5: Execution Workflow -->
+    <div class="slide">
+      <div class="slide-content">
+        <div class="slide-info" style="max-width: 800px; margin: 0 auto;">
+          <h2>How to Run in BricsCAD</h2>
+          <p class="subtitle">Follow these quick steps to execute the generated sheets layout structure:</p>
+          <div class="annotated-element" style="border-style: solid;">
+            <span class="annotated-tag" style="background-color:#4f46e5; color:white;">Step 1: Save Layouts</span>
+            <div class="annotated-desc" style="font-size:0.9rem; margin-top:0.25rem;">Adjust layouts in the web app, and click <strong>"Save to Disk"</strong> in the code editor header.</div>
+          </div>
+          <div class="annotated-element" style="border-style: solid;">
+            <span class="annotated-tag" style="background-color:#4f46e5; color:white;">Step 2: Load File</span>
+            <div class="annotated-desc" style="font-size:0.9rem; margin-top:0.25rem;">In BricsCAD console, type: <code style="color:var(--accent); font-family:monospace;">RL</code> (or load "generate_sheets.lsp"). This registers the updated script definitions.</div>
+          </div>
+          <div class="annotated-element" style="border-style: solid;">
+            <span class="annotated-tag" style="background-color:#4f46e5; color:white;">Step 3: Run Engine</span>
+            <div class="annotated-desc" style="font-size:0.9rem; margin-top:0.25rem;">Type <code style="color:var(--accent); font-family:monospace;">MAIN</code> in BricsCAD command line. Watch the layouts build, scale, clean, and focus automatically.</div>
+          </div>
+          <div class="highlight-badge">
+            <strong>Key Benefit:</strong> If you add/delete sheets, BricsCAD deletes the old drawing layouts first and rebuilds the exact target stack in sequence without leaving redundant elements behind.
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Bottom Navigation Panel -->
+  <div class="controls">
+    <div class="slide-count">Slide <span id="current-slide-num">1</span> of 5</div>
+    <div class="indicators" id="slide-indicators">
+      <div class="dot active" onclick="goToSlide(0)"></div>
+      <div class="dot" onclick="goToSlide(1)"></div>
+      <div class="dot" onclick="goToSlide(2)"></div>
+      <div class="dot" onclick="goToSlide(3)"></div>
+      <div class="dot" onclick="goToSlide(4)"></div>
+    </div>
+    <div class="nav-buttons">
+      <button class="nav-btn" id="prev-btn" onclick="changeSlide(-1)" disabled>Previous</button>
+      <button class="nav-btn" id="next-btn" onclick="changeSlide(1)">Next</button>
+    </div>
+  </div>
+
+  <!-- Slide Javascript controller -->
+  <script>
+    let currentSlide = 0;
+    const slides = document.querySelectorAll('.slide');
+    const dots = document.querySelectorAll('.dot');
+    const prevBtn = document.getElementById('prev-btn');
+    const nextBtn = document.getElementById('next-btn');
+    const slideNum = document.getElementById('current-slide-num');
+
+    function goToSlide(n) {
+      // Remove active from current
+      slides[currentSlide].classList.remove('active', 'prev-slide');
+      dots[currentSlide].classList.remove('active');
+
+      // Update index
+      currentSlide = n;
+
+      // Add active to new slide
+      slides[currentSlide].classList.add('active');
+      dots[currentSlide].classList.add('active');
+      slideNum.textContent = currentSlide + 1;
+
+      // Handle slide animation states
+      for (let i = 0; i < slides.length; i++) {
+        if (i < currentSlide) {
+          slides[i].classList.add('prev-slide');
+        } else {
+          slides[i].classList.remove('prev-slide');
+        }
+      }
+
+      // Handle disabled button states
+      prevBtn.disabled = currentSlide === 0;
+      nextBtn.disabled = currentSlide === slides.length - 1;
+    }
+
+    function changeSlide(direction) {
+      let nextSlide = currentSlide + direction;
+      if (nextSlide >= 0 && nextSlide < slides.length) {
+        goToSlide(nextSlide);
+      }
+    }
+
+    // Keyboard Arrow Keys Controller
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight') {
+        changeSlide(1);
+      } else if (e.key === 'ArrowLeft') {
+        changeSlide(-1);
+      }
+    });
+  </script>
+</body>
+</html>
